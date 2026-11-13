@@ -24,7 +24,12 @@ static WiFiClient s_wsClient;
 
 // 全局缓冲: 避免在 loopTask 栈上分配大数组导致栈溢出 (audio_app 的教训)
 static int16_t wsChunk[AUDIO_CHUNK_SAMPLES];   // WS 推流临时块 (2KB)
-static uint8_t wsPayload[512];                 // WS 命令解析缓冲
+
+/* WS 命令解析缓冲。载荷上限 = WS_CMD_MAX, 缓冲多留 1 字节给文本命令的 '\0'
+ * (原写法 wsPayload[512] 配 `len > 512` 判断, len==512 时 wsPayload[512]=0
+ *  会越界 1 字节) */
+#define WS_CMD_MAX 512
+static uint8_t wsPayload[WS_CMD_MAX + 1];
 
 /* ================================================================== */
 /*  WebSocket (RFC 6455 最小实现, 服务端; 搬自 audio_app.ino)            */
@@ -136,7 +141,7 @@ static bool wsHandleIncoming(WiFiClient& c) {
       if (c.available() < 4) return true;
       for (int i = 0; i < 4; i++) mask[i] = c.read();
     }
-    if (len > 512) return false;
+    if (len > WS_CMD_MAX) return false;
 
     // 等全部 payload 到齐 (关键: 命令帧可能分片到达, 必须读完整再解析)
     size_t got = 0;
@@ -157,13 +162,24 @@ static bool wsHandleIncoming(WiFiClient& c) {
       c.write(closeFrame, 2);
       return false;
     } else if (opcode == 0x9) {   // ping → pong
-      uint8_t pong[2 + 125];
-      pong[0] = 0x8A;
-      pong[1] = (uint8_t)len;
-      memcpy(pong + 2, wsPayload, (size_t)len);
-      c.write(pong, 2 + (size_t)len);
+      /* pong 载荷必须原样回声。原实现固定 pong[127] 并从 wsPayload memcpy len 字节
+       * (len 最大可到 WS_CMD_MAX=512) —— len>125 时越界写栈。且 pong[1] 直接塞
+       * (uint8_t)len, 对 len>125 的帧也不符合扩展长度编码。改为按 RFC 6455
+       * 生成 7 位/16 位长度头, 数据直接取自 wsPayload, 不再另开栈缓冲 */
+      uint8_t hdr[4];
+      size_t h = 0;
+      hdr[h++] = 0x8A;
+      if (len < 126) {
+        hdr[h++] = (uint8_t)len;
+      } else {
+        hdr[h++] = 126;
+        hdr[h++] = (uint8_t)(len >> 8);
+        hdr[h++] = (uint8_t)(len & 0xFF);
+      }
+      c.write(hdr, h);
+      if (len > 0) c.write(wsPayload, (size_t)len);
     } else if (opcode == 0x1 && len > 0) {  // text 命令
-      wsPayload[len] = 0;
+      wsPayload[len] = 0;          // 缓冲已多留 1 字节, len<=WS_CMD_MAX 时安全
       if (strstr((char*)wsPayload, "\"start\"")) {
         if (!collectServerIsRecording()) startRecording();
       } else if (strstr((char*)wsPayload, "\"stop\"")) {

@@ -34,6 +34,37 @@ static uint32_t s_inferRms = 0;
 
 static uint8_t  s_rxPayload[512];   // 下行帧解析缓冲
 
+/* 下行帧续收状态机: 分片到达时不丢已消费的帧头, 攒够整帧再派发 */
+enum RxStage : uint8_t {
+  RX_BASE = 0,   // 等基础头 (2 字节)
+  RX_LEN16,      // 等 16 位扩展长度
+  RX_LEN64,      // 等 64 位扩展长度
+  RX_MASK,       // 等 4 字节掩码
+  RX_PAYLOAD,    // 收载荷
+  RX_DISPATCH,   // 派发
+};
+static RxStage  s_rxStage  = RX_BASE;
+/* 头部暂存: 基础头(2)/扩展长度(2或8)/掩码(4) 都可能逐字节到达,
+ * 必须把先到的字节存下来 —— 若按"一次凑够 N 字节否则 return"处理,
+ * 已读出的那部分会被直接丢弃, 同样造成帧流错位 */
+static uint8_t  s_rxHdr[8] = { 0 };
+static uint8_t  s_rxHdrGot = 0;     // 已暂存的头部字节数
+static uint8_t  s_rxOpcode = 0;
+static bool     s_rxMasked = false;
+static uint8_t  s_rxMask[4] = { 0, 0, 0, 0 };
+static uint64_t s_rxLen = 0;        // 本帧载荷总长
+static uint32_t s_rxGot = 0;        // 本帧已收载荷字节数
+
+/* 新连接 / 断开时复位续收状态, 避免把上一条连接的半帧带进新连接 */
+static void wsRxReset() {
+  s_rxStage = RX_BASE;
+  s_rxHdrGot = 0;
+  s_rxOpcode = 0;
+  s_rxMasked = false;
+  s_rxLen = 0;
+  s_rxGot = 0;
+}
+
 /* ================================================================== */
 /*  base64 / SHA1 (与 audio_app.ino 的握手实现一致)                      */
 /* ================================================================== */
@@ -145,41 +176,83 @@ static bool handleFrame(uint8_t opcode, const uint8_t* payload, size_t len) {
   return true;   // 其他 opcode (0x2 binary / 0xA pong) 忽略
 }
 
-/* 解析所有已到达的帧; 返回 false 表示连接应关闭 */
+/* 解析所有已到达的帧; 返回 false 表示连接应关闭
+ *
+ * 续收状态机: 帧头/扩展长度/掩码/载荷都可能分片到达. 旧实现在"读到一半"
+ * 时直接 return, 已经消费掉的帧头不会记住 —— 下一轮把半截 payload 当成
+ * 新帧头继续解析, 之后所有帧永久错位且不会自愈(表现为 cmd 全部失效,
+ * 只能等 TCP 断开重连). 现改为记住"当前帧还差多少字节", 攒够整帧再派发.
+ *
+ * 若载荷迟迟不来, 状态会一直停在 RX_PAYLOAD —— 这是正确的: 流式协议
+ * 必须按序消费. 卡死场景由上层的死链检测(SERVER_DEAD_LINK_MS)兜底断开. */
 static bool wsProcessIncoming() {
-  while (s_client.available() >= 2) {
-    uint8_t b0 = s_client.read();
-    uint8_t b1 = s_client.read();
-    uint8_t opcode = b0 & 0x0F;
-    bool masked = b1 & 0x80;
-    uint64_t len = b1 & 0x7F;
-    if (len == 126) {
-      if (s_client.available() < 2) return true;   // 分片未到齐, 下轮继续
-      len = (uint16_t)s_client.read() << 8 | s_client.read();
-    } else if (len == 127) {
-      if (s_client.available() < 8) return true;
-      len = 0;
-      for (int i = 0; i < 8; i++) len = (len << 8) | s_client.read();
-    }
-    if (masked) {
-      // 服务端按协议不发掩码帧; 真收到说明对端不是预期服务器, 丢弃掩码字节继续
-      for (int i = 0; i < 4 && s_client.available() > 0; i++) s_client.read();
-    }
-    if (len > sizeof(s_rxPayload)) return false;   // 超长, 异常连接
+  for (;;) {
+    switch (s_rxStage) {
+      case RX_BASE:
+      case RX_LEN16:
+      case RX_LEN64:
+      case RX_MASK: {
+        /* 头部各段统一处理: 期望长度按阶段不同, 逐字节攒进 s_rxHdr,
+         * 不足就保留已读字节下轮再续(不丢字节) */
+        uint8_t need = (s_rxStage == RX_BASE || s_rxStage == RX_LEN16) ? 2
+                     : (s_rxStage == RX_LEN64) ? 8
+                     : 4;   // RX_MASK
+        while (s_rxHdrGot < need && s_client.available() > 0) {
+          int ch = s_client.read();
+          if (ch < 0) break;
+          s_rxHdr[s_rxHdrGot++] = (uint8_t)ch;
+        }
+        if (s_rxHdrGot < need) return true;      // 头部未凑齐, 保留进度
 
-    size_t got = 0;
-    uint32_t t0 = millis();
-    while (got < len && millis() - t0 < 1000) {
-      if (s_client.available() > 0) {
-        got += s_client.read(s_rxPayload + got, (size_t)(len - got));
-      } else {
-        delay(1);
+        if (s_rxStage == RX_BASE) {
+          s_rxOpcode = s_rxHdr[0] & 0x0F;
+          s_rxMasked = (s_rxHdr[1] & 0x80) != 0;
+          uint8_t base = s_rxHdr[1] & 0x7F;
+          s_rxHdrGot = 0;
+          s_rxGot = 0;
+          if (base == 126) { s_rxLen = 0; s_rxStage = RX_LEN16; }
+          else if (base == 127) { s_rxLen = 0; s_rxStage = RX_LEN64; }
+          else { s_rxLen = base; s_rxStage = s_rxMasked ? RX_MASK : RX_PAYLOAD; }
+        } else if (s_rxStage == RX_LEN16) {
+          s_rxLen = ((uint16_t)s_rxHdr[0] << 8) | (uint16_t)s_rxHdr[1];
+          s_rxHdrGot = 0;
+          s_rxStage = s_rxMasked ? RX_MASK : RX_PAYLOAD;
+        } else if (s_rxStage == RX_LEN64) {
+          s_rxLen = 0;
+          for (int i = 0; i < 8; i++) s_rxLen = (s_rxLen << 8) | s_rxHdr[i];
+          s_rxHdrGot = 0;
+          s_rxStage = s_rxMasked ? RX_MASK : RX_PAYLOAD;
+        } else {                                  // RX_MASK
+          for (int i = 0; i < 4; i++) s_rxMask[i] = s_rxHdr[i];
+          s_rxHdrGot = 0;
+          s_rxStage = RX_PAYLOAD;
+        }
+        break;
+      }
+      case RX_PAYLOAD: {
+        if (s_rxLen > sizeof(s_rxPayload)) return false;   // 超长, 异常连接
+        while (s_rxGot < s_rxLen && s_client.available() > 0) {
+          size_t want = (size_t)(s_rxLen - s_rxGot);
+          int n = s_client.read(s_rxPayload + s_rxGot, want);
+          if (n <= 0) break;
+          s_rxGot += (uint32_t)n;
+        }
+        if (s_rxGot < s_rxLen) return true;       // 半包: 保留已收字节, 下轮续收
+        if (s_rxMasked) {
+          for (uint64_t i = 0; i < s_rxLen; i++) s_rxPayload[i] ^= s_rxMask[i & 3];
+        }
+        s_rxStage = RX_DISPATCH;
+        break;
+      }
+      case RX_DISPATCH: {
+        bool ok = handleFrame(s_rxOpcode, s_rxPayload, (size_t)s_rxLen);
+        s_rxStage = RX_BASE;                      // 复位, 继续解下一帧
+        s_rxGot = 0;
+        if (!ok) return false;
+        break;
       }
     }
-    if (got < len) return true;                    // 不完整, 下轮再收
-    if (!handleFrame(opcode, s_rxPayload, (size_t)len)) return false;
   }
-  return true;
 }
 
 /* ================================================================== */
@@ -279,6 +352,7 @@ static bool tryConnect() {
   s_lastAudioSend = 0;   // 连上立即发一帧心跳
   s_lastPingMs = 0;      // 连上立即发一帧 ping
   s_lastRxMs = millis();
+  wsRxReset();           // 新连接从帧头开始, 不继承上一条连接的半帧
   setConnected(true);
   Serial.printf("[ServerLink] connected ws://%s:%u/ws (free heap=%u)\n",
                 s_host.c_str(), s_port, ESP.getFreeHeap());
@@ -287,6 +361,7 @@ static bool tryConnect() {
 
 static void disconnect() {
   s_client.stop();
+  wsRxReset();
   setConnected(false);
   Serial.println("[ServerLink] disconnected");
 }
