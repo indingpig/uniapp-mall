@@ -453,18 +453,31 @@ export function useBLE() {
     await peripheral.write(ref, strToHex(value), 0); // 0 = withResponse
   }
 
-  async function pair(ssid: string, password: string, serverUrl: string, deviceToken = ''): Promise<PairedResult> {
+  async function pair(
+    ssid: string,
+    password: string,
+    serverUrl: string,
+    deviceToken = '',
+    opts?: { reuseWifi?: boolean },
+  ): Promise<PairedResult> {
     if (!connectedDevice.value)
       return { success: false, message: '未连接设备' };
+    // 重置上一次配对的状态（含 paired）：同页二次提交（如配对成功后「稍后再说」
+    // 留在当前页再改服务器/令牌）时，残留的 paired=true 会让 waitForPairResult
+    // 瞬间假成功（2026-11-29 复审修复）
+    paired.value = false;
     provisionError.value = '';
     lastStatus.value = '';
-    statusText.value = '正在配网...';
+    statusText.value = opts?.reuseWifi ? '正在更新服务器配置...' : '正在配网...';
 
     try {
-      await writeChar('SSID', platformCharUuids.wifiSSID, ssid);
-      await sleep(200);
-      await writeChar('Password', platformCharUuids.wifiPass, password);
-      await sleep(200);
+      // 「沿用当前 WiFi」模式: 跳过 SSID/密码写入，固件只重读服务器地址并重连
+      if (!opts?.reuseWifi) {
+        await writeChar('SSID', platformCharUuids.wifiSSID, ssid);
+        await sleep(200);
+        await writeChar('Password', platformCharUuids.wifiPass, password);
+        await sleep(200);
+      }
       // 设备令牌必须在 Server URL **之前**写：固件把「收到 Server URL」当作
       // 凭据齐全的触发点，会立刻发起连接，令牌晚到这一轮就白连。
       if (deviceToken && platformCharUuids.deviceToken) {
@@ -472,19 +485,47 @@ export function useBLE() {
         await sleep(200);
       }
       await writeChar('Server URL', platformCharUuids.serverUrl, serverUrl);
-      statusText.value = '固件已收到凭证, 等待联网...';
+      statusText.value = opts?.reuseWifi ? '固件已收到配置, 等待连服...' : '固件已收到凭证, 等待联网...';
 
-      const success = await waitForPairResult(30000);
+      // 45s（原 30s）：wss 链路在 WiFi 连接后新增 SNTP 校时（首次 5-10s）+
+      // TLS 握手（3-6s）两段耗时，30s 窗口在真机上被「板子实际连上、App 已判
+      // 失败」踩线触发（2026-11-29 真机实证）。分层失败提示逻辑不受影响
+      const success = await waitForPairResult(45000);
       if (success) {
         statusText.value = '配对成功！设备已联网';
         paired.value = true;
         uni.setStorageSync(CACHE_KEY.PAIRED_DEVICE, { name: connectedDevice.value?.name ?? '' });
         uni.setStorageSync(CACHE_KEY.PAIRED_SERVER_URL, serverUrl);
+        // 只缓存 SSID 供「沿用 WiFi/兜底预填」用，**绝不缓存 WiFi 密码**
+        if (!opts?.reuseWifi)
+          uni.setStorageSync(CACHE_KEY.PAIRED_WIFI_SSID, ssid);
         return { success: true, message: '配对成功' };
       }
+      // 设备明确上报的错误码优先精确分流（2026-11-29 修复：原先只特判
+      // wifi_password，server_auth/device_token 等被错报成 server_unreachable/timeout）
       if (provisionError.value === 'wifi_password') {
         statusText.value = 'WiFi 密码错误';
         return { success: false, message: 'wifi_password' };
+      }
+      if (provisionError.value === 'server_auth') {
+        statusText.value = '设备令牌被服务器拒绝';
+        return { success: false, message: 'server_auth' };
+      }
+      if (provisionError.value === 'device_token') {
+        statusText.value = '设备令牌格式无效';
+        return { success: false, message: 'device_token' };
+      }
+      if (provisionError.value === 'server_url') {
+        statusText.value = '服务器地址无效';
+        return { success: false, message: 'server_url' };
+      }
+      if (provisionError.value === 'provisioning_closed') {
+        statusText.value = '设备配网窗口已关闭';
+        return { success: false, message: 'provisioning_closed' };
+      }
+      if (provisionError.value === 'ssid') {
+        statusText.value = '设备未保存 WiFi，请输入 WiFi 信息';
+        return { success: false, message: 'ssid' };
       }
       // 分层超时：按设备最后一次上报的状态区分卡点（server 没起 ≠ WiFi 连不上，提示语不同）
       if (lastStatus.value === 'wifi_connected') {

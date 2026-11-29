@@ -11,6 +11,7 @@
  */
 import {
   BLE_CHAR_DEVICE_INFO_UUID,
+  BLE_CHAR_DEVICE_TOKEN_UUID,
   BLE_CHAR_SERVER_URL_UUID,
   BLE_CHAR_STATUS_UUID,
   BLE_CHAR_WIFI_PASS_UUID,
@@ -151,6 +152,7 @@ export function createPeripheral(_deviceId: string) {
         BLE_CHAR_SERVER_URL_UUID,
         BLE_CHAR_STATUS_UUID,
         BLE_CHAR_DEVICE_INFO_UUID,
+        BLE_CHAR_DEVICE_TOKEN_UUID,
       ];
       chars.forEach(c => cb(BLE_SERVICE_UUID, c, 8));
       return Promise.resolve();
@@ -175,15 +177,31 @@ export function createPeripheral(_deviceId: string) {
         creds.pass = text;
       if (ref.characterUuid === BLE_CHAR_SERVER_URL_UUID) {
         creds.url = text;
+        // 写入前捕获凭据状态（与固件「沿用当前 WiFi」判定同口径）：
+        //   ssid/pass 全空 = 沿用当前 WiFi（先报 wifi_connected 再报 server_connected）
+        //   有 ssid 无 pass = 密码为空错误；其余 = 直接连上服务器
+        const reuseWifi = creds.ssid === '' && creds.pass === '';
+        const missingPass = creds.ssid !== '' && creds.pass === '';
         // 模拟设备拿到凭证后连接服务器：1.5s 后通过 Status 通知结果
         setTimeout(() => {
           if (!statusHandler)
             return;
-          if (!creds.pass)
+          if (reuseWifi) {
+            statusHandler(strToHex('wifi_connected'));
+            setTimeout(() => {
+              if (statusHandler)
+                statusHandler(strToHex('server_connected'));
+            }, 600);
+            return;
+          }
+          if (missingPass)
             statusHandler(strToHex('error:wifi 密码不能为空'));
           else
             statusHandler(strToHex('server_connected'));
         }, 1500);
+        // 服务器地址写入即凭据交付完成，清空暂存（与固件语义一致）
+        creds.ssid = '';
+        creds.pass = '';
       }
       setTimeout(resolve, 150);
     }),

@@ -1,6 +1,8 @@
 import type { ApiResponse } from './type';
 import { familyTokenHeader } from '@/utils/family';
 import http from '@/utils/request';
+import { resolveBuiltinApiBaseUrl } from '@/utils/server';
+import { joinURL } from '@/utils/tools';
 
 /* ------------------------------------------------------------------ */
 /*  登录 / 注册 / 登出 API（方案-登录注册与手机白名单.md §3.4，v1.1.29）  */
@@ -48,20 +50,38 @@ function unwrap<T>(p: Promise<ApiResponse<T>>): Promise<T> {
   return p.then(res => res.data);
 }
 
+/**
+ * 引导类接口统一走**内置正式服务器**（不经配对存储）：注册/登录发生在配对
+ * 建立之前，PAIRED_SERVER_URL 可能是残留的旧局域网/失效地址。VITE_WS_URL
+ * 为空时（H5 dev）返回相对路径走 vite 代理。
+ */
+function authUrl(path: string): string {
+  const base = resolveBuiltinApiBaseUrl();
+  return base ? joinURL(base, path) : path;
+}
+
 /** 白名单所有者注册（后台口令一次性开关由服务端 OWNER_SETUP_CODE_ONETIME 控制） */
 export function registerAccount(name: string, phone: string, password: string, setupCode: string): Promise<AuthSuccessData> {
-  return unwrap(http.post<AuthSuccessData>('/api/auth/register', { name, phone, password, setupCode }));
+  return unwrap(http.request({
+    url: authUrl('/api/auth/register'),
+    method: 'POST',
+    data: { name, phone, password, setupCode },
+  }));
 }
 
 /** 手机号 + 密码登录（多端共存：签发新 token，不踢旧设备） */
 export function loginByPassword(phone: string, password: string): Promise<AuthSuccessData> {
-  return unwrap(http.post<AuthSuccessData>('/api/auth/login', { phone, password }));
+  return unwrap(http.request({
+    url: authUrl('/api/auth/login'),
+    method: 'POST',
+    data: { phone, password },
+  }));
 }
 
 /** 退出登录：仅吊销当前设备 token，其他已登录设备不受影响 */
 export function logoutAccount(): Promise<null> {
   return unwrap(http.request({
-    url: '/api/auth/logout',
+    url: authUrl('/api/auth/logout'),
     method: 'POST',
     headers: familyTokenHeader(),
   }));

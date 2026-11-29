@@ -19,6 +19,7 @@ const {
   startScan,
   stopScan,
   connectDevice,
+  readDeviceInfo,
   startWifiScan,
   pair,
 } = useBLE();
@@ -60,6 +61,11 @@ const serverUrl = ref(
 // 存本机复用，避免每次配网都要重新贴；换令牌时改这里即可。
 const deviceToken = ref(uni.getStorageSync(CACHE_KEY.DEVICE_TOKEN) || '');
 const scanAttempted = ref(false);
+/** 设备 NVS 里是否已存 WiFi（连接后读 DeviceInfo.has_wifi 判定）：为真时默认
+ *  沿用设备当前 WiFi，只更新服务器地址/设备令牌，免去重输 WiFi 密码 */
+const deviceHasWifi = ref(false);
+/** 沿用当前 WiFi 模式开关（仅 deviceHasWifi 为真时可开启） */
+const reuseWifi = ref(false);
 
 /* ---------- 规范 5.4：WiFi 配网页状态 ---------- */
 
@@ -122,13 +128,29 @@ function onPickApInModal(ap: WifiAp) {
   showAllNetworks.value = false;
 }
 
-/** 预选手机当前连接的 WiFi：用户只需输密码，取不到就保持手输 */
+/** 预选手机当前连接的 WiFi：取不到（iOS/权限等）就用上次配对成功的 SSID 兜底
+ *  预填（只存过 SSID，密码仍需手输），再不行保持手输 */
 async function preselectCurrentWifi() {
   const ssid = await getConnectedSsid();
-  if (!ssid || wifiSSID.value)
+  if (ssid) {
+    wifiSSID.value = ssid;
+    selectedApSsid.value = ssid;
     return;
-  wifiSSID.value = ssid;
-  selectedApSsid.value = ssid;
+  }
+  const lastPaired = String(uni.getStorageSync(CACHE_KEY.PAIRED_WIFI_SSID) || '');
+  if (lastPaired && !wifiSSID.value) {
+    wifiSSID.value = lastPaired;
+    selectedApSsid.value = lastPaired;
+  }
+}
+
+/** 沿用/手动 两种模式切换（仅设备已有已存 WiFi 时可切回沿用态） */
+function toggleReuseWifi() {
+  if (!deviceHasWifi.value)
+    return;
+  reuseWifi.value = !reuseWifi.value;
+  if (!reuseWifi.value)
+    void preselectCurrentWifi();
 }
 
 /** 扫码填入：先让用户在系统里「分享 WiFi」生成二维码，再扫进来 */
@@ -282,6 +304,7 @@ function stopScanFlow() {
 }
 
 const connectingId = ref(''); // 正在连接的设备（connect 内部含 1s 稳定等待 + 服务发现，需即时反馈防「点了没反应」）
+let deviceInfoTimer: ReturnType<typeof setTimeout> | null = null; // 连接后延迟读 DeviceInfo 的句柄（见 onSelectDevice，卸载时清理）
 
 async function onSelectDevice(device: BLEDevice) {
   if (connectingId.value)
@@ -290,7 +313,34 @@ async function onSelectDevice(device: BLEDevice) {
   try {
     await connectDevice(device);
     currentStep.value = 'wifi';
-    preselectCurrentWifi();
+    // Android 9020007 规避：enableNotify 的 CCCD 写在途时紧跟 read 会失败 ——
+    // 延迟 500ms 再非致命读 DeviceInfo 判「设备是否已有已存 WiFi」，失败静默
+    // 回退本机配对记录，绝不阻塞配网主流程。句柄入 deviceInfoTimer：
+    // 连续选择设备时先清旧计时，页面卸载时兜底清理
+    if (deviceInfoTimer) {
+      clearTimeout(deviceInfoTimer);
+      deviceInfoTimer = null;
+    }
+    deviceInfoTimer = setTimeout(() => {
+      deviceInfoTimer = null;
+      void (async () => {
+        try {
+          const info = await readDeviceInfo();
+          deviceHasWifi.value = info.has_wifi === true;
+        }
+        catch {
+          deviceHasWifi.value = Boolean(uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE));
+        }
+        if (deviceHasWifi.value) {
+          reuseWifi.value = true;
+          showAdvanced.value = true; // 直接展开服务器/令牌输入，一键提交
+        }
+        else {
+          reuseWifi.value = false;
+          void preselectCurrentWifi();
+        }
+      })();
+    }, 500);
   }
   catch {
     // connectDevice 已设置 statusText
@@ -310,17 +360,19 @@ async function onStartPair() {
   // 与固件校验口径对齐，写前先拦：填错（如误填 WiFi 密码）等 30s 超时才发现
   if (!isValidServerUrl(serverUrl.value)) {
     showAdvanced.value = true;
-    showToast('服务器地址需以 ws:// 开头，如 ws://192.168.1.24:3001/ws');
+    showToast('服务器地址需以 wss:// 或 ws:// 开头，如 wss://域名/ws 或 ws://192.168.1.24:3001/ws');
     return;
   }
-  if (!wifiSSID.value) {
-    showToast('请输入 WiFi 名称');
-    return;
-  }
-  if (!wifiPass.value) {
-    // 手输 SSID 没填密码也会走到这里：开放网络产品上不支持（热点/随身 WiFi 自带密码）
-    showToast('请输入 WiFi 密码（暂不支持开放网络）');
-    return;
+  if (!reuseWifi.value) {
+    if (!wifiSSID.value) {
+      showToast('请输入 WiFi 名称');
+      return;
+    }
+    if (!wifiPass.value) {
+      // 手输 SSID 没填密码也会走到这里：开放网络产品上不支持（热点/随身 WiFi 自带密码）
+      showToast('请输入 WiFi 密码（暂不支持开放网络）');
+      return;
+    }
   }
   passwordError.value = false;
   modalDismissed.value = false;
@@ -328,7 +380,13 @@ async function onStartPair() {
   // 令牌持久化到本机，下次配网免重填
   if (deviceToken.value)
     uni.setStorageSync(CACHE_KEY.DEVICE_TOKEN, deviceToken.value);
-  const result = await pair(wifiSSID.value, wifiPass.value, serverUrl.value, deviceToken.value);
+  const result = await pair(
+    wifiSSID.value,
+    wifiPass.value,
+    serverUrl.value,
+    deviceToken.value,
+    { reuseWifi: reuseWifi.value },
+  );
   if (result.success) {
     const now = new Date();
     pairedAtText.value = `今天 ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -347,6 +405,20 @@ async function onStartPair() {
     else if (result.message === 'server_auth') {
       // 固件上报 error:server_auth：server 握手期拒绝了设备令牌（固件已停止重连）
       showToast('设备令牌被服务器拒绝：请核对高级设置里的 DEVICE_TOKEN 后重新配对');
+    }
+    else if (result.message === 'device_token') {
+      showToast('设备令牌格式无效：请检查长度与字符（仅限字母数字 -_.）');
+    }
+    else if (result.message === 'server_url') {
+      showAdvanced.value = true;
+      showToast('服务器地址无效：请检查格式（wss:// 或 ws:// 开头）');
+    }
+    else if (result.message === 'provisioning_closed') {
+      showToast('设备配网窗口已关闭：请按住设备 BOOT 键 3 秒重新开启');
+    }
+    else if (result.message === 'ssid') {
+      reuseWifi.value = false;
+      showToast('设备未保存 WiFi：请输入 WiFi 名称和密码');
     }
     else if (result.message === 'wifi_failed') {
       showToast('WiFi 连接失败，请检查密码和信号');
@@ -405,6 +477,10 @@ onBeforeUnmount(() => {
   if (pageToastTimer) {
     clearTimeout(pageToastTimer);
     pageToastTimer = null;
+  }
+  if (deviceInfoTimer) {
+    clearTimeout(deviceInfoTimer);
+    deviceInfoTimer = null;
   }
   // #ifdef MP-WEIXIN
   if (radarTimer) {
@@ -637,111 +713,139 @@ onBeforeUnmount(() => {
 
           <!-- WiFi 选择单卡 -->
           <view class="wifi-card bg-card rounded-card">
-            <!-- SSID 行 + 行尾扫码入口 -->
-            <view class="wifi-ssid flex items-center">
-              <view class="wifi-ssid__body flex-1">
-                <text class="wifi-ssid__label text-secondary block">WiFi 名称 (SSID)</text>
-                <input
-                  v-model="wifiSSID"
-                  class="wifi-ssid__input"
-                  placeholder="选择或输入 WiFi 名称"
-                  placeholder-class="input-placeholder"
-                >
-              </view>
-              <view class="wifi-scan-btn rounded-md" @tap="onScanWifiQr">
-                <image class="wifi-scan-btn__icon" :src="getIcon('scan', 'primary')" mode="aspectFit" />
-              </view>
+            <!-- 沿用/手动切换行（仅设备 NVS 已存 WiFi 时出现）：默认沿用，免重输密码 -->
+            <view v-if="deviceHasWifi" class="wifi-reuse flex items-center justify-between">
+              <text class="wifi-reuse__label text-main">{{ reuseWifi ? '已保存 WiFi · 沿用当前网络' : '手动选择 WiFi 网络' }}</text>
+              <text class="wifi-reuse__action" @tap="toggleReuseWifi">{{ reuseWifi ? '更换 WiFi' : '改回沿用当前 WiFi' }}</text>
             </view>
+            <view v-if="deviceHasWifi" class="wifi-card__divider" />
 
-            <view class="wifi-card__divider" />
-
-            <!-- 周边列表头 -->
-            <view class="wifi-head flex items-center justify-between">
-              <text class="wifi-head__label text-secondary">周边 WiFi</text>
-              <text
-                class="wifi-head__refresh"
-                :class="{ 'wifi-head__refresh--disabled': wifiScanning }"
-                @tap="!wifiScanning && onFetchWifiList()"
-              >
-                {{ wifiScanning ? '刷新中…' : '刷新列表' }}
-              </text>
-            </view>
-
-            <!-- 列表：默认露 3 条，其余收进「其他网络」展开行；选中 = 绿字加粗（v1.1.23 不打勾） -->
-            <template v-if="wifiList.length">
-              <view
-                v-for="ap in visibleAps"
-                :key="ap.ssid"
-                class="wifi-row flex items-center justify-between"
-                @tap="onPickAp(ap)"
-              >
-                <text class="wifi-row__ssid" :class="{ 'wifi-row__ssid--selected': selectedApSsid === ap.ssid }">{{ ap.ssid }}</text>
-                <view class="flex items-center gap-2">
-                  <text v-if="ap.auth > 0" class="wifi-row__tag rounded-pill text-secondary">加密</text>
-                  <text class="wifi-row__rssi text-secondary">{{ ap.rssi }} dBm</text>
+            <!-- 手动模式：SSID / 周边列表 / 密码 -->
+            <template v-if="!reuseWifi">
+              <!-- SSID 行 + 行尾扫码入口 -->
+              <view class="wifi-ssid flex items-center">
+                <view class="wifi-ssid__body flex-1">
+                  <text class="wifi-ssid__label text-secondary block">WiFi 名称 (SSID)</text>
+                  <input
+                    v-model="wifiSSID"
+                    class="wifi-ssid__input"
+                    placeholder="选择或输入 WiFi 名称"
+                    placeholder-class="input-placeholder"
+                  >
+                </view>
+                <view class="wifi-scan-btn rounded-md" @tap="onScanWifiQr">
+                  <image class="wifi-scan-btn__icon" :src="getIcon('scan', 'primary')" mode="aspectFit" />
                 </view>
               </view>
-              <view v-if="!showAllNetworks && wifiList.length > 3" class="wifi-more flex items-center justify-center gap-1" @tap="showAllNetworks = true">
-                <text class="wifi-more__text text-secondary">
-                  其他网络（{{ wifiList[3].ssid }} 等 {{ wifiList.length - 3 }} 个）
+
+              <view class="wifi-card__divider" />
+
+              <!-- 周边列表头 -->
+              <view class="wifi-head flex items-center justify-between">
+                <text class="wifi-head__label text-secondary">周边 WiFi</text>
+                <text
+                  class="wifi-head__refresh"
+                  :class="{ 'wifi-head__refresh--disabled': wifiScanning }"
+                  @tap="!wifiScanning && onFetchWifiList()"
+                >
+                  {{ wifiScanning ? '刷新中…' : '刷新列表' }}
                 </text>
-                <image class="wifi-more__arrow" :src="getIcon('chevron-down', 'muted')" mode="aspectFit" />
               </view>
-            </template>
-            <text v-else-if="!wifiScanning" class="wifi-empty text-secondary block">点「刷新列表」，首次会弹系统配对框，确认后开始扫描</text>
 
-            <view class="wifi-card__divider" />
+              <!-- 列表：默认露 3 条，其余收进「其他网络」展开行；选中 = 绿字加粗（v1.1.23 不打勾） -->
+              <template v-if="wifiList.length">
+                <view
+                  v-for="ap in visibleAps"
+                  :key="ap.ssid"
+                  class="wifi-row flex items-center justify-between"
+                  @tap="onPickAp(ap)"
+                >
+                  <text class="wifi-row__ssid" :class="{ 'wifi-row__ssid--selected': selectedApSsid === ap.ssid }">{{ ap.ssid }}</text>
+                  <view class="flex items-center gap-2">
+                    <text v-if="ap.auth > 0" class="wifi-row__tag rounded-pill text-secondary">加密</text>
+                    <text class="wifi-row__rssi text-secondary">{{ ap.rssi }} dBm</text>
+                  </view>
+                </view>
+                <view v-if="!showAllNetworks && wifiList.length > 3" class="wifi-more flex items-center justify-center gap-1" @tap="showAllNetworks = true">
+                  <text class="wifi-more__text text-secondary">
+                    其他网络（{{ wifiList[3].ssid }} 等 {{ wifiList.length - 3 }} 个）
+                  </text>
+                  <image class="wifi-more__arrow" :src="getIcon('chevron-down', 'muted')" mode="aspectFit" />
+                </view>
+              </template>
+              <text v-else-if="!wifiScanning" class="wifi-empty text-secondary block">点「刷新列表」，首次会弹系统配对框，确认后开始扫描</text>
 
-            <!-- 密码行：错误态浅红底 + 红字 + 行内提示（失败分级 ①，不用 toast） -->
-            <view class="wifi-pass" :class="{ 'wifi-pass--error': passwordError }">
-              <text class="wifi-pass__label text-secondary block">WiFi 密码</text>
-              <view class="flex items-center">
+              <view class="wifi-card__divider" />
+
+              <!-- 密码行：错误态浅红底 + 红字 + 行内提示（失败分级 ①，不用 toast） -->
+              <view class="wifi-pass" :class="{ 'wifi-pass--error': passwordError }">
+                <text class="wifi-pass__label text-secondary block">WiFi 密码</text>
+                <view class="flex items-center">
+                  <input
+                    v-model="wifiPass"
+                    class="wifi-pass__input flex-1"
+                    :class="{ 'wifi-pass__input--error': passwordError }"
+                    :password="!showPassword"
+                    placeholder="请输入 WiFi 密码"
+                    placeholder-class="input-placeholder"
+                  >
+                  <image
+                    class="wifi-pass__eye"
+                    :src="getIcon('eye', showPassword ? 'primary' : 'muted')"
+                    mode="aspectFit"
+                    @tap="showPassword = !showPassword"
+                  />
+                </view>
+                <view v-if="passwordError" class="wifi-pass__error flex items-center gap-1">
+                  <image class="wifi-pass__error-icon" :src="getIcon('error', 'danger')" mode="aspectFit" />
+                  <text class="wifi-pass__error-text">WiFi 密码错误，请重新输入</text>
+                </view>
+              </view>
+
+              <view class="wifi-card__divider" />
+
+              <!-- 高级设置折叠行（服务器地址，默认收起） -->
+              <view class="wifi-adv flex items-center justify-between" @tap="showAdvanced = !showAdvanced">
+                <text class="wifi-adv__label text-main">高级设置 · 服务器地址</text>
+                <view class="flex items-center gap-1">
+                  <text class="wifi-adv__value text-secondary">{{ serverHost || '默认' }}</text>
+                  <image class="wifi-adv__arrow" :class="{ 'wifi-adv__arrow--open': showAdvanced }" :src="getIcon('chevron-down', 'muted')" mode="aspectFit" />
+                </view>
+              </view>
+              <view v-if="showAdvanced" class="wifi-adv__body">
                 <input
-                  v-model="wifiPass"
-                  class="wifi-pass__input flex-1"
-                  :class="{ 'wifi-pass__input--error': passwordError }"
-                  :password="!showPassword"
-                  placeholder="请输入 WiFi 密码"
+                  v-model="serverUrl"
+                  class="wifi-adv__input"
+                  placeholder="wss://域名/ws 或 ws://IP:3001/ws"
                   placeholder-class="input-placeholder"
                 >
-                <image
-                  class="wifi-pass__eye"
-                  :src="getIcon('eye', showPassword ? 'primary' : 'muted')"
-                  mode="aspectFit"
-                  @tap="showPassword = !showPassword"
-                />
+                <!-- 设备令牌：server 开启鉴权后板子必须携带，否则连不上 -->
+                <input
+                  v-model="deviceToken"
+                  class="wifi-adv__input"
+                  placeholder="设备令牌（server 开启鉴权时必填）"
+                  placeholder-class="input-placeholder"
+                >
               </view>
-              <view v-if="passwordError" class="wifi-pass__error flex items-center gap-1">
-                <image class="wifi-pass__error-icon" :src="getIcon('error', 'danger')" mode="aspectFit" />
-                <text class="wifi-pass__error-text">WiFi 密码错误，请重新输入</text>
-              </view>
-            </view>
+            </template>
 
-            <view class="wifi-card__divider" />
-
-            <!-- 高级设置折叠行（服务器地址，默认收起） -->
-            <view class="wifi-adv flex items-center justify-between" @tap="showAdvanced = !showAdvanced">
-              <text class="wifi-adv__label text-main">高级设置 · 服务器地址</text>
-              <view class="flex items-center gap-1">
-                <text class="wifi-adv__value text-secondary">{{ serverHost || '默认' }}</text>
-                <image class="wifi-adv__arrow" :class="{ 'wifi-adv__arrow--open': showAdvanced }" :src="getIcon('chevron-down', 'muted')" mode="aspectFit" />
+            <!-- 沿用模式：服务器地址与设备令牌直接展开（无折叠层，改完一键提交） -->
+            <template v-else>
+              <view class="wifi-adv__body wifi-adv__body--flat">
+                <input
+                  v-model="serverUrl"
+                  class="wifi-adv__input"
+                  placeholder="wss://域名/ws 或 ws://IP:3001/ws"
+                  placeholder-class="input-placeholder"
+                >
+                <input
+                  v-model="deviceToken"
+                  class="wifi-adv__input"
+                  placeholder="设备令牌（server 开启鉴权时必填）"
+                  placeholder-class="input-placeholder"
+                >
               </view>
-            </view>
-            <view v-if="showAdvanced" class="wifi-adv__body">
-              <input
-                v-model="serverUrl"
-                class="wifi-adv__input"
-                placeholder="ws://IP:3001/ws"
-                placeholder-class="input-placeholder"
-              >
-              <!-- 设备令牌：server 开启鉴权后板子必须携带，否则连不上 -->
-              <input
-                v-model="deviceToken"
-                class="wifi-adv__input"
-                placeholder="设备令牌（server 开启鉴权时必填）"
-                placeholder-class="input-placeholder"
-              >
-            </view>
+            </template>
           </view>
 
           <!-- 给吸底 CTA 让位 -->
@@ -753,10 +857,12 @@ onBeforeUnmount(() => {
           <text class="page-toast__text">{{ pageToast }}</text>
         </view>
 
-        <!-- 吸底主 CTA（配网中 = 规范禁用灰态，防重复提交） -->
+        <!-- 吸底主 CTA（配网中 = 规范禁用灰态，防重复提交）；沿用模式文案区分 -->
         <view v-if="phase === 'wifi' || phase === 'pairing'" class="cta-bar">
           <AppButton size="cta" :disabled="phase === 'pairing'" @tap="phase === 'wifi' && onStartPair()">
-            {{ phase === 'pairing' ? '正在配网…' : '连接设备，完成配对' }}
+            {{ phase === 'pairing'
+              ? (reuseWifi ? '正在更新配置…' : '正在配网…')
+              : (reuseWifi ? '保存配置并重连设备' : '连接设备，完成配对') }}
           </AppButton>
         </view>
 
@@ -771,7 +877,7 @@ onBeforeUnmount(() => {
             <view class="success-modal__info rounded-md">
               <view class="success-modal__row">
                 <text class="success-modal__row-label">网络</text>
-                <text class="success-modal__row-value">{{ wifiSSID }}</text>
+                <text class="success-modal__row-value">{{ reuseWifi ? '沿用设备当前 WiFi' : wifiSSID }}</text>
               </view>
               <view class="success-modal__row">
                 <text class="success-modal__row-label">服务器</text>
@@ -1119,6 +1225,22 @@ page {
   }
 }
 
+/* 沿用/手动切换行（v1.1.30 沿用当前 WiFi）：左标签右操作文字，与卡内分割线对齐 */
+.wifi-reuse {
+  padding: 20rpx 24rpx 16rpx;
+
+  &__label {
+    font-size: 27rpx; // 14px
+    font-weight: 500;
+  }
+
+  &__action {
+    font-size: 25rpx; // 13px
+    font-weight: 500;
+    color: $color-primary-deep;
+  }
+}
+
 .wifi-ssid {
   gap: 16rpx;
   padding: 24rpx;
@@ -1283,6 +1405,11 @@ page {
 
   &__body {
     padding: 0 24rpx 24rpx;
+
+    // 沿用模式（无折叠行挂载）：直接展开在卡内，补出顶部呼吸间距
+    &--flat {
+      padding-top: 20rpx;
+    }
   }
 
   &__input {
@@ -1294,6 +1421,11 @@ page {
     color: $color-text-primary;
     border: 1px solid $color-border;
     border-radius: 12rpx; // r12
+
+    // 服务器地址与设备令牌上下相邻时留出呼吸间距，避免边框贴死
+    & + & {
+      margin-top: 16rpx;
+    }
   }
 }
 

@@ -5,6 +5,8 @@ export const CACHE_KEY = {
   PAIRED_DEVICE: 'BABY_PAIRED_DEVICE',
   /** 上次配对成功的服务器地址（配对页「高级设置」预填，规范 5.4） */
   PAIRED_SERVER_URL: 'BABY_PAIRED_SERVER_URL',
+  /** 上次配对成功的 WiFi 名称（「沿用当前 WiFi」兜底预填用；**绝不存 WiFi 密码**） */
+  PAIRED_WIFI_SSID: 'BABY_PAIRED_WIFI_SSID',
   /**
    * 设备令牌（2026-11-26 鉴权）：配网时写入板子 NVS，板子连 server 时携带。
    * 注意：这是**设备**凭证，与家人 token 分开，可单独轮换。

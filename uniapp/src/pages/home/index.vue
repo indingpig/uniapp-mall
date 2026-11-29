@@ -735,19 +735,19 @@ onBeforeUnmount(() => {
 
         <view class="card guest-rights bg-card rounded-lg">
           <text class="guest-rights__title block font-semibold">加入后你将获得</text>
-          <view class="rights-row flex items-center gap-3 mt-4">
+          <view class="rights-row flex items-center gap-3 mt-3">
             <view class="event-chip rounded-full bg-primary-soft flex items-center justify-center shrink-0">
               <image class="event-chip__icon" :src="getIcon('activity', 'primary')" mode="aspectFit" />
             </view>
             <text class="rights-row__text text-main">实时音量监测与分区状态提示</text>
           </view>
-          <view class="rights-row flex items-center gap-3 mt-3">
+          <view class="rights-row flex items-center gap-3 mt-2">
             <view class="event-chip rounded-full bg-danger-soft flex items-center justify-center shrink-0">
               <image class="event-chip__icon" :src="getIcon('bell', 'danger')" mode="aspectFit" />
             </view>
             <text class="rights-row__text text-main">哭声识别，第一时间推送到手机</text>
           </view>
-          <view class="rights-row flex items-center gap-3 mt-3">
+          <view class="rights-row flex items-center gap-3 mt-2">
             <view class="event-chip rounded-full bg-amber-soft flex items-center justify-center shrink-0">
               <image class="event-chip__icon" :src="getIcon('users', 'amber')" mode="aspectFit" />
             </view>
@@ -1098,7 +1098,10 @@ page {
 }
 
 .main--guest {
-  // 未登录首屏无 TabBar，无需底部让位（设计板 24）
+  // 未登录首屏无 TabBar，无需底部让位（设计板 24）。
+  // gap 归零：区块间距全由各区块显式 margin 控制，避免与容器的 gap-3 叠加
+  // （真机实测 gap+margin 双重叠加导致首屏溢出出滚动条，2026-11-29）
+  gap: 0;
   padding-bottom: 0;
 }
 
@@ -1106,7 +1109,7 @@ page {
 /*  未登录首屏（设计板 24，设计规范 v1.1.29 §5.7）                        */
 /* ------------------------------------------------------------------ */
 .guest-header {
-  padding: calc(var(--status-bar-height) + 22rpx) 0 8rpx;
+  padding: calc(var(--status-bar-height) + 12rpx) 0 0;
 
   &__greeting {
     font-size: 46rpx; // 23px
@@ -1115,49 +1118,49 @@ page {
 }
 
 .guest-hero {
-  padding-top: 80rpx; // 距顶栏约 40px
+  padding-top: 36rpx;
 
   &__halo {
-    width: 240rpx; // 外晕 120px
-    height: 240rpx;
+    width: 200rpx; // 外晕 100px（画布 120px，真机适配压缩）
+    height: 200rpx;
     background-color: rgba($color-primary-soft, 0.45);
   }
 
   &__circle {
-    width: 208rpx; // 内圆 104px
-    height: 208rpx;
+    width: 176rpx; // 内圆 88px
+    height: 176rpx;
     background-color: $color-primary-soft;
   }
 
   &__img {
-    width: 128rpx; // ic-monitor-wave 64px
-    height: 128rpx;
+    width: 112rpx; // 56px
+    height: 112rpx;
   }
 
   &__title {
-    margin-top: 40rpx; // 距圆 20px
+    margin-top: 24rpx;
     font-size: 38rpx; // 19px
   }
 
   &__subtitle-box {
-    margin-top: 16rpx; // 距主标题 8px
+    margin-top: 10rpx;
   }
 
   &__subtitle {
     font-size: 25rpx; // 13px
-    line-height: 40rpx; // 行高 20px
+    line-height: 34rpx;
     text-align: center;
   }
 }
 
 .guest-actions {
   width: 100%;
-  margin-top: 56rpx; // 距副标题 28px
-  gap: 24rpx; // 两按钮间距 12px
+  margin-top: 36rpx;
+  gap: 20rpx; // 两按钮间距 10px（按钮本体 50px 触控高度不动）
 }
 
 .guest-help {
-  margin-top: 28rpx; // 距次按钮 14px
+  margin-top: 16rpx;
   gap: 4rpx;
 
   &__muted {
@@ -1173,11 +1176,26 @@ page {
 }
 
 .guest-rights {
-  margin-top: 56rpx; // 距辅助链 28px
+  width: 100%;
+  margin-top: 32rpx;
+  // 卡内边距比通用 .card 收一档（32→28/20），给一屏排布留高度
+  padding: 28rpx 28rpx 20rpx;
+  box-sizing: border-box;
 
   &__title {
     font-size: 26rpx; // 13px / 600
     color: $color-ink-group;
+  }
+
+  // 权益行图标收一档（64→56rpx），行高随之降低
+  .event-chip {
+    width: 56rpx;
+    height: 56rpx;
+
+    &__icon {
+      width: 28rpx;
+      height: 28rpx;
+    }
   }
 }
 
@@ -1425,11 +1443,7 @@ page {
   }
 }
 
-/* 未登录权益卡图标 18px（设计规范 v1.1.29 §5.7） */
-.guest-rights .event-chip__icon {
-  width: 36rpx;
-  height: 36rpx;
-}
+/* 未登录权益卡图标尺寸已并入 .guest-rights 内的 .event-chip 覆盖（56rpx 圆 + 28rpx 图标） */
 
 .event-row {
   font-size: 28rpx;
