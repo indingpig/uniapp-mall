@@ -38,6 +38,7 @@
 #include "config.h"
 #include <esp_heap_caps.h>   // heap_caps_get_largest_free_block (自愈守卫判据)
 #include <esp_mac.h>         // esp_read_mac (设备名, 不依赖 WiFi 启动时序)
+#include <esp_task_wdt.h>    // 任务看门狗 (TWDT, IDF 5.x 新 API)
 #include "ble_provision.h"
 #include "wifi_connect.h"
 #include "audio_pipeline.h"
@@ -64,6 +65,7 @@ static uint32_t s_lastHeapLog = 0;
 /* 前向声明 (显式声明, 不依赖 Arduino 自动原型生成) */
 void onServerCmd(const char* cmd);
 void onServerLinkState(bool connected);
+void onServerConfigOnly();
 bool startListening();
 void stopListening();
 static void persistInferWanted();
@@ -99,8 +101,33 @@ static void factoryResetNow() {
     delay(120);
     neopixelWrite(RGB_BUILTIN, 0, 0, 0);
     delay(120);
+    esp_task_wdt_reset();   // 等松手可能远超 TWDT 窗口, 喂狗防误复位
   }
   ESP.restart();
+}
+
+/* ================================================================== */
+/*  任务看门狗 (TWDT, 2026-11-29 稳定性)                                 */
+/*  IDF 5.x 新 API: esp_task_wdt_config_t + reconfigure/init + add。      */
+/*  Arduino 3.x 默认已挂 5s TWDT (watch idle 任务), 这里重配为 30s 且只看  */
+/*  loopTask: 7x24 上线态 loop 卡死 (30s 无喂狗) 直接 panic 复位自愈,     */
+/*  正常长按 BOOT (10s 恢复出厂等待) 与 TLS 慢握手则主动喂狗防误杀        */
+/* ================================================================== */
+
+static void watchdogInit() {
+  esp_task_wdt_config_t cfg = {};
+  cfg.timeout_ms = 30000;
+  cfg.idle_core_mask = 0;        // 只看 loopTask, 不看 idle (idle 卡死由 TG WDT 兜)
+  cfg.trigger_panic = true;      // 超时 panic -> 复位 (默认看门狗事件会复位芯片)
+  esp_err_t err = esp_task_wdt_reconfigure(&cfg);
+  if (err != ESP_OK) {
+    err = esp_task_wdt_init(&cfg);   // TWDT 尚未初始化时 (理论不会) 从 init 走
+  }
+  if (err == ESP_OK && esp_task_wdt_add(nullptr) == ESP_OK) {
+    Serial.println("[WDT] TWDT armed: 30s, watching loopTask");
+  } else {
+    Serial.println("[WDT] ERR: TWDT 配置/挂载失败 (不影响其余功能)");
+  }
 }
 
 /* ================================================================== */
@@ -114,7 +141,9 @@ static void factoryResetNow() {
 static bool     s_btnDown = false;
 static bool     s_btnHint3s = false; // 本次按住是否已给过「到窗口阈值」提示
 static uint32_t s_btnDownAt = 0;
-static uint32_t s_windowUntil = 0;   // 配网窗口截止时刻 (0 = 关)
+static bool     s_windowActive = false;   // 配网窗口开关 (回绕安全: 判定用有符号差值)
+static uint32_t s_windowUntil = 0;        // 配网窗口截止时刻 (millis 回绕安全:
+                                          // (int32_t)(now - until) >= 0 即到期)
 // GPIO0 防误触 (CH343 的 DTR/RTS 会把 GPIO0 钳低): 装填条件为「连续高电平
 // BTN_REARM_HIGH_MS」—— 单次采样不足以证明按键真的空闲, 上电瞬间的毛刺
 // 不会让判定永久生效; 被钳住期间永不装填, 解除钳制后须连续空闲 2s 才恢复。
@@ -123,12 +152,13 @@ static uint32_t s_btnHighSince = 0;            // 连续高电平起始时刻 (0
 static const uint32_t BTN_REARM_HIGH_MS = 2000;
 
 static void closeProvisionWindow() {
-  s_windowUntil = 0;
+  s_windowActive = false;
   bleProvisionSetEnabled(false);   // 内部已打 "[BLE] 配网窗口关闭, 停止广播"
   led_off();
 }
 
 static void openProvisionWindow() {
+  s_windowActive = true;
   s_windowUntil = millis() + PROVISION_WINDOW_MS;
   bleProvisionSetEnabled(true);
   Serial.printf("[Provision] 配网窗口开启 %lu 分钟\n",
@@ -210,6 +240,16 @@ void onWifiStatus(const char* status) {
   bleProvisionUpdateStatus(status);
   if (strcmp(status, BLE_STATUS_WIFI_CONNECTED) == 0) {
     led_off();   // 凭据已生效: 结束待配网/窗口闪烁, 之后由 server_connected 收尾
+    // SNTP 校时 (2026-11-29, wss 上线前置): 只发起一次, 非阻塞 —— configTime
+    // 注册 NTP 服务器后由系统后台同步; server_link 在 TLS 模式下等
+    // time() 过 SERVER_TLS_MIN_EPOCH 才拨号 (防 1970 证书校验失败)。
+    // 服务器列表含国内源 (ntp.aliyun/ntp.tencent) + 国际源 (pool), 覆盖境内外部署
+    static bool s_sntpStarted = false;
+    if (!s_sntpStarted) {
+      s_sntpStarted = true;
+      configTime(0, 0, "ntp.aliyun.com", "ntp.tencent.com", "pool.ntp.org");
+      Serial.println("[SNTP] 校时已发起 (非阻塞, wss 建连等 time 就绪)");
+    }
     // 推理启动时机 = server_connected (onServerLinkState), 不在 wifi_connected:
     // 竞技场每次 run 都重新分配, 首跑必须落在堆最终成型 (WS/mDNS/HTTP 全部
     // ramp 完) 之后, 否则首跑占的坑被 WiFi 栈挤压, 下一次 run 就放不回去
@@ -234,6 +274,25 @@ void onCredentialsReceived(const String& ssid, const String& pass) {
   s_inferWanted = true;
   persistInferWanted();
   wifiConnectBegin(ssid, pass);
+}
+
+// 「仅更新服务器地址/设备令牌（沿用已存 WiFi）」: 在 loopTask 安全执行
+// (BLE 写回调经 s_serverReloadPending 原子标志转发, 见 ble_provision.cpp)
+void onServerConfigOnly() {
+  s_provisioned = true;
+  if (wifiIsConnected()) {
+    // 先报 wifi_connected 让 App 拿到精确阶段 —— 之后服务器连不上/401 时
+    // 分层提示是「服务器问题」而非笼统超时
+    bleProvisionUpdateStatus(BLE_STATUS_WIFI_CONNECTED);
+    // serverLinkStart 重读 NVS 最新 server_url/dev_token (退避已复位, 立即
+    // 拨号); 连上后经 onServerLinkState 通知 server_connected、关配网窗、恢复推理
+    s_serverStarted = true;
+    serverLinkStart(onServerCmd, onServerLinkState);
+  } else {
+    // 已存 WiFi 但当前断网中 (可能在 60s 退避态): 立即重连,
+    // 连上后 onWifiStatus 的 wifi_connected 分支会自动 serverLinkStart
+    wifiReconnectSaved();
+  }
 }
 
 // server 下发指令。listen_on/off = 监听偏好开关: 写 NVS 持久化, 设备重启仍
@@ -337,6 +396,7 @@ void setup() {
   // BLE 配网模块 (WiFi 凭据 + 服务器地址写入并持久化)
   bleProvisionInit(deviceName);
   bleProvisionSetCredentialsCallback(onCredentialsReceived);
+  bleProvisionSetServerOnlyCallback(onServerConfigOnly);
 
   // 配网窗口: 出厂态限时开窗 (超时停广播, BOOT 短按 3s 重开);
   // 已配网设备开机即关窗停广播 —— s_enabled 默认 true, 若等 server_connected
@@ -347,6 +407,8 @@ void setup() {
   } else {
     closeProvisionWindow();
   }
+
+  watchdogInit();   // TWDT 30s 看 loopTask (7x24 稳定性, 卡死即 panic 自愈)
 
   // 音频采集链 (Core 0): I2S + 高通滤波, 常开。
   // inferInit 先行: 32KB 采样 buffer 在堆最干净的最早时刻定位分配 (常驻),
@@ -384,16 +446,25 @@ void loop() {
   // BOOT 键检测 + 配网窗口超时 + LED 指示
   bootButtonLoop();
 
-  if (s_windowUntil != 0 && millis() >= s_windowUntil) {
+  // 配网窗口超时 (回绕安全: 有符号差值判定, 原 millis() >= s_windowUntil 在
+  // 49.7 天回绕点会让窗口永久关闭/闪烁异常)
+  if (s_windowActive && (int32_t)(millis() - s_windowUntil) >= 0) {
     closeProvisionWindow();
   }
-  if (s_windowUntil != 0) {
+  // LED 状态与配网窗口同步 (2026-11-29): 采集 WS 客户端接入后 collect_server
+  // 会直接 bleProvisionSetEnabled(false) 关窗停广播 —— 但这里 s_windowActive
+  // 仍为 true, LED 会继续快闪误导。检测到窗口被采集会话收走即同步熄灭
+  if (s_windowActive && !bleProvisionIsEnabled()) {
+    s_windowActive = false;
+    led_off();
+  }
+  if (s_windowActive) {
     led_blink(PROV_LED_FAST_MS);        // 窗口期 (含出厂态首个窗口): 快闪 = 可配网
   } else if (isFactoryState() || wifiIsReconnecting()) {
     led_blink(PROV_LED_SLOW_MS);        // 出厂态待配网 / 掉线退避重连中: 慢闪
   }
 
-  // 采集服务端 (HTTP /rms, /setserver + WS 采集推流)
+  // 采集服务端 (HTTP /rms, /setserver + WS 采集推流); prod 构建为空实现
   collectServerLoop();
 
   // 设备令牌被 server 握手期拒绝 → BLE 告知 App（配对页据此提示重填 DEVICE_TOKEN）。
@@ -472,5 +543,6 @@ void loop() {
     ESP.restart();
   }
 
+  esp_task_wdt_reset();   // 喂任务看门狗: loop 一圈正常 <100ms, 30s 无喂狗 = 卡死 -> panic 复位
   delay(1);
 }

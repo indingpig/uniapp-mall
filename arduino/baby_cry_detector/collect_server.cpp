@@ -2,6 +2,11 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+
+#include "config.h"   // 必须在 #if ENABLE_COLLECT_SERVER 之前 (开关宏来源)
+
+#if ENABLE_COLLECT_SERVER
+
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <mbedtls/md.h>
@@ -9,7 +14,6 @@
 
 #include "audio_pipeline.h"
 #include "collect_page_html.h"
-#include "config.h"
 #include "server_url.h"
 #include "ble_provision.h"
 #include "wifi_connect.h"
@@ -147,12 +151,12 @@ static bool wsHandleIncoming(WiFiClient& c) {
     if (len == 126) {
       uint32_t t0 = millis();
       while (c.available() < 2 && millis() - t0 < 500) delay(1);
-      if (c.available() < 2) return true;
+      if (c.available() < 2) return false;   // 帧头已消费, 数据不齐 = 断开 (防帧错位)
       len = (uint16_t)c.read() << 8 | c.read();
     } else if (len == 127) {
       uint32_t t0 = millis();
       while (c.available() < 8 && millis() - t0 < 500) delay(1);
-      if (c.available() < 8) return true;
+      if (c.available() < 8) return false;
       len = 0;
       for (int i = 0; i < 8; i++) len = (len << 8) | c.read();
     }
@@ -160,7 +164,7 @@ static bool wsHandleIncoming(WiFiClient& c) {
     if (masked) {
       uint32_t t0 = millis();
       while (c.available() < 4 && millis() - t0 < 500) delay(1);
-      if (c.available() < 4) return true;
+      if (c.available() < 4) return false;   // 同上: 掩码字节不齐不能续, 断开
       for (int i = 0; i < 4; i++) mask[i] = c.read();
     }
     // 严格小于 sizeof(wsPayload): text 分支要写 wsPayload[len]='\0', len==512 时
@@ -177,7 +181,7 @@ static bool wsHandleIncoming(WiFiClient& c) {
         delay(1);
       }
     }
-    if (got < len) return true;   // 数据不完整, 下轮再处理
+    if (got < len) return false;   // payload 超时: 帧头/掩码已消费, 不能续, 断开
 
     if (masked) for (uint64_t i = 0; i < len; i++) wsPayload[i] ^= mask[i & 3];
 
@@ -207,6 +211,27 @@ static bool wsHandleIncoming(WiFiClient& c) {
     }
   }
   return true;
+}
+
+/* ================================================================== */
+/*  物理存在门禁 (2026-11-29 安全加固)                                    */
+/*  采集服务只允许在「出厂态 / 配网窗口开着」时被局域网访问 —— 与 BLE 凭据  */
+/*  写入同一条信任边界 (物理按键开窗 = 人在设备旁)。已配网且窗口关闭后,     */
+/*  任何局域网探测 (页面/写入/推流) 一律 403。/rms 例外: 已授权建立的采集   */
+/*  WS 会话期间电平表仍可用 (App 采集页要实时显示), 平时照样拒绝           */
+/* ================================================================== */
+
+static bool isCollectWindowOpen() {
+  return !wifiHasSavedCredentials() || bleProvisionIsEnabled();
+}
+
+static void sendForbidden(WiFiClient& c) {
+  static const char body[] = "{\"ok\":false,\"err\":\"not_allowed\"}";
+  Serial.println("[Collect] 403: 门禁拒绝 (已配网且配网窗口未开)");
+  c.print("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nCache-Control: no-cache\r\nContent-Length: ");
+  c.print(strlen(body));
+  c.print("\r\nConnection: close\r\n\r\n");
+  c.print(body);
 }
 
 /* ================================================================== */
@@ -293,11 +318,25 @@ static void sendHtml(WiFiClient& c) {
 }
 
 static void route(WiFiClient& c, const String& path, const String& query) {
+  // 物理存在门禁: 页面/改指向/推流入口只在出厂态或配网窗口期可达
   if (path == "/" || path == "/index.html") {
+    if (!isCollectWindowOpen()) {
+      sendForbidden(c);
+      return;
+    }
     sendHtml(c);
   } else if (path == "/rms") {
+    // 已授权采集会话期间放行 (App 电平表), 平时拒绝局域网探测
+    if (!isCollectWindowOpen() && !collectServerIsClientActive()) {
+      sendForbidden(c);
+      return;
+    }
     handleRms(c);
   } else if (path == "/setserver") {
+    if (!isCollectWindowOpen()) {
+      sendForbidden(c);
+      return;
+    }
     handleSetServer(c, query);
   } else {
     c.print("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -344,11 +383,21 @@ static bool serveHttp(WiFiClient& c) {
   // WebSocket 升级
   String upgrade = getHeader(req, "Upgrade");
   if (fullPath == "/ws" && upgrade.equalsIgnoreCase("websocket")) {
+    if (!isCollectWindowOpen()) {
+      sendForbidden(c);
+      return false;   // 未升级, 调用方随即关闭连接
+    }
     String key = getHeader(req, "Sec-WebSocket-Key");
     c.print("HTTP/1.1 101 Switching Protocols\r\n");
     c.print("Upgrade: websocket\r\n");
     c.print("Connection: Upgrade\r\n");
     c.print(String("Sec-WebSocket-Accept: ") + wsAcceptKey(key) + "\r\n\r\n");
+    // 新 /ws 覆盖旧连接前先停掉旧 socket: 直接赋值会让旧 WiFiClient 的底层
+    // 连接失去归属 (socket 泄露, 表现为残留连接占着端口/缓冲)
+    if (s_wsClient && s_wsClient.connected()) {
+      s_wsClient.stop();
+      Serial.println("[WS] 旧采集连接已被新连接顶掉 (先 stop 旧 socket)");
+    }
     s_wsClient = c;
     // 新连接: 重置采集状态, 避免继承上次卡住/未结束的会话
     audioPipelineCollectReset();
@@ -433,6 +482,31 @@ void collectServerLoop() {
       }
     }
   }
-
-  delay(1);   // 关键: 让出 CPU, WiFi 栈才能处理新连接和收到的数据
+  // (delay(1) 已删: 主循环 loop() 末尾已有同款让出, 这里重复 delay 白白
+  //  抬高推流节拍间隔 —— 诊断指标 s_maxIterUs 会虚大)
 }
+
+#else /* !ENABLE_COLLECT_SERVER */
+
+/* ================================================================== */
+/*  生产构建 (ENABLE_COLLECT_SERVER = 0): 采集服务整体编译剔除            */
+/*  不引入 collect_page_html.h / WiFiServer / mDNS / 采集推流代码,       */
+/*  audio_pipeline 的 wsRing 预分配同样被剔除 (见 audio_pipeline.cpp)。  */
+/*  对外函数保持头文件签名: 安全空实现/拒绝返回                           */
+/* ================================================================== */
+
+void collectServerStart() {
+  Serial.println("[Collect] disabled (ENABLE_COLLECT_SERVER=0), skip");
+}
+
+void collectServerLoop() {}
+
+bool collectServerIsRecording() {
+  return false;
+}
+
+bool collectServerIsClientActive() {
+  return false;
+}
+
+#endif /* ENABLE_COLLECT_SERVER */

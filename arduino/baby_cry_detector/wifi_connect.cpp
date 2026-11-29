@@ -29,6 +29,11 @@ static Preferences s_prefs;
 
 static String s_currentSSID;
 static String s_currentPass;
+// NVS 已存凭据的缓存 (2026-11-29 Flash 磨损节流): 每次掉线重连成功都无条件
+// putString 会反复擦写同一 NVS 页 —— NVS 有磨损均衡, 但 7x24 频繁掉线场景
+// 仍是无谓磨损。凭据与缓存相同则跳过落盘
+static String s_savedSSID;
+static String s_savedPass;
 
 /* ================================================================== */
 /*  内部工具                                                            */
@@ -71,6 +76,15 @@ static void scheduleReconnect(uint32_t now, uint32_t delayMs) {
 /*  对外接口                                                            */
 /* ================================================================== */
 
+/* 已配网设备「仅改服务器」场景的立即重连 (2026-11-29): 设备正处于掉线退避
+ * (最长 60s) 时, 用户经 BLE 只更新了服务器地址并等待重连结果 —— 不主动发起
+ * 就得干等退避到期。条件齐备 (有已存凭据、未连上、不在尝试中) 才发起 */
+void wifiReconnectSaved() {
+  if (s_hasSaved && !wifiIsConnected() && !s_attempting) {
+    wifiConnectBegin(s_savedSSID, s_savedPass);
+  }
+}
+
 void wifiConnectBegin(const String& ssid, const String& pass) {
   s_currentSSID = ssid;
   s_currentPass = pass;
@@ -98,14 +112,14 @@ void wifiConnectInit(WifiStatusCallback statusCb) {
       s_authFail = true;
   }, WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
 
-  // 读取已保存的凭据
-  String savedSSID = s_prefs.getString(NVS_KEY_WIFI_SSID, "");
-  String savedPass  = s_prefs.getString(NVS_KEY_WIFI_PASS, "");
-  s_hasSaved = (savedSSID.length() > 0 && savedPass.length() > 0);
+  // 读取已保存的凭据 (留缓存: 重连成功时比对, 相同则不重写 NVS)
+  s_savedSSID = s_prefs.getString(NVS_KEY_WIFI_SSID, "");
+  s_savedPass  = s_prefs.getString(NVS_KEY_WIFI_PASS, "");
+  s_hasSaved = (s_savedSSID.length() > 0 && s_savedPass.length() > 0);
 
   if (s_hasSaved) {
-    Serial.printf("[WiFi] Found saved WiFi: %s\n", savedSSID.c_str());
-    wifiConnectBegin(savedSSID, savedPass);
+    Serial.printf("[WiFi] Found saved WiFi: %s\n", s_savedSSID.c_str());
+    wifiConnectBegin(s_savedSSID, s_savedPass);
   }
   else {
     Serial.println("[WiFi] No saved credentials, waiting for BLE provisioning");
@@ -152,9 +166,13 @@ void wifiLoop() {
       Serial.printf("[WiFi] 掉线重连成功 (尝试 %lu 次)\n", (unsigned long)s_reconnectCount);
     }
 
-    // 持久化凭据
-    s_prefs.putString(NVS_KEY_WIFI_SSID, s_currentSSID);
-    s_prefs.putString(NVS_KEY_WIFI_PASS, s_currentPass);
+    // 持久化凭据: 与已存值相同则跳过 (Flash 磨损节流, 2026-11-29)
+    if (s_currentSSID != s_savedSSID || s_currentPass != s_savedPass) {
+      s_prefs.putString(NVS_KEY_WIFI_SSID, s_currentSSID);
+      s_prefs.putString(NVS_KEY_WIFI_PASS, s_currentPass);
+      s_savedSSID = s_currentSSID;
+      s_savedPass = s_currentPass;
+    }
     // 本次上电内立刻脱离出厂态: 否则 isFactoryState() 到重启前都为真,
     // LED 一直慢闪, closeProvisionWindow() 也会被它的早退挡掉 (广播不停)
     s_hasSaved = true;
@@ -196,10 +214,9 @@ void wifiLoop() {
         scheduleReconnect(now, s_backoff);
       }
       else {
-        // 重试
-        WiFi.disconnect();
-        WiFi.begin(s_currentSSID.c_str(), s_currentPass.c_str());
-        s_attemptStart = now;
+        // 重试 (startAttempt 统一入口: disconnect + begin + setSleep(false),
+        // 旧版手写三行漏了 setSleep —— 掉线重连成功后 modem 打盹会拖累推流)
+        startAttempt(now);
       }
     }
   }

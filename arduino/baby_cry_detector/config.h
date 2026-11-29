@@ -48,6 +48,7 @@
 #define BLE_STATUS_ERROR_SERVER_AUTH "error:server_auth"  // 设备令牌被 server 握手期拒绝 (401), 已停止重连
 #define BLE_STATUS_ERROR_PROVISION  "error:provisioning_closed"  // 配网窗口未开, 写入被拒
 #define BLE_STATUS_ERROR_SERVER_URL "error:server_url"  // 服务器地址未通过校验, 写入被拒
+#define BLE_STATUS_ERROR_DEVICE_TOKEN "error:device_token"  // 设备令牌非法 (超长/含非法字符), 写入被拒
 #define BLE_STATUS_FACTORY_RESET    "factory_reset"  // 恢复出厂 (BOOT 长按 10s) 触发时经 BLE 通知
 
 /* ================================================================== */
@@ -107,7 +108,24 @@
 #define SERVER_REPORT_MS_ACTIVE   500
 #define SERVER_REPORT_MS_IDLE     2000
 
-#define SERVER_RECONNECT_MS       3000  // WS 断线重连间隔
+/* WS 断线重连指数退避 (2026-11-29, 取代原固定 SERVER_RECONNECT_MS 3s):
+ * 3s → 6s → 12s → 24s → 30s 封顶; 连接成功或 serverLinkStart() 时复位回 MIN。
+ * 7x24 上线态: 后端/网络长时间不可达时不再每 3 秒空撞 DNS+TCP */
+#define SERVER_BACKOFF_MIN_MS     3000
+#define SERVER_BACKOFF_MAX_MS     30000
+
+/* TLS (wss) 模式专用: SNTP 校时门槛。1970 年盲拨 TLS 会因证书 notBefore
+ * 校验直接失败 (BADCERT_FUTURE), 故 time() 未过该纪元前暂缓建连 (serverLinkLoop)。
+ * 1700000000 = 2023-11-14, 远晚于任何现役证书的有效起点 */
+#define SERVER_TLS_MIN_EPOCH      1700000000UL
+
+/* 局域网采集服务总开关: 开发/联调用默认 1 (WiFiServer(80) + mDNS + 板载采集页);
+ * 生产(上线)固件经 [env:baby_cry_detector_prod] 置 0 —— collect_server 整体
+ * 编译剔除 (含 audio_pipeline 的 128KB wsRing 预分配), 设备只与后端 wss 通信,
+ * 不暴露任何局域网明文口。BLE 配网路径不受影响 */
+#ifndef ENABLE_COLLECT_SERVER
+#define ENABLE_COLLECT_SERVER 1
+#endif
 
 /* 死链检测 (TCP 半开黑洞: 板子在发 audio, 服务端早已不可达, 但 TCP 写不报错,
  * 双方各揣着一条「假活」连接, App 周期性误判离线):

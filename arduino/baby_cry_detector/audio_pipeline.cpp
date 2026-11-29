@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <ESP_I2S.h>
+#include <atomic>
 #include <math.h>
 
 #include "config.h"
@@ -54,20 +55,33 @@ static const uint32_t WINDOW_SAMPLES = INFER_WINDOW_SAMPLES;
  *     自由堆贴着需求红线, 运行期碎片化下分配必失败 (2026-11-20 真机),
  *     改为开机定位分配 —— 代价是常态少 32KB, 换采集会话确定性可用 */
 static int16_t* rmsRing = nullptr;                 // 电平表环形缓冲
-static volatile uint32_t rmsHead = 0;
+/* 回绕修复 (2026-11-29): 原单调自增 rmsHead 在 74.5h (2^32/16kHz) 溢出瞬间,
+ * 取模跳变会把电平表历史拉成噪声。改有界游标: rmsWriteIdx 恒在 [0, RING),
+ * rmsValidCount 封顶 RING。二者仅采集任务 (Core 0) 写, 消费方经 levelMux
+ * 临界区取快照 (audioPipelineRingRms) */
+static uint32_t rmsWriteIdx = 0;
+static uint32_t rmsValidCount = 0;
 
+#if ENABLE_COLLECT_SERVER
+/* 采集推流环形缓冲的无锁 SPSC 协议 (2026-11-29 重构):
+ *   - Core 0 (采集任务) 只写 wsRingHead (溢出置 wsLost/wsLostEvents 并**丢弃
+ *     当前新样本**, 绝不修改 wsRingTail —— Tail 的写权在消费核)
+ *   - loop (Core 1) 只写 wsRingTail
+ *   - 跨核可见性: 发布方 release / 观察方 acquire
+ * 原 volatile 单调 uint32 既有溢出回绕, 又有双核各写一端的丢更新竞态 */
 static int16_t* wsRing = nullptr;                  // 采集推流环形缓冲 (开机常驻, 见上)
 static bool s_wsRingPreallocated = false;          // true=开机预分配, CollectFree 只复位不释放
-static volatile uint32_t wsRingHead = 0;           // 生产 (采集任务)
-static volatile uint32_t wsRingTail = 0;           // 消费 (loop 推 WS)
-static volatile bool wsCollecting = false;
-static volatile uint32_t wsSamples = 0;
-static volatile bool wsLost = false;
+static std::atomic<uint32_t> wsRingHead{0};        // 生产 (采集任务) 独占写
+static std::atomic<uint32_t> wsRingTail{0};        // 消费 (loop 推 WS) 独占写
+static std::atomic<bool> wsCollecting{false};
+static std::atomic<uint32_t> wsSamples{0};
+static std::atomic<bool> wsLost{false};
 /* 丢样诊断仪表 (2026-11-24): 区分「平均排空不及」vs「瞬时阻塞尖峰」。
- * wsRingHighWater = 会话内最大积压 (贴满 4000 = 排空长期跟不上);
- * wsLostEvents = 环满覆盖事件数 (=丢样数, 每事件丢最旧 1 样本) */
-static volatile uint32_t wsRingHighWater = 0;
-static volatile uint32_t wsLostEvents = 0;
+ * wsRingHighWater = 会话内最大积压 (贴满 = 排空长期跟不上);
+ * wsLostEvents = 环满丢弃事件数 (现语义: 丢当前新样本) */
+static std::atomic<uint32_t> wsRingHighWater{0};
+static std::atomic<uint32_t> wsLostEvents{0};
+#endif /* ENABLE_COLLECT_SERVER */
 
 /* 环形缓冲分配: PSRAM 优先, 失败回落内部堆 (行为兜底, 与 windowRaw 同策略) */
 static int16_t* allocRingBuffer(size_t samples, const char* tag) {
@@ -91,10 +105,15 @@ static int16_t* allocRingBuffer(size_t samples, const char* tag) {
  * PSRAM 不可用时自动回落到内部堆（行为与旧版一致，不会因此起不来）。 */
 static int16_t* windowRaw = nullptr;
 static bool windowRawInPsram = false;
-static volatile uint8_t windowState = 0;
-static volatile bool listenEnabled = false;
-static volatile uint32_t windowFill = 0;
-static volatile uint32_t droppedSamples = 0;
+/* 推理窗状态机 0=填充中 1=待消费 2=消费中 (跨核交接用 CAS):
+ *   - Core 0: 0->1 (填满), 1->0 (listen 关闭时撤回)
+ *   - Core 1: 1->2 (TakeWindow), 2->0 (ReleaseWindow)
+ * listenEnabled 跨核开关; windowFill 归 Core 0 **独占写** (2026-11-29 修复:
+ * 旧版 SetListenEnabled 在 loopTask 直写 windowFill, 与采集任务并发 = 竞态) */
+static std::atomic<uint8_t> windowState{0};
+static std::atomic<bool> listenEnabled{false};
+static uint32_t windowFill = 0;                    // 仅采集任务 (Core 0) 写
+static std::atomic<uint32_t> droppedSamples{0};
 
 /* 最近一个采集块的电平 (临界区保护) */
 static portMUX_TYPE levelMux = portMUX_INITIALIZER_UNLOCKED;
@@ -126,6 +145,11 @@ static void audioPipeTask(void* param) {
 
   static int16_t buf[AUDIO_CHUNK_SAMPLES];
   HighPassState hp = { 0, 0, 0, 0, 0, 0 };
+  // 电平表游标的写端局部副本 (P1 单边加锁修复): 样本循环内只动局部变量,
+  // 每块结束在 levelMux 临界区与 chunkRms/chunkPeak 一并写回全局 ——
+  // 读端 audioPipelineRingRms 的快照与写端共用同一把锁, 消除「锁未生效」的裸写
+  uint32_t wIdx = 0;
+  uint32_t wCnt = 0;
 
   for (;;) {
     size_t bytesRead = i2s.readBytes((char*)buf, sizeof(buf));
@@ -135,47 +159,64 @@ static void audioPipeTask(void* param) {
     }
     int n = bytesRead / 2;
 
-    double squareSum = 0;
+    float squareSum = 0;   // 单精度: ESP32-S3 硬件 FPU, 热路径禁用 double 软模拟
     int32_t peak = 0;
     for (int i = 0; i < n; i++) {
       int16_t sf = hpProcessI16(&hp, buf[i]);
       int32_t a = sf < 0 ? -sf : sf;
       if (a > peak) peak = a;
-      squareSum += (double)sf * sf;
+      squareSum += (float)sf * (float)sf;
 
-      rmsRing[rmsHead % RMS_RING_SAMPLES] = sf;
-      rmsHead++;
+      // 电平表: 有界游标写入 (回绕修复, 见变量声明处注释); 只动写端局部副本
+      rmsRing[wIdx] = sf;
+      if (++wIdx >= RMS_RING_SAMPLES) wIdx = 0;
+      if (wCnt < RMS_RING_SAMPLES) wCnt++;
 
-      if (wsCollecting && wsRing != nullptr) {
-        uint32_t depth = wsRingHead - wsRingTail;
+#if ENABLE_COLLECT_SERVER
+      if (wsCollecting.load(std::memory_order_relaxed) && wsRing != nullptr) {
+        // SPSC: 读 Tail (acquire) 算积压, 满 = 丢当前新样本 (写权不碰 Tail)
+        uint32_t depth = wsRingHead.load(std::memory_order_relaxed)
+                       - wsRingTail.load(std::memory_order_acquire);
         if (depth >= WS_RING_SAMPLES) {
-          wsLost = true;                 // 消费不及时, 覆盖最旧
-          wsLostEvents++;
-          wsRingTail++;
+          wsLost.store(true, std::memory_order_relaxed);   // 消费不及时
+          wsLostEvents.fetch_add(1, std::memory_order_relaxed);
+        } else {
+          wsRing[wsRingHead.load(std::memory_order_relaxed) % WS_RING_SAMPLES] = sf;
+          wsRingHead.fetch_add(1, std::memory_order_release);
+          wsSamples.fetch_add(1, std::memory_order_relaxed);
+          if (depth > wsRingHighWater.load(std::memory_order_relaxed)) {
+            wsRingHighWater.store(depth, std::memory_order_relaxed);
+          }
         }
-        if (depth > wsRingHighWater) wsRingHighWater = depth;
-        wsRing[wsRingHead % WS_RING_SAMPLES] = sf;
-        wsRingHead++;
-        wsSamples++;
       }
+#endif
 
-      if (listenEnabled && windowRaw != nullptr) {
-        if (windowState == 0) {
-          windowRaw[windowFill++] = sf;
-          if (windowFill >= WINDOW_SAMPLES) {
-            windowState = 1;             // 待消费 (任务在窗口被取走前不再写入)
+      if (listenEnabled.load(std::memory_order_acquire) && windowRaw != nullptr) {
+        uint8_t st = windowState.load(std::memory_order_relaxed);
+        if (st == 0) {
+          windowRaw[windowFill] = sf;
+          if (++windowFill >= WINDOW_SAMPLES) {
+            windowState.store(1, std::memory_order_release);   // 待消费
             windowFill = 0;
           }
         } else {
-          droppedSamples++;              // 待消费/消费中: 本样本无处可写, 丢弃
+          droppedSamples.fetch_add(1, std::memory_order_relaxed);   // 待消费/消费中: 丢弃
         }
+      } else if (!listenEnabled.load(std::memory_order_acquire)) {
+        // 监听已关: 清窗由 Core 0 独占完成 (SetListenEnabled 不再跨核写 windowFill)。
+        // 只撤「待消费」(1->0); 消费中 (2) 的窗口交由 infer ReleaseWindow 归 0
+        uint8_t st = windowState.load(std::memory_order_relaxed);
+        if (st == 1) windowState.compare_exchange_strong(st, 0);
+        windowFill = 0;
       }
     }
 
-    uint32_t rms = (uint32_t)sqrt(squareSum / n);
+    uint32_t rms = (uint32_t)sqrtf(squareSum / (float)n);
     portENTER_CRITICAL(&levelMux);
     chunkRms = rms;
     chunkPeak = peak;
+    rmsWriteIdx = wIdx;      // 游标写回与读端快照同锁 (P1 修复)
+    rmsValidCount = wCnt;
     portEXIT_CRITICAL(&levelMux);
   }
 }
@@ -197,6 +238,7 @@ void audioPipelineStart() {
   }
   memset((void*)rmsRing, 0, (size_t)RMS_RING_SAMPLES * sizeof(int16_t));
 
+#if ENABLE_COLLECT_SERVER
   if (wsRing == nullptr) {
     wsRing = allocRingBuffer(WS_RING_SAMPLES, "wsRing");
     s_wsRingPreallocated = (wsRing != nullptr);
@@ -208,6 +250,9 @@ void audioPipelineStart() {
       Serial.println("[AudioPipe] ERR: wsRing 预分配失败, 采集将走运行期懒分配");
     }
   }
+#else
+  Serial.println("[AudioPipe] 采集推流已禁用 (ENABLE_COLLECT_SERVER=0), wsRing 不预分配");
+#endif
 
   /* 推理窗优先放 PSRAM；失败则退回内部堆，保证功能可用 */
   if (windowRaw == nullptr) {
@@ -242,52 +287,66 @@ void audioPipelineLevel(uint32_t* rms, int32_t* peak) {
 }
 
 uint32_t audioPipelineRingRms() {
-  uint32_t n = (rmsHead < RMS_RING_SAMPLES) ? rmsHead : RMS_RING_SAMPLES;
-  if (n == 0) return 0;
-  double sum = 0;
+  // 有界游标快照 (levelMux 临界区), 无回绕; 求和在锁外做
+  portENTER_CRITICAL(&levelMux);
+  uint32_t idx = rmsWriteIdx;
+  uint32_t n = rmsValidCount;
+  portEXIT_CRITICAL(&levelMux);
+  if (n == 0 || rmsRing == nullptr) return 0;
+  float sum = 0;
   for (uint32_t i = 0; i < n; i++) {
-    double v = rmsRing[(rmsHead - 1 - i) % RMS_RING_SAMPLES];
+    float v = rmsRing[(idx + RMS_RING_SAMPLES - 1 - i) % RMS_RING_SAMPLES];
     sum += v * v;
   }
-  return (uint32_t)sqrt(sum / n);
+  return (uint32_t)sqrtf(sum / (float)n);
 }
 
 /* ---- 推理窗 ---- */
 
 void audioPipelineSetListenEnabled(bool enabled) {
   if (!enabled) {
-    // 关闭监听: 中断未填满的窗口, 丢弃待消费窗口
-    windowFill = 0;
-    windowState = 0;
+    // 关闭监听: 先落开关 (采集任务随后自行清窗), 再撤回「待消费」窗口。
+    // windowFill 归 Core 0 独占, 此处绝不写 (竞态修复, 见变量声明处注释);
+    // 消费中 (2) 的窗口不受影响, 由 infer ReleaseWindow 归 0
+    listenEnabled.store(false, std::memory_order_release);
+    uint8_t st = 1;
+    windowState.compare_exchange_strong(st, 0);
+  } else {
+    listenEnabled.store(true, std::memory_order_release);
   }
-  listenEnabled = enabled;
 }
 
 bool audioPipelineWindowReady() {
-  return windowState == 1;
+  return windowState.load(std::memory_order_acquire) == 1;
 }
 
 bool audioPipelineTakeWindow(const int16_t** samples, uint32_t* count) {
-  if (windowState != 1 || windowRaw == nullptr) return false;
+  uint8_t expected = 1;
+  if (!windowState.compare_exchange_strong(expected, 2)) return false;
+  if (windowRaw == nullptr) {
+    windowState.store(0, std::memory_order_release);
+    return false;
+  }
   *samples = windowRaw;
   *count = WINDOW_SAMPLES;
-  windowState = 2;
   return true;
 }
 
 void audioPipelineReleaseWindow() {
-  windowState = 0;
+  windowState.store(0, std::memory_order_release);
 }
 
 uint32_t audioPipelineDroppedWindows() {
   // 样本级丢弃折算成窗口数 (诊断用)
-  return droppedSamples / WINDOW_SAMPLES;
+  return droppedSamples.load(std::memory_order_relaxed) / WINDOW_SAMPLES;
 }
 
 /* ---- 采集推流 ---- */
 
+#if ENABLE_COLLECT_SERVER
+
 bool audioPipelineCollectStart() {
-  if (wsCollecting) return true;
+  if (wsCollecting.load(std::memory_order_relaxed)) return true;
   // 懒分配兜底 (常态已开机预分配, 走不到这里)。失败则拒绝会话 —— 比静默丢样本好
   if (wsRing == nullptr) {
     wsRing = allocRingBuffer(WS_RING_SAMPLES, "wsRing");
@@ -296,19 +355,20 @@ bool audioPipelineCollectStart() {
       return false;
     }
   }
-  wsRingHead = 0;
-  wsRingTail = 0;
-  wsSamples = 0;
-  wsLost = false;
-  wsRingHighWater = 0;
-  wsLostEvents = 0;
-  wsCollecting = true;
+  // 会话复位: 此时生产者必然静止 (上一会话已 stop + 120ms 静默), 单写者前提成立
+  wsRingHead.store(0, std::memory_order_relaxed);
+  wsRingTail.store(0, std::memory_order_relaxed);
+  wsSamples.store(0, std::memory_order_relaxed);
+  wsLost.store(false, std::memory_order_relaxed);
+  wsRingHighWater.store(0, std::memory_order_relaxed);
+  wsLostEvents.store(0, std::memory_order_relaxed);
+  wsCollecting.store(true, std::memory_order_release);
   Serial.println("[REC] start (WS stream)");
   return true;
 }
 
 void audioPipelineCollectStop() {
-  wsCollecting = false;   // 生产者停, ring 里的剩余数据仍可 pop 排干
+  wsCollecting.store(false, std::memory_order_release);   // 生产者停, ring 剩余数据仍可 pop 排干
 }
 
 /**
@@ -318,7 +378,7 @@ void audioPipelineCollectStop() {
  * 的最后一块, 避免释放后写入 (use-after-free)。
  */
 void audioPipelineCollectFree() {
-  wsCollecting = false;
+  wsCollecting.store(false, std::memory_order_release);
   if (wsRing == nullptr) return;
   // 等 120ms: 生产任务以 64ms 为周期轮询 wsCollecting, 兜住「flag 已读、写入在途」
   // 的最后一块。常驻预分配模式下只复位不释放 (运行期释放/重分配正是碎片化来源)
@@ -334,37 +394,58 @@ void audioPipelineCollectFree() {
 
 void audioPipelineCollectReset() {
   audioPipelineCollectFree();
-  wsRingHead = 0;
-  wsRingTail = 0;
-  wsSamples = 0;
-  wsLost = false;
+  wsRingHead.store(0, std::memory_order_relaxed);
+  wsRingTail.store(0, std::memory_order_relaxed);
+  wsSamples.store(0, std::memory_order_relaxed);
+  wsLost.store(false, std::memory_order_relaxed);
 }
 
 bool audioPipelineCollectActive() {
-  return wsCollecting;
+  return wsCollecting.load(std::memory_order_relaxed);
 }
 
 size_t audioPipelinePopChunk(int16_t* out) {
-  if (wsRing == nullptr || wsRingHead - wsRingTail < AUDIO_CHUNK_SAMPLES) return 0;
+  uint32_t head = wsRingHead.load(std::memory_order_acquire);
+  uint32_t tail = wsRingTail.load(std::memory_order_relaxed);
+  if (wsRing == nullptr || head - tail < AUDIO_CHUNK_SAMPLES) return 0;
   for (int i = 0; i < AUDIO_CHUNK_SAMPLES; i++) {
-    out[i] = wsRing[wsRingTail % WS_RING_SAMPLES];
-    wsRingTail++;
+    out[i] = wsRing[tail % WS_RING_SAMPLES];
+    tail++;
   }
+  wsRingTail.store(tail, std::memory_order_release);
   return AUDIO_CHUNK_SAMPLES;
 }
 
 uint32_t audioPipelineCollectSamples() {
-  return wsSamples;
+  return wsSamples.load(std::memory_order_relaxed);
 }
 
 bool audioPipelineCollectLost() {
-  return wsLost;
+  return wsLost.load(std::memory_order_relaxed);
 }
 
 uint32_t audioPipelineCollectHighWater() {
-  return wsRingHighWater;
+  return wsRingHighWater.load(std::memory_order_relaxed);
 }
 
 uint32_t audioPipelineCollectLostEvents() {
-  return wsLostEvents;
+  return wsLostEvents.load(std::memory_order_relaxed);
 }
+
+#else /* !ENABLE_COLLECT_SERVER */
+
+/* 采集推流剔除态: 全部安全空实现/拒绝。collect_server 在 prod 构建同样被
+ * 剔除, 这里是双保险 (防止未来误引用) */
+
+bool audioPipelineCollectStart() { return false; }
+void audioPipelineCollectStop() {}
+void audioPipelineCollectFree() {}
+void audioPipelineCollectReset() {}
+bool audioPipelineCollectActive() { return false; }
+size_t audioPipelinePopChunk(int16_t*) { return 0; }
+uint32_t audioPipelineCollectSamples() { return 0; }
+bool audioPipelineCollectLost() { return false; }
+uint32_t audioPipelineCollectHighWater() { return 0; }
+uint32_t audioPipelineCollectLostEvents() { return 0; }
+
+#endif /* ENABLE_COLLECT_SERVER */

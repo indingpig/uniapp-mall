@@ -11,6 +11,7 @@
 #include <WiFi.h>
 #include <esp_mac.h>        // esp_read_mac (蓝牙身份地址派生的基准, 不依赖 WiFi 启动时序)
 #include <esp_gap_ble_api.h>  // esp_ble_remove_bond_device / esp_ble_get_bond_device_num
+#include <atomic>
 #include <vector>
 #include <algorithm>
 
@@ -26,17 +27,24 @@ static BLEService*         s_service     = nullptr;   // 启动诊断：打印�
 static String s_deviceName;   // 广播名, 刷新 DeviceInfo JSON 时复用
 
 static BleCredentialsCallback s_credsCb  = nullptr;
-static bool    s_bleConnected = false;
-static bool    s_enabled = true;   // 配网窗口: 出厂态默认开, 主固件按 NVS 凭据状态设定
+static BleServerOnlyCallback s_serverOnlyCb = nullptr;
+/* 「仅更新服务器」转发标志: ServerURL 写回调跑在 BT 任务, 而 wifiReconnectSaved/
+ * serverLinkStart 必须在 loopTask 执行 (碰 WiFi/server_link 栈状态) —— BT 回调
+ * 只置位, bleProvisionLoop (loopTask) exchange 消费 */
+static std::atomic<bool> s_serverReloadPending{false};
+/* 跨 BT 任务 (BLE 回调) 与 loopTask 共享的开关一律 std::atomic<bool>
+ * (2026-11-29 稳定性: volatile 不保证跨核可见性与读写原子性) */
+static std::atomic<bool> s_bleConnected{false};
+static std::atomic<bool> s_enabled{true};   // 配网窗口: 出厂态默认开, 主固件按 NVS 凭据状态设定
 
-// 暂存 App 写入的凭据
+// 暂存 App 写入的凭据 (仅 loopTask 读写: BT 回调写、ServerURL 写完后清、断连清)
 static String s_pendingSSID;
 static String s_pendingPass;
 
 // WiFi 列表扫描: App 写 WIFI_LIST 只置位, 真正的 WiFi API 调用都在 bleProvisionLoop
 // (loop task) 里做 —— BLE 回调跑在 BT 任务, 跨任务调 WiFi 容易撞上栈未就绪的状态
-static bool     s_scanRequested = false;
-static bool     s_scanStarted   = false;
+static std::atomic<bool> s_scanRequested{false};
+static bool     s_scanStarted   = false;   // 仅 loopTask 访问, 普通 bool 即可
 static uint32_t s_scanRetryAt   = 0;
 static uint8_t  s_scanRetries   = 0;
 
@@ -45,9 +53,9 @@ static uint8_t  s_scanRetries   = 0;
 // 能到达就证明手机服务发现已完成, 之后到凭据写入之间隔着人的操作时间, 无竞态:
 // 固定时刻发起 (500ms / 5s 兜底) 都实测撞上发现服务 → 配对/加密 FAIL → 手机断连
 // (2026-11-08 串口日志, 即「配网偶发超时」的根因)
-static bool          s_encryptPending = false;
-static bool          s_encryptDone    = false;   // 本次连接只主动发起一次
-static bool          s_encrypted      = false;   // 链路已加密 (onAuthenticationComplete 回填)
+static std::atomic<bool> s_encryptPending{false};
+static std::atomic<bool> s_encryptDone{false};    // 本次连接只主动发起一次
+static std::atomic<bool> s_encrypted{false};      // 链路已加密 (onAuthenticationComplete 回填)
 static esp_bd_addr_t s_encryptBda;
 static uint32_t      s_scanWaitAt      = 0;      // 等待配对完成的起点
 static const uint32_t BLE_PAIR_WAIT_MS = 20000;  // 配对等待上限, 超时给 App 明确错误
@@ -160,17 +168,37 @@ class ServerURLWriteCallback : public BLECharacteristicCallbacks {
     prefs.putString(NVS_KEY_SERVER_URL, url);
     prefs.end();
 
-    // 服务器地址是最后一个特征值 -> 凭据齐全
-    // 密码为空 = 开放网络：产品上不支持（无 WiFi 场景走手机热点/随身 WiFi，自带密码），
-    // App 端已在提交前拦截；这里按凭据不完整处理，双保险
+    // 服务器地址是最后一个特征值 -> 按暂存凭据状态分流 (2026-11-29「沿用 WiFi」):
+    //   两项齐全 = 完整配网; 两项全空 = 仅更新服务器(沿用已存 WiFi);
+    //   一半一半 = 半截凭据, 清暂存明确报错, 绝不静默沿用旧 WiFi
     if (s_pendingSSID.length() > 0 && s_pendingPass.length() > 0) {
       Serial.println("[BLE] All credentials received!");
       if (s_credsCb) {
         s_credsCb(s_pendingSSID, s_pendingPass);
       }
+      // 凭据已交付: 清暂存 —— 断连/重配网不会把旧凭据二次下发,
+      // 也不会让重启前的运行态残留含密码的 String
+      s_pendingSSID = "";
+      s_pendingPass = "";
+    }
+    else if (s_pendingSSID.length() == 0 && s_pendingPass.length() == 0) {
+      if (wifiHasSavedCredentials()) {
+        // BT 任务只置位; 实际重连/重启 server_link 由 bleProvisionLoop (loopTask)
+        // 执行 —— serverLinkStart 碰 WiFi/BLE 栈状态, 绝不能在 BT 回调里直接调
+        s_serverReloadPending.store(true, std::memory_order_release);
+        Serial.println("[BLE] Server URL updated (reuse saved WiFi)");
+      }
+      else {
+        // 出厂态没有任何已存 WiFi 可沿用: 明确报错, 别让 App 干等超时
+        Serial.println("[BLE] Server URL rejected: 出厂态无已存 WiFi 可沿用, 需完整配网");
+        bleProvisionUpdateStatus(BLE_STATUS_ERROR_SSID);
+      }
     }
     else {
-      Serial.println("[BLE] Warning: SSID/密码不完整 (开放网络不支持空密码)");
+      Serial.println("[BLE] SSID/密码只写了一半, 清空暂存 (开放网络不支持空密码)");
+      s_pendingSSID = "";
+      s_pendingPass = "";
+      bleProvisionUpdateStatus(BLE_STATUS_ERROR_SSID);
     }
   }
 };
@@ -194,6 +222,7 @@ class DeviceTokenWriteCallback : public BLECharacteristicCallbacks {
 
     if (token.length() > DEVICE_TOKEN_MAX_LEN) {
       Serial.printf("[BLE] Device token rejected (too long: %u)\n", (unsigned)token.length());
+      bleProvisionUpdateStatus(BLE_STATUS_ERROR_DEVICE_TOKEN);
       return;
     }
     // 只接受 URL/header 安全字符, 避免固件拼请求头时被注入 CRLF
@@ -203,6 +232,7 @@ class DeviceTokenWriteCallback : public BLECharacteristicCallbacks {
                 (ch >= 'A' && ch <= 'Z') || ch == '-' || ch == '_' || ch == '.';
       if (!ok) {
         Serial.printf("[BLE] Device token rejected (illegal char at %u)\n", (unsigned)i);
+        bleProvisionUpdateStatus(BLE_STATUS_ERROR_DEVICE_TOKEN);
         return;
       }
     }
@@ -261,6 +291,10 @@ class ServerConnectionCallback : public BLEServerCallbacks {
     s_encryptPending = false;
     s_encryptDone = false;
     s_encrypted = false;
+    // 未交付完的凭据一并清掉 (2026-11-29): 防下次连接把上次写了一半的
+    // SSID/密码误当成完整凭据触发 wifiConnectBegin
+    s_pendingSSID = "";
+    s_pendingPass = "";
     if (s_enabled) {
       Serial.println("[BLE] App disconnected, restarting advertising");
       BLEDevice::startAdvertising();
@@ -366,6 +400,11 @@ static void sendWifiListResults() {
 
 void bleProvisionLoop() {
   dumpGattTableOnce();   // 启动后一次性打印板子真实 GATT 属性表（排查手机缓存用）
+  // 「仅更新服务器（沿用已存 WiFi）」: BT 写回调只置位, 这里 (loopTask) 安全
+  // 消费 —— 回调体可能重连 WiFi / 重启 server_link, 不能在 BT 任务执行
+  if (s_serverReloadPending.exchange(false, std::memory_order_acq_rel) && s_serverOnlyCb) {
+    s_serverOnlyCb();
+  }
   // -- 发起链路加密: 由 App 的 WiFiList 写入触发 (见 s_encryptPending 注释) --
   if (s_encryptPending && !s_encryptDone && s_bleConnected) {
     s_encryptPending = false;
@@ -438,6 +477,10 @@ void bleProvisionLoop() {
 
 void bleProvisionSetCredentialsCallback(BleCredentialsCallback cb) {
   s_credsCb = cb;
+}
+
+void bleProvisionSetServerOnlyCallback(BleServerOnlyCallback cb) {
+  s_serverOnlyCb = cb;
 }
 
 void bleProvisionSetEnabled(bool enabled) {
@@ -636,8 +679,13 @@ void bleProvisionInit(const char* deviceName) {
  * 句柄由协议栈在 BT 任务里异步回填，所以延迟到 loop 里读 */
 static void dumpGattTableOnce() {
   static uint32_t s_dumpAt = 0;
-  if (s_dumpAt == 0) s_dumpAt = millis() + 1500;   // 服务启动后 1.5s，句柄已就绪
-  if (s_service == nullptr || millis() < s_dumpAt) return;
+  static bool s_dumped = false;   // 完成标记 (2026-11-29 回绕修复: 原 s_dumpAt=UINT32_MAX
+  if (s_dumped) return;           // 做标记, 49.7 天后 millis 回绕会让判定失真)
+  if (s_dumpAt == 0) {
+    s_dumpAt = millis() + 1500;   // 服务启动后 1.5s，句柄已就绪
+    return;
+  }
+  if (s_service == nullptr || (int32_t)(millis() - s_dumpAt) < 0) return;
 
   struct Entry { const char* name; const char* uuid; };
   static const Entry kEntries[] = {
@@ -661,5 +709,5 @@ static void dumpGattTableOnce() {
     Serial.printf("[BLE] ⚠️ GATT 表不完整: %u 个特征值未注册。最常见原因是超出服务的句柄上限"
                   "（见 BLE_SERVICE_NUM_HANDLES，框架默认仅 15），协议栈会静默丢弃超限项\n", missing);
   }
-  s_dumpAt = UINT32_MAX;   // 只打印一次
+  s_dumped = true;   // 只打印一次
 }

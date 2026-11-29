@@ -39,6 +39,14 @@ void wifiConnectInit(WifiStatusCallback statusCb);
 void wifiConnectBegin(const String& ssid, const String& pass);
 
 /**
+ * 立即用 NVS 已存凭据发起重连 (非阻塞)。
+ * 「已配网设备仅更新服务器地址/令牌」场景专用: 设备可能正处于掉线退避态
+ * (最长 60s), 用户提交仅改服务器地址后要立刻看到结果, 不该干等退避到期。
+ * 条件不齐 (无已存凭据/已连接/正在尝试) 时为无害空操作
+ */
+void wifiReconnectSaved();
+
+/**
  * 状态轮询 (必须在主 loop 中调用)
  * 处理连接结果: 成功/超时
  */

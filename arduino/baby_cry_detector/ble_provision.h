@@ -53,6 +53,11 @@
 /* 凭据回调: App 写入 SSID+密码+服务器地址全部完成后触发 */
 typedef void (*BleCredentialsCallback)(const String& ssid, const String& pass);
 
+/* 「仅更新服务器地址/设备令牌（沿用设备已存 WiFi）」回调: App 只写 ServerURL
+ * 而不带 WiFi 凭据时触发。在 loopTask 中执行（BT 写回调经原子标志转发，
+ * 绝不在 BT 任务里碰 WiFi/server_link） */
+typedef void (*BleServerOnlyCallback)();
+
 /**
  * 初始化 BLE 外设并开始广播
  * @param deviceName 广播设备名 (如 "BabyMonitor-XXXX")
@@ -64,6 +69,13 @@ void bleProvisionInit(const char* deviceName);
  * @param cb 收到完整凭据时调用 (可能为空)
  */
 void bleProvisionSetCredentialsCallback(BleCredentialsCallback cb);
+
+/**
+ * 注册「仅更新服务器（沿用已存 WiFi）」回调: App 只写 ServerURL 且设备已有
+ * 已存 WiFi 凭据时, 在 loopTask 中调用 (主固件据此重连/重启 server_link)
+ * @param cb 回调 (可能为空)
+ */
+void bleProvisionSetServerOnlyCallback(BleServerOnlyCallback cb);
 
 /**
  * 上报状态给 App (通过 Status 特征值 notify)

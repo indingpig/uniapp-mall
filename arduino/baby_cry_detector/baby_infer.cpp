@@ -97,21 +97,23 @@ bool inferPoll(InferResult* out) {
   uint32_t count;
   if (!audioPipelineTakeWindow(&window, &count)) return false;
 
-  /* ---- AGC: RMS -> 增益(限幅) -> 归一化到推理缓冲 ---- */
-  double sumSq = 0;
+  /* ---- AGC: RMS -> 增益(限幅) -> 归一化到推理缓冲 ----
+   * float/`sqrtf`: ESP32-S3 带硬件单精度 FPU, double 是软模拟 (~1 个数量级慢)。
+   * 1s 窗 ×2 个循环的浮点全改单精度, 与原型 esp32_microphone 的 float 链一致 */
+  float sumSq = 0;
   for (uint32_t i = 0; i < count; i++) {
-    double v = (double)window[i];
+    float v = (float)window[i];
     sumSq += v * v;
   }
-  double rms = sqrt(sumSq / (double)count);
-  double g = (rms > 1.0) ? (double)AGC_TARGET_RMS / rms : (double)AGC_MAX_GAIN;
+  float rms = sqrtf(sumSq / (float)count);
+  float g = (rms > 1.0f) ? (float)AGC_TARGET_RMS / rms : (float)AGC_MAX_GAIN;
   if (g < AGC_MIN_GAIN) g = AGC_MIN_GAIN;
   if (g > AGC_MAX_GAIN) g = AGC_MAX_GAIN;
 
   for (uint32_t i = 0; i < count; i++) {
-    double v = (double)window[i] * g;
-    if (v > 32767.0) v = 32767.0;
-    else if (v < -32768.0) v = -32768.0;
+    float v = (float)window[i] * g;
+    if (v > 32767.0f) v = 32767.0f;
+    else if (v < -32768.0f) v = -32768.0f;
     s_inferBuffer[i] = (int16_t)v;
   }
   audioPipelineReleaseWindow();   // AGC 已消费完, 归还窗口 (分类期间任务继续填窗)
