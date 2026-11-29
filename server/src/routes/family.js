@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { FamilyError } from '../services/familyStore.js';
+import { joinLimiter } from '../services/rateLimit.js';
 import { ok } from '../services/errors.js';
 
 /** 称呼统一收敛：去空白、限 12 字、兜底「家人」 */
@@ -10,7 +11,8 @@ const sanitizeName = (raw) => {
 
 /**
  * 家庭共享路由（设计定义补全 P-08 / S-07）：
- * 所有者认领 → 扫码免确认加入 / 邀请需确认 → 成员管理（移除/撤销/退出）→ 解散
+ * 所有者出码/邀请 → 家人扫码免确认加入 / 受邀确认加入 → 成员管理（移除/撤销/退出）→ 解散
+ * 认领（POST /claim）已下线（2026-11-29 白名单方案）：所有者身份改由 /api/auth 注册签发。
  * 错误契约见《方案-接口状态码与业务码设计.md》：业务失败一律 throw FamilyError
  * （ApiError 子类）→ 错误中间件按 status/code/message 渲染 JSON；成功一律 ok()
  */
@@ -28,16 +30,6 @@ export function createFamilyRoutes(familyStore, notifyFamilyChanged) {
 
   const auth = (req) => familyStore.auth(req.headers['x-family-token']);
 
-  /** 所有者认领：已配对手机首次进入分享页时调用，先到先得 */
-  router.post('/claim', h((req, res) => {
-    const { token, name } = req.body || {};
-    if (!token) {
-      throw new FamilyError(400, '缺少认领凭证');
-    }
-    const owner = familyStore.claim(String(token), sanitizeName(name));
-    ok(res, { role: 'owner', ownerName: owner.name });
-  }));
-
   /** 成员总览：owner 含待确认邀请；member 含 self，不含邀请 */
   router.get('/overview', h((req, res) => {
     ok(res, familyStore.overview(auth(req)));
@@ -52,8 +44,8 @@ export function createFamilyRoutes(familyStore, notifyFamilyChanged) {
     ok(res, { code, expiresAt });
   }));
 
-  /** 免确认扫码加入 */
-  router.post('/join', h((req, res) => {
+  /** 免确认扫码加入（开放接口，挂 IP 限流防暴力刷 6 位码） */
+  router.post('/join', joinLimiter, h((req, res) => {
     const { code, name } = req.body || {};
     if (!code) {
       throw new FamilyError(400, '缺少加入码');
@@ -82,8 +74,8 @@ export function createFamilyRoutes(familyStore, notifyFamilyChanged) {
     ok(res, null);
   }));
 
-  /** 被邀请方凭码接受邀请（码即鉴权） */
-  router.post('/invites/:code/accept', h((req, res) => {
+  /** 被邀请方凭码接受邀请（码即鉴权，开放接口挂 IP 限流） */
+  router.post('/invites/:code/accept', joinLimiter, h((req, res) => {
     const { member } = familyStore.acceptInvite(String(req.params.code).toUpperCase());
     notifyFamilyChanged?.({ action: 'added', memberId: member.id });
     ok(res, { token: member.token, member: { id: member.id, name: member.name, joinedAt: member.joinedAt } });

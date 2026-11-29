@@ -12,7 +12,9 @@ import { createBabyRoutes } from './routes/baby.js';
 import { createHistoryRoutes } from './routes/history.js';
 import { createStatsRoutes } from './routes/stats.js';
 import { createFamilyRoutes } from './routes/family.js';
+import { createAuthRoutes } from './routes/auth.js';
 import { requireFamilyToken, logAuthConfig } from './services/auth.js';
+import { logAccountConfig } from './services/accounts.js';
 import { ApiError } from './services/errors.js';
 
 const PORT = process.env.PORT || 8080;
@@ -22,6 +24,9 @@ const PORT = process.env.PORT || 8080;
 const HOST = process.env.HOST || '0.0.0.0';
 
 const app = express();
+// 可信反代层数（方案 §3.6）：生产 Caddy 同机 = 1，本机直连 = 0。
+// 必须在路由前设置：影响 req.ip，进而影响限流与访问日志的客户端 IP 判定
+app.set('trust proxy', Number(process.env.TRUST_PROXY || 0));
 app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
 app.use(express.json());
 
@@ -30,6 +35,12 @@ const detector = new Detector();
 detector.on('statusChange', ({ from, to }) => {
   console.log(`[Detector] ${from} → ${to}`);
 });
+
+/** hasDevice（方案 §3.4）：ESP32 在线（本进程收到过数据）或历史库已有采样记录，
+ *  供多端登录的新手机决定直接进仪表盘还是停在「去配对设备」空态 */
+const getHasDevice = () =>
+  detector.rmsHistory.length > 0
+  || dataStore.getPage({ page: 1, pageSize: 1 }).total > 0;
 
 // ===== 鉴权分层（2026-11-26 上公网加固）=====
 // /api/health 刻意豁免：负载均衡/监控探活不该需要凭据，且它不暴露任何隐私数据。
@@ -46,6 +57,8 @@ app.use('/api/history', familyGuard, createHistoryRoutes(dataStore));
 app.use('/api/stats', familyGuard, createStatsRoutes());
 // family 路由内部自带更细的角色校验（owner/member 分支），此处只挡匿名
 app.use('/api/family', createFamilyRoutes(familyStore, notifyFamilyChanged));
+// 所有者账号（白名单注册/登录/登出）：开放接口，内部挂双层限流
+app.use('/api/auth', createAuthRoutes(familyStore, { getHasDevice, notifyFamilyChanged }));
 
 // ===== 错误契约（方案-接口状态码与业务码设计.md）=====
 // 未知 /api/* 一律 JSON 404（旧默认是 HTML 的 "Cannot GET /x"，还会在
@@ -86,6 +99,8 @@ if (useSimulator) {
 logNotifyConfig();
 // 鉴权配置状态（不打印密钥本体）
 logAuthConfig();
+// 所有者账号配置状态（白名单数/口令/一次性开关/限流，均不打印真实值）
+logAccountConfig();
 
 server.listen(PORT, HOST, () => {
   console.log(`[Server] Baby Cry Monitor API listening on http://${HOST}:${PORT}`);

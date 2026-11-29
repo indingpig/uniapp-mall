@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isSetupCodeOneTime, isWhitelistedKey, ownerMaxSessions } from './accounts.js';
 import { ApiError } from './errors.js';
 
 // ===== 有效期与上限（env 覆盖仅用于联调时缩短等待）=====
@@ -33,36 +34,134 @@ const genCode = () => {
 };
 const isExpired = (item) => Date.now() >= item.expiresAt;
 
+/** 是否带账号字段的 owner（区分存量 claim 时代的 { token, name, claimedAt } 记录） */
+const hasAccount = (owner) => Boolean(owner && owner.phoneKey && owner.passwordHash);
+
 class FamilyStore {
   constructor() {
-    /** 家庭注册表：owner + members(≤6，不含 owner) + 待确认 invites + 当前扫码加入码 */
+    /** 家庭注册表：owner(含账号与多会话 tokens) + members(≤6，不含 owner) + 待确认 invites + 当前扫码加入码 */
     this.registry = { owner: null, members: [], invites: [], joinCode: null };
     this._load();
   }
 
-  /** 所有者认领（先到先得）。幂等：同一 token 重复认领直接返回成功 */
-  claim(token, name) {
+  /* ------------------------------------------------------------------ */
+  /*  所有者账号（方案-登录注册与手机白名单.md §3.3）                       */
+  /* ------------------------------------------------------------------ */
+
+  /** 所有者注册。路由层已完成白名单/口令校验，这里负责分支与落盘：
+   *  - 无 owner 或存量 claim 记录 → 新建/接管，旧 token 立即作废
+   *  - 已有带账号 owner：一次性模式拒绝（409）；测试模式（ONETIME=false）覆盖更新
+   *    （保留现有 members 不被误清空）
+   *  @returns {string} 新签发的会话 token
+   */
+  registerOwner({ name, phoneKey, passwordHash }) {
+    const now = Date.now();
     const { owner } = this.registry;
-    if (owner) {
-      if (owner.token === token) return owner;
-      throw new FamilyError(409, '该家庭已被其他手机认领');
+    if (hasAccount(owner)) {
+      if (isSetupCodeOneTime()) {
+        // 生产默认：口令一次性，注册成功即锁死（同号已注册 / 异号冲突）
+        if (owner.phoneKey === phoneKey) {
+          throw new FamilyError(409, '该手机号已注册，请直接登录', 'PHONE_REGISTERED');
+        }
+        throw new FamilyError(409, '已有所有者账号，无法重复注册');
+      }
+      // 开发/测试：白名单号码凭口令覆盖重注册，全部旧会话作废
+      owner.name = name;
+      owner.phoneKey = phoneKey;
+      owner.passwordHash = passwordHash;
+      owner.registeredAt = now;
+      owner.tokens = [];
+      const token = genToken();
+      owner.tokens.push({ token, createdAt: now });
+      this._persist();
+      return token;
     }
-    const claimed = { token, name, claimedAt: Date.now() };
-    this.registry.owner = claimed;
+    const token = genToken();
+    this.registry.owner = {
+      name,
+      phoneKey,
+      passwordHash,
+      registeredAt: now,
+      tokens: [{ token, createdAt: now }],
+    };
     this._persist();
-    return claimed;
+    return token;
   }
 
-  /** 按 token 鉴权 → { role:'owner' } | { role:'member', member } */
+  /** 按手机号指纹查带账号的 owner；无账号的存量 claim 记录视为「未注册」 */
+  getOwnerByKey(key) {
+    const { owner } = this.registry;
+    return hasAccount(owner) && owner.phoneKey === key ? owner : null;
+  }
+
+  /** 是否存在带账号的 owner（注册一次性锁判断用） */
+  hasAccountOwner() {
+    return hasAccount(this.registry.owner);
+  }
+
+  /** 登录：追加新会话；超过上限淘汰最早的一条（方案 §3.3.1）。
+   *  tokens 恒按时间追加、createdAt 单调不减，队首即最旧，直接 shift 无需排序 */
+  loginOwner(key) {
+    const owner = this.getOwnerByKey(key);
+    if (!owner) {
+      throw new FamilyError(401, '请先登录');
+    }
+    const token = genToken();
+    owner.tokens.push({ token, createdAt: Date.now() });
+    const max = ownerMaxSessions();
+    while (owner.tokens.length > max) {
+      owner.tokens.shift();
+    }
+    this._persist();
+    return token;
+  }
+
+  /** 登出：仅吊销匹配当前请求头 token 的会话，不影响其他已登录设备 */
+  logoutOwner(token) {
+    const owner = this.registry.owner;
+    if (!owner || !Array.isArray(owner.tokens)) return false;
+    const before = owner.tokens.length;
+    owner.tokens = owner.tokens.filter(t => t.token !== token);
+    if (owner.tokens.length === before) return false;
+    this._persist();
+    return true;
+  }
+
+  /** 运维命令重置密码：更新哈希并清空全部会话（方案 §3.7 cli/reset-password.js） */
+  resetOwnerPassword(key, passwordHash) {
+    const owner = this.getOwnerByKey(key);
+    if (!owner) {
+      throw new FamilyError(404, '该手机号尚未注册所有者账号');
+    }
+    owner.passwordHash = passwordHash;
+    owner.tokens = [];
+    this._persist();
+    return owner;
+  }
+
+  /** 按 token 鉴权 → { role:'owner' } | { role:'member', member }
+   *  命中带 phoneKey 的 owner 时同步校验白名单：号码被移出 .env → 所有会话立即 401 */
   auth(token) {
-    if (token && this.registry.owner?.token === token) {
-      return { role: 'owner' };
+    const { owner } = this.registry;
+    if (owner && token) {
+      if (hasAccount(owner) && Array.isArray(owner.tokens)) {
+        if (owner.tokens.some(t => t.token === token)) {
+          if (!isWhitelistedKey(owner.phoneKey)) {
+            throw new FamilyError(401, '登录已失效，请重新登录');
+          }
+          return { role: 'owner' };
+        }
+      }
+      else if (owner.token === token) {
+        // 存量 claim 时代记录（无账号字段）：旧 token 过渡可用，注册后自动作废
+        return { role: 'owner' };
+      }
     }
     const member = this.registry.members.find(m => m.token === token);
     if (member) {
       return { role: 'member', member };
     }
-    throw new FamilyError(401, '请先配对认领或扫码加入家庭共享');
+    throw new FamilyError(401, '请先登录或扫码加入家庭共享');
   }
 
   /** 角色感知的成员总览；member 不可见待确认邀请（P-02 只读，管理是 owner 的事） */
@@ -164,9 +263,10 @@ class FamilyStore {
     return member;
   }
 
-  /** 解散家庭注册表（解除配对联动，E-14：所有分享关系同步失效） */
+  /** 解散家庭注册表（解除配对联动，E-14：所有分享关系同步失效）。
+   *  保留 owner 账号与会话：所有者解除配对后无需重新注册或重新登录（方案 §3.3.4） */
   dissolve() {
-    this.registry = { owner: null, members: [], invites: [], joinCode: null };
+    this.registry = { owner: this.registry.owner, members: [], invites: [], joinCode: null };
     this._persist();
   }
 

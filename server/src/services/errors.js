@@ -18,6 +18,8 @@ export const DEFAULT_CODE_BY_STATUS = {
   403: 'FORBIDDEN',
   404: 'NOT_FOUND',
   409: 'CONFLICT',
+  429: 'RATE_LIMITED',
+  503: 'SERVICE_UNAVAILABLE',
 };
 
 /** 业务错误：错误中间件按 status/code/message 渲染成 JSON */
