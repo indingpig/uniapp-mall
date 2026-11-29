@@ -3,17 +3,17 @@
  * 分享给家人（设计板 19 系列 / 设计定义补全 P-08、S-07）
  *
  * owner 形态：成员列表（所有者/只读徽章、待确认可撤销）+ 扫码加入二维码
- * （5 分钟有效，免确认）+「分享二维码」+「邀请」入口（需对方确认，24h）。
+ * （5 分钟有效，免确认，带可见倒计时与手动刷新）+「分享二维码」+「邀请」入口（需对方确认，24h）。
  * member 形态：只读列表 + 底部「退出家庭共享」。
- * 首次进入（已配对且无家庭身份）引导所有者认领，先到先得。
+ * 2026-11-29 白名单方案：认领（先到先得）已下线——所有者身份由注册/登录签发，
+ * role === 'none' 时 reLaunch 回首页未登录态；分享文案不再携带 ws:// 服务器地址。
  */
 import type { FamilyInviteData, FamilyMemberData, FamilyOverviewData, JoinCodeData } from '@/api/family';
-import { onShow } from '@dcloudio/uni-app';
+import { onHide, onShow } from '@dcloudio/uni-app';
 import UQRCode from 'uqrcodejs';
-import { computed, getCurrentInstance, nextTick, ref } from 'vue';
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, ref } from 'vue';
 import { fetchBabyStatus } from '@/api/baby';
 import {
-  claimFamily,
   createFamilyInvite,
   fetchFamilyOverview,
   fetchJoinCode,
@@ -27,15 +27,12 @@ import {
   clearFamilyIdentity,
   familyErrorMessage,
   formatJoinedAt,
-  genLocalToken,
   getFamilyMember,
-  getFamilyOwner,
   getFamilyRole,
-  saveFamilyOwner,
 } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
 import { resolveServerUrl } from '@/utils/server';
-import { hasLocalPairing } from '@/utils/storage';
+import { clearPairingRecords, hasLocalPairing } from '@/utils/storage';
 
 /* ------------------------------------------------------------------ */
 /*  状态                                                                */
@@ -59,14 +56,49 @@ const invite = ref<FamilyInviteData | null>(null);
 
 let codeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** 倒计时驱动（设计板 19 v1.1.29：二维码下方可见倒计时 + 手动刷新） */
+const nowTick = ref(Date.now());
+let countdownTimer: ReturnType<typeof setInterval> | null = null;
+
 const pendingCount = computed(() => overview.value?.invites?.length ?? 0);
+
+/** 加入码剩余秒数（0 = 已过期，等待 scheduleCodeRefresh 自动换新） */
+const joinCodeRemainSec = computed(() => {
+  if (!joinCode.value)
+    return 0;
+  return Math.max(0, Math.ceil((joinCode.value.expiresAt - nowTick.value) / 1000));
+});
+
+/** 「剩余 4:32」格式 */
+const joinCodeRemainText = computed(() => {
+  const s = joinCodeRemainSec.value;
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return `${mm}:${ss.toString().padStart(2, '0')}`;
+});
+
+function startCountdown() {
+  if (countdownTimer)
+    return;
+  nowTick.value = Date.now();
+  countdownTimer = setInterval(() => {
+    nowTick.value = Date.now();
+  }, 1000);
+}
+
+function stopCountdown() {
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+}
 
 function toast(title: string) {
   uni.showToast({ title, icon: 'none' });
 }
 
 /* ------------------------------------------------------------------ */
-/*  进入与认领                                                          */
+/*  进入                                                                  */
 /* ------------------------------------------------------------------ */
 
 onShow(() => {
@@ -78,39 +110,26 @@ onShow(() => {
   }
   role.value = getFamilyRole();
   if (role.value === 'none') {
-    claimAsOwner();
+    // 认领已下线（2026-11-29 白名单方案）：无身份回首页未登录态重新登录或扫码
+    uni.reLaunch({ url: '/pages/home/index' });
+    return;
   }
-  else {
-    refreshAll();
-  }
+  refreshAll();
+  if (role.value === 'owner')
+    startCountdown();
 });
 
-/** 首次进入：本机生成凭证向 server 认领所有者（先到先得，重复认领幂等） */
-function claimAsOwner() {
-  uni.showModal({
-    title: '认领家庭共享',
-    editable: true,
-    placeholderText: '你的称呼（如：Sheldon）',
-    content: getFamilyOwner()?.name || '',
-    success: ({ confirm, content }) => {
-      if (!confirm) {
-        uni.navigateBack();
-        return;
-      }
-      const name = (content || '').trim() || '所有者';
-      const token = genLocalToken();
-      claimFamily(token, name).then(() => {
-        saveFamilyOwner({ token, name });
-        role.value = 'owner';
-        refreshAll();
-        toast('认领成功');
-      }).catch((e) => {
-        toast(familyErrorMessage(e));
-        uni.navigateBack();
-      });
-    },
-  });
-}
+onHide(() => {
+  stopCountdown();
+});
+
+onBeforeUnmount(() => {
+  stopCountdown();
+  if (codeRefreshTimer) {
+    clearTimeout(codeRefreshTimer);
+    codeRefreshTimer = null;
+  }
+});
 
 function refreshAll() {
   fetchFamilyOverview().then((data) => {
@@ -216,14 +235,14 @@ function closeInviteModal() {
   invite.value = null;
 }
 
-/** 邀请文本（带外交付：微信发送/口头告知，家人在首页「加入家庭监护」手动输入） */
+/** 邀请文本（带外交付：微信发送/口头告知，家人在首页「手动输入加入码」填入）。
+ *  不再携带 ws:// 服务器地址：生产包已内置正式域名（方案 §4） */
 function inviteText(): string {
   if (!invite.value)
     return '';
-  return `【宝宝监护】邀请你加入家庭共享
-服务器地址：${serverUrl.value}
-邀请码：${invite.value.code}
-24 小时内有效。在 App 首页点「加入家庭监护」→ 手动输入，或扫码邀请二维码`;
+  return `【宝宝监护】邀请你查看宝宝状态
+邀请码：${invite.value.code}（24 小时内有效）
+打开宝宝监护器 App，点「手动输入加入码」即可加入`;
 }
 
 function copyInviteText() {
@@ -304,11 +323,12 @@ function onShareQrTap() {
   });
 }
 
-/** 扫码加入文本（免确认路径，5 分钟有效） */
+/** 扫码加入文本（免确认路径，5 分钟有效）。
+ *  二维码内部 JSON 仍保留 server 字段作底层兼容；复制文案不再暴露 ws://（方案 §4） */
 function copyShareText() {
-  const text = `【宝宝监护】家庭共享加入码：${joinCode.value?.code}
-服务器地址：${serverUrl.value}
-二维码 5 分钟内有效，过期请让家人重新生成。在 App 首页点「加入家庭监护」扫码或手动输入即可（只读查看）`;
+  const text = `【宝宝监护】邀请你查看宝宝状态
+加入码：${joinCode.value?.code}（5 分钟内有效）
+打开宝宝监护器 App，点「手动输入加入码」即可加入（只读查看）`;
   uni.setClipboardData({ data: text });
 }
 
@@ -343,9 +363,13 @@ function onExitTap() {
       if (!confirm)
         return;
       removeFamilyMember(me.id).then(() => {
+        // 修 Bug：成员退出原先漏清配对记录（PAIRED_DEVICE/PAIRED_SERVER_URL）且走
+        // switchTab——导致回首页仍以「已配对无身份」假态出现。清干净后 reLaunch
+        // 回未登录首屏（方案 §2.5）
         clearFamilyIdentity();
+        clearPairingRecords();
         toast('已退出家庭共享');
-        setTimeout(() => uni.switchTab({ url: '/pages/home/index' }), 600);
+        setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
       }).catch((e) => {
         toast(familyErrorMessage(e));
       });
@@ -440,7 +464,11 @@ function goBack() {
             />
           </view>
           <text class="qr-card__title text-main font-semibold block">扫码加入，无需确认</text>
-          <text class="qr-card__desc text-secondary block">二维码 5 分钟内有效 · 仅限家人</text>
+          <!-- 可见倒计时 + 手动刷新（设计板 19 v1.1.29 迭代：原静态提示升级） -->
+          <view class="qr-card__expire flex items-center justify-center">
+            <text class="qr-card__desc text-secondary">5 分钟内有效 · 剩余 {{ joinCodeRemainText }}</text>
+            <text class="qr-card__refresh" @tap="refreshJoinCode">刷新</text>
+          </view>
           <text v-if="joinCode" class="qr-card__code text-muted block">手动输入加入码 {{ joinCode.code }}</text>
         </view>
         <AppButton size="cta" class="qr-cta" @tap="onShareQrTap">
@@ -651,6 +679,18 @@ page {
 
   &__desc {
     font-size: 24rpx;
+  }
+
+  /* 倒计时行：剩余时间 12px 次文字色 + 刷新 12px 深绿（设计板 19 v1.1.29） */
+  &__expire {
+    gap: 12rpx;
+    margin-top: 4rpx;
+  }
+
+  &__refresh {
+    font-size: 24rpx;
+    font-weight: 500;
+    color: $color-primary-deep;
   }
 
   &__code {

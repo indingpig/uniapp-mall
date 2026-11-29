@@ -1,16 +1,20 @@
 <script setup lang="ts">
 /**
- * 登录/注册输入块（设计规范 v1.1.28 §5.6，设计板 22/23）
+ * 登录/注册输入块（设计规范 v1.1.29 §5.6，设计板 22/23）
  *
  * 关键规则——固定 82 节距 = 58 输入框 + 4 间距 + 20 错误槽：
  * 错误文案只占预留槽，校验前后高度一致、输入不跳；无内容时槽位留空不压缩。
  * 错误态：#F8E3DE 底 + #D96A5B 描边 + 标签转红 + 槽内 13px ic-error + 12px 红字，
  * 就地展示不弹 toast。提交中整表禁用：#F5EFE6 底 + #A39B8C 文字（设计板 22-提交中）。
+ * 眼睛：外包 44×44 透明触控热区（规范触控底线）；明文展开态染深绿 #55823F，
+ * 密文态 #B3AB9D（v1.1.29）；disabled 时不可切换。confirm-type/@confirm 透传，
+ * 供键盘右下角直接提交表单。
  *
  * @example
  *   <AppField v-model="phone" label="手机号" input-type="number" :maxlength="11"
  *             :error="errors.phone" :disabled="submitting" @update:model-value="errors.phone = ''" />
- *   <AppField v-model="password" label="密码" password :error="errors.password">
+ *   <AppField v-model="password" label="密码" password confirm-type="done" @confirm="onSubmit"
+ *             :error="errors.password">
  *     <template #label-right><text class="pwd-rule">8–20 位，字母 + 数字</text></template>
  *     <template #aux>…密码强度条…</template>
  *   </AppField>
@@ -32,9 +36,11 @@ interface Props {
   /** 提交中禁用：整块变 #F5EFE6 底 + #A39B8C 文字 */
   disabled?: boolean;
   maxlength?: number;
+  /** 键盘右下角按钮类型（如 done = 直达提交） */
+  confirmType?: 'done' | 'send' | 'search' | 'next' | 'go';
 }
 
-withDefaults(defineProps<Props>(), {
+const props = withDefaults(defineProps<Props>(), {
   modelValue: '',
   placeholder: '',
   inputType: 'text',
@@ -42,19 +48,35 @@ withDefaults(defineProps<Props>(), {
   error: '',
   disabled: false,
   maxlength: 20,
+  confirmType: undefined,
 });
 
-const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
+const emit = defineEmits<{
+  'update:modelValue': [value: string];
+  'confirm': [event: { detail: { value: string } }];
+}>();
 
 const showPwd = ref(false);
 
-const eyeIcon = computed(() => getIcon('eye', 'muted'));
+/** 密文 #B3AB9D / 明文展开态染深绿 #55823F（设计规范 v1.1.29 §5.6） */
+const eyeIcon = computed(() => getIcon('eye', showPwd.value ? 'primaryDeep' : 'muted'));
 const errorIcon = computed(() => getIcon('error', 'danger'));
 /** uni input 占位色只能走内联样式字符串，色值取自 TS 侧色源 */
 const placeholderStyle = `color: ${colors.muted}; font-weight: 500;`;
 
 function onInput(e: { detail: { value: string } }) {
   emit('update:modelValue', e.detail.value);
+}
+
+/** 切换明文：提交中禁用（防误触） */
+function togglePwd() {
+  if (props.disabled)
+    return;
+  showPwd.value = !showPwd.value;
+}
+
+function onConfirm(e: { detail: { value: string } }) {
+  emit('confirm', e);
 }
 </script>
 
@@ -78,15 +100,14 @@ function onInput(e: { detail: { value: string } }) {
         :placeholder-style="placeholderStyle"
         :maxlength="maxlength"
         :disabled="disabled"
+        :confirm-type="confirmType"
         @input="onInput"
+        @confirm="onConfirm"
       >
-      <image
-        v-if="password"
-        class="field__eye"
-        :src="eyeIcon"
-        mode="aspectFit"
-        @click="showPwd = !showPwd"
-      />
+      <!-- 44×44 透明触控热区包住 18px 眼睛（规范触控底线，v1.1.29） -->
+      <view v-if="password" class="field__eye-hit" @tap="togglePwd">
+        <image class="field__eye" :src="eyeIcon" mode="aspectFit" />
+      </view>
     </view>
     <!-- 固定 20px 槽：错误文案或 #aux 内容（如强度条），空则留白，保证节距恒定 -->
     <view class="field__slot">
@@ -161,13 +182,22 @@ function onInput(e: { detail: { value: string } }) {
   }
 }
 
-.field__eye {
+/* 44×44 透明热区：垂直居中贴右，内嵌 18px 眼睛；点按切换明密文 */
+.field__eye-hit {
   position: absolute;
   top: 50%;
-  right: rpx(14);
+  right: rpx(1);
+  width: rpx(44);
+  height: rpx(44);
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.field__eye {
   width: rpx(18);
   height: rpx(18);
-  transform: translateY(-50%);
 }
 
 // 固定槽位：58 框 + 4 间距 + 20 槽 = 82 节距，任何状态下不伸缩

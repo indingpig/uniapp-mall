@@ -1,10 +1,12 @@
+import { ref } from 'vue';
 import { CACHE_KEY } from '@/constants/cache';
 import { isValidServerUrl } from '@/utils/server';
-import { storage } from '@/utils/storage';
+import { hasLocalPairing, storage } from '@/utils/storage';
 import { joinURL } from '@/utils/tools';
 
 /* ------------------------------------------------------------------ */
-/*  家庭共享本机身份（无账号体系）：所有者=配对手机认领，成员=加入签发    */
+/*  家庭共享本机身份：所有者=白名单注册/登录签发，成员=扫码加入签发      */
+/*  （2026-11-29 白名单方案：先到先得认领已下线）                        */
 /* ------------------------------------------------------------------ */
 
 export interface FamilyOwnerInfo {
@@ -21,12 +23,29 @@ export interface FamilyMemberInfo {
 
 export type FamilyRole = 'owner' | 'member' | 'none';
 
+/**
+ * 家庭角色的响应式镜像。storage 读取不响应，TabBar 显隐等 UI 门控读它；
+ * 三个写入口（saveFamilyOwner / saveFamilyMember / clearFamilyIdentity）内联
+ * 调用 syncFamilyRole() 收口——任何路径改身份（含 createRequest 全局 401 清身份、
+ * 成员退出、登录登出）后响应式状态立即跟上，不再依赖各页面记得手动同步
+ */
+const familyRoleRef = ref<FamilyRole>(getFamilyRole());
+
+export function syncFamilyRole(): void {
+  familyRoleRef.value = getFamilyRole();
+}
+
+export function useFamilyRole() {
+  return familyRoleRef;
+}
+
 export function getFamilyOwner(): FamilyOwnerInfo | null {
   return storage.get<FamilyOwnerInfo>(CACHE_KEY.FAMILY_OWNER);
 }
 
 export function saveFamilyOwner(owner: FamilyOwnerInfo): void {
   storage.set(CACHE_KEY.FAMILY_OWNER, owner);
+  syncFamilyRole();
 }
 
 export function getFamilyMember(): FamilyMemberInfo | null {
@@ -35,6 +54,7 @@ export function getFamilyMember(): FamilyMemberInfo | null {
 
 export function saveFamilyMember(member: FamilyMemberInfo): void {
   storage.set(CACHE_KEY.FAMILY_MEMBER, member);
+  syncFamilyRole();
 }
 
 /** 成员身份优先：既是 owner 又存有 member 记录时（罕见），按 member 收敛 */
@@ -46,10 +66,11 @@ export function getFamilyRole(): FamilyRole {
   return 'none';
 }
 
-/** 清空本机家庭身份（被移除/解散/退出共享时） */
+/** 清空本机家庭身份（被移除/解散/退出共享/登出时） */
 export function clearFamilyIdentity(): void {
   storage.remove(CACHE_KEY.FAMILY_OWNER);
   storage.remove(CACHE_KEY.FAMILY_MEMBER);
+  syncFamilyRole();
 }
 
 /** 家庭 token 请求头（owner/member 通用，server 据此鉴权与判角色） */
@@ -58,13 +79,29 @@ export function familyTokenHeader(): Record<string, string> {
   return token ? { 'X-Family-Token': token } : {};
 }
 
-/** 本机生成所有者认领凭证（不依赖 crypto：App/小程序环境一致） */
-export function genLocalToken(): string {
-  let token = '';
-  for (let i = 0; i < 32; i++) {
-    token += Math.floor(Math.random() * 16).toString(16);
+/* ------------------------------------------------------------------ */
+/*  所有者登录/注册后的落盘（方案 §4：applyOwnerAuth）                   */
+/* ------------------------------------------------------------------ */
+
+export interface OwnerAuthData {
+  token: string;
+  name: string;
+  role?: 'owner';
+  /** 服务端已有设备在线或历史采样 */
+  hasDevice?: boolean;
+}
+
+/**
+ * 写入 Owner 身份；若服务端已有设备/历史且本机无配对记录，补写配对占位
+ *  （多端登录的新手机直接进仪表盘，无需重走蓝牙配对，方案 §2.3）
+ *  角色同步由 saveFamilyOwner 内联完成
+ */
+export function applyOwnerAuth(data: OwnerAuthData): void {
+  saveFamilyOwner({ token: data.token, name: data.name });
+  if (data.hasDevice && !hasLocalPairing()) {
+    // 设备真名待 server 设备注册表（v1.2）落地后由 /api/device 回填
+    storage.set(CACHE_KEY.PAIRED_DEVICE, { name: '宝宝监护器' });
   }
-  return token;
 }
 
 /* ------------------------------------------------------------------ */
@@ -132,6 +169,26 @@ export function toApiBase(wsUrl: string): string {
 /** 拼出指向目标 server 的绝对 API 地址（加入方尚未持有服务器地址，必须显式指向） */
 export function familyApiUrl(wsUrl: string, path: string): string {
   return joinURL(toApiBase(wsUrl), path);
+}
+
+/* ------------------------------------------------------------------ */
+/*  剪贴板加入码提取（手动加入弹框「检测到分享码」条用，方案 §5.5 弹框 B） */
+/* ------------------------------------------------------------------ */
+
+/** 与 server familyStore 的 CODE_ALPHABET 对齐：6 位、排除易混淆的 I/L/O/0/1 */
+const JOIN_CODE_RE = /[A-HJ-NP-Z2-9]{6}/;
+
+/**
+ * 从分享文案中提取 6 位加入码/邀请码：优先取「加入码/邀请码/分享码：」标签后的码，
+ *  兜底取文案中的首个独立 6 位码；无匹配返回空串
+ */
+export function extractJoinCode(text: string): string {
+  const upper = String(text || '').toUpperCase();
+  const labeled = /(?:加入码|邀请码|分享码)[：:]\s*([A-HJ-NP-Z2-9]{6})/.exec(upper);
+  if (labeled?.[1])
+    return labeled[1];
+  const bare = new RegExp(`\\b${JOIN_CODE_RE.source}\\b`).exec(upper);
+  return bare?.[0] || '';
 }
 
 /* ------------------------------------------------------------------ */

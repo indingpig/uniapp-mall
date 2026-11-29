@@ -1,18 +1,22 @@
 <script setup lang="ts">
 /**
- * 登录页（设计板 22 四态 / 设计规范 v1.1.28 §5.6）
+ * 登录页（设计板 22 五态 / 设计规范 v1.1.29 §5.6，方案-登录注册与手机白名单 §4）
  *
- * 状态：默认 / 校验错误 / 账号或密码错误 / 提交中。
+ * 状态：默认 / 校验错误 / 账号或密码错误 / 提交中 / 表单级错误。
  * - 校验错误：字段级就地报错（红框 + 20px 固定槽行内文案），不弹 toast
- * - 账号或密码错误：server 业务码 AUTH_FAILED → 标在密码字段（设计板 22 态三）
- * - 其余服务端/网络错误：表单级红底条（不清空已填字段、不误标字段）
+ * - 账号或密码错误：server 业务码 AUTH_FAILED → 标在密码字段（设计板 22 态三，不清空手机号）
+ * - 非白名单：PHONE_NOT_ALLOWED → 标在手机号字段；其余服务端/网络错误：表单级红底条
  * - 提交中：按钮转指示器 +「登录中…」，整表禁用防重复提交
- * 范围：无返回键（靠系统手势）；无协议勾选（自用场景）。
- * 独立挂载：暂未接入启动流程，入口后续随账号体系接线（api/auth.ts 契约先行）。
+ * - 导航：左上角返回键一键退回首页改用扫码加入；支持 query phone（注册页带回）；
+ *   无 query 时回填 LAST_LOGIN_PHONE（只存号码不存密码）
+ * - 成功：写 LAST_LOGIN_PHONE → applyOwnerAuth 落身份 → reLaunch 首页
+ * 无协议勾选（自用场景，设计定义补全 D-04）。
  */
+import { onLoad } from '@dcloudio/uni-app';
 import { computed, reactive, ref } from 'vue';
 import { authErrorOf, loginByPassword } from '@/api/auth';
 import { CACHE_KEY } from '@/constants/cache';
+import { applyOwnerAuth } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
 import { storage } from '@/utils/storage';
 
@@ -27,8 +31,25 @@ const submitting = ref(false);
 const brandIcon = computed(() => getIcon('device', 'primary'));
 const errorIcon = computed(() => getIcon('error', 'danger'));
 
+/** 路由预填：注册页「去登录」带回已填号码；直开时回填上次登录手机号 */
+onLoad((options) => {
+  const query = (options ?? {}) as { phone?: string };
+  if (query.phone) {
+    phone.value = cleanPhone(query.phone);
+  }
+  else {
+    phone.value = cleanPhone(String(storage.get<string>(CACHE_KEY.LAST_LOGIN_PHONE) || ''));
+  }
+});
+
+/** 手机号清洗：去空格与横线（server 端同步清洗，双保险） */
+function cleanPhone(raw: string): string {
+  return String(raw ?? '').replace(/[\s-]/g, '');
+}
+
 function validate(): boolean {
-  errors.phone = PHONE_RE.test(phone.value) ? '' : '请输入正确的 11 位手机号';
+  const clean = cleanPhone(phone.value);
+  errors.phone = PHONE_RE.test(clean) ? '' : '请输入正确的 11 位手机号';
   errors.password = password.value ? '' : '请输入密码';
   return !errors.phone && !errors.password;
 }
@@ -47,9 +68,10 @@ async function onSubmit() {
     return;
   submitting.value = true;
   try {
-    const data = await loginByPassword(phone.value, password.value);
-    // 账号体系未接入流程：凭证先落本地，进入 App 主页（行为与配对认领后的落点一致）
-    storage.set(CACHE_KEY.AUTH_TOKEN, data.token);
+    const data = await loginByPassword(cleanPhone(phone.value), password.value);
+    // 记住手机号（仅号码，绝不存密码）→ 写 Owner 身份（多端登录补配对占位）→ 回首页
+    storage.set(CACHE_KEY.LAST_LOGIN_PHONE, cleanPhone(phone.value));
+    applyOwnerAuth(data);
     uni.showToast({ title: '登录成功', icon: 'success' });
     setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
   }
@@ -57,6 +79,9 @@ async function onSubmit() {
     const authErr = authErrorOf(err);
     if (authErr.code === 'AUTH_FAILED') {
       errors.password = '手机号或密码不正确';
+    }
+    else if (authErr.code === 'PHONE_NOT_ALLOWED') {
+      errors.phone = authErr.message || '该手机号未在所有者白名单内';
     }
     else {
       formError.value = authErr.message || '网络异常，请稍后重试';
@@ -70,18 +95,39 @@ async function onSubmit() {
 function onForgot() {
   if (submitting.value)
     return;
-  uni.showToast({ title: '暂未开放，敬请期待', icon: 'none' });
+  uni.showModal({
+    title: '忘记密码',
+    content: '请联系服务器管理员在服务器上执行密码重置命令恢复访问；重置后所有已登录设备会退出，需用新密码重新登录。',
+    showCancel: false,
+    confirmText: '知道了',
+  });
+}
+
+function goBack() {
+  // 从首页未登录态进入（navigateTo 压栈）→ 直接返回；直开本页无栈则回首页
+  if (getCurrentPages().length > 1) {
+    uni.navigateBack();
+  }
+  else {
+    uni.reLaunch({ url: '/pages/home/index' });
+  }
 }
 
 function goRegister() {
   if (submitting.value)
     return;
-  uni.navigateTo({ url: '/pages/register/index' });
+  // redirectTo 不叠栈：登录 ⇄ 注册反复切换不产生重复页面（左上角返回一步到位）
+  uni.redirectTo({ url: '/pages/register/index' });
 }
 </script>
 
 <template>
   <view class="page">
+    <!-- 左上角返回键（v1.1.29 新增：从首页未登录态进入后可一键退回扫码加入） -->
+    <view class="nav-back flex items-center justify-center" @tap="goBack">
+      <image class="nav-back__icon" :src="getIcon('chevron-left', 'ink')" mode="aspectFit" />
+    </view>
+
     <view class="brand">
       <view class="brand__halo">
         <view class="brand__circle">
@@ -93,15 +139,17 @@ function goRegister() {
 
     <view class="card">
       <text class="card__title">欢迎回来</text>
-      <text class="card__subtitle">登录后可继续管理设备与家庭共享</text>
+      <text class="card__subtitle">仅限家庭所有者登录，管理设备与分享</text>
 
       <view class="card__fields">
+        <!-- maxlength 放宽到 15：容忍通讯录粘贴「138 0013 8000」等带空格/横线形态，
+             提交/校验前由 cleanPhone 归一（11 会把 13 字符粘贴截成 9 位数字） -->
         <AppField
           v-model="phone"
           label="手机号"
           input-type="number"
-          :maxlength="11"
-          placeholder="请输入手机号"
+          :maxlength="15"
+          placeholder="请输入白名单手机号"
           :error="errors.phone"
           :disabled="submitting"
           @update:model-value="onEdit('phone')"
@@ -114,7 +162,9 @@ function goRegister() {
           placeholder="请输入密码"
           :error="errors.password"
           :disabled="submitting"
+          confirm-type="done"
           @update:model-value="onEdit('password')"
+          @confirm="onSubmit"
         />
       </view>
 
@@ -128,14 +178,14 @@ function goRegister() {
       </view>
 
       <view class="card__submit">
-        <AppButton size="cta" @click="onSubmit">
+        <AppButton size="cta" :disabled="submitting" @click="onSubmit">
           <view v-if="submitting" class="btn-spinner" />
           <text>{{ submitting ? '登录中…' : '登录' }}</text>
         </AppButton>
       </view>
 
       <view class="card__alt">
-        <text class="card__alt-text" :class="{ 'card__alt-text--muted': submitting }">还没有账号？</text>
+        <text class="card__alt-text" :class="{ 'card__alt-text--muted': submitting }">还没有所有者账号？</text>
         <text class="link link--alt" :class="{ 'link--muted': submitting }" @click="goRegister">立即注册</text>
       </view>
     </view>
@@ -147,12 +197,28 @@ function goRegister() {
   @include page-layout;
 }
 
-/* 品牌区（设计板 22：图标顶 190 / 文案顶 264，扣除状态栏后留白 140） */
+/* 返回键（v1.1.29：x16、状态栏下方 y56、40×40 热区 + 24px ic-chevron-left） */
+.nav-back {
+  position: absolute;
+  top: calc(var(--status-bar-height) + rpx(12));
+  left: rpx(16);
+  z-index: 10;
+  width: rpx(40);
+  height: rpx(40);
+
+  &__icon {
+    width: rpx(24);
+    height: rpx(24);
+  }
+}
+
+/* 品牌区（设计板 22 v1.1.29：图标 top182 / 名称 top264；状态栏避让由 page-layout
+   承担，这里不再叠加 var(--status-bar-height)，修复双重避让） */
 .brand {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: calc(var(--status-bar-height) + rpx(140));
+  padding-top: rpx(138);
 }
 
 .brand__halo {

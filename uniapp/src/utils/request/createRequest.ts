@@ -8,13 +8,15 @@ import { requestConfig } from './config';
 /*  全局 401 收敛（方案-接口状态码与业务码设计.md §3）                    */
 /* ================================================================== */
 
-/** 无身份时仍允许发出的开放端点（server 侧同样豁免鉴权） */
+/**
+ * 无身份时仍允许发出的开放端点（server 侧同样豁免鉴权）。
+ *  /api/family/claim 已下线（2026-11-29 白名单方案，owner 走 /api/auth/register）
+ */
 const OPEN_API_PATTERNS = [
   /^\/api\/health$/,
-  /^\/api\/family\/claim$/,
   /^\/api\/family\/join$/,
   /^\/api\/family\/invites\/[^/]+\/accept$/,
-  // 账号体系（2026-11-28 登录/注册页，规范 5.6）：登录前无任何身份，天然开放
+  // 账号体系（2026-11-29 白名单方案）：登录/注册前无任何身份，天然开放
   /^\/api\/auth\/login$/,
   /^\/api\/auth\/register$/,
 ];
@@ -27,7 +29,7 @@ function handleUnauthorized(): void {
     return;
   lastAuthResetAt = Date.now();
   clearFamilyIdentity();
-  uni.showToast({ title: '登录已失效，请重新认领或扫码加入', icon: 'none' });
+  uni.showToast({ title: '登录已失效，请重新登录或扫码加入', icon: 'none' });
   setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
 }
 
@@ -94,7 +96,7 @@ export function createRequest(config?: RequestFactoryConfig): RequestInstance {
       const idx = targetUrl.indexOf('/api');
       const path = idx >= 0 ? targetUrl.slice(idx) : '';
       if (path && !OPEN_API_PATTERNS.some(p => p.test(path))) {
-        throw new Error('请先配对认领或扫码加入家庭共享');
+        throw new Error('请先登录或扫码加入家庭共享');
       }
     }
 
@@ -117,9 +119,17 @@ export function createRequest(config?: RequestFactoryConfig): RequestInstance {
               const err = new Error(body?.message || `HTTP ${res.statusCode}`) as Error & {
                 statusCode: number;
                 data?: unknown;
+                /**
+                 * 信封业务码（如 JOIN_CODE_EXPIRED / AUTH_FAILED / RATE_LIMITED），
+                 * 调用方据此做字段级错误映射，不必再摸 err.data
+                 */
+                code?: string;
               };
               err.statusCode = res.statusCode;
               err.data = body;
+              // 业务码同步挂到 err.code：4xx 错误体此前只挂在 err.data 上，
+              // 调用方漏拆一层就拿不到码（2026-11-29 复审：扫码过期「重新扫码」分支恒不触发）
+              err.code = typeof body?.code === 'string' ? body.code : undefined;
               // 全局 401：身份失效（被移出/解散/服务端注册表重置）→ 清本地身份并
               // 引导重新认领或加入（复用 familyChanged 广播的收敛语义）
               if (res.statusCode === 401) {
@@ -142,7 +152,10 @@ export function createRequest(config?: RequestFactoryConfig): RequestInstance {
             // **resolve 必有 data**，调用方无需再各自查 code
             // （family.ts 的 unwrap 因此变冗余但无害；2026-11-28 白屏事故的永久闭环）
             if (result && typeof result === 'object' && 'code' in result && result.code !== 0) {
-              reject(new Error(result.message || '请求失败'));
+              const bizErr = new Error(result.message || '请求失败') as Error & { code?: string };
+              // 与 4xx 通道同构：业务码直接可读（family.ts unwrap 另挂一份，双保险）
+              bizErr.code = typeof result.code === 'string' ? result.code : undefined;
+              reject(bizErr);
               return;
             }
             const finalResult = interceptors?.onResponse

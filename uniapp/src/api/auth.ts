@@ -1,22 +1,28 @@
 import type { ApiResponse } from './type';
+import { familyTokenHeader } from '@/utils/family';
 import http from '@/utils/request';
 
 /* ------------------------------------------------------------------ */
-/*  登录 / 注册 API（规范 v1.1.28 §5.6，2026-11-28 前端先行）            */
+/*  登录 / 注册 / 登出 API（方案-登录注册与手机白名单.md §3.4，v1.1.29）  */
 /*                                                                     */
-/*  服务端 /api/auth/* 尚未实现，此处为前端先行契约：                     */
-/*    POST /api/auth/register { name, phone, password }                 */
-/*    POST /api/auth/login    { phone, password }                       */
-/*    成功：{ code:0, data:{ token, name } }，token 为账号体系访问凭证    */
-/*    失败：HTTP 4xx + 业务码（见 api/type.ts 预留的 AUTH_FAILED /        */
-/*    PHONE_REGISTERED），客户端据此映射字段级错误；其余一律表单级展示     */
+/*  POST /api/auth/register { name, phone, password, setupCode }        */
+/*  POST /api/auth/login    { phone, password }                         */
+/*  POST /api/auth/logout   （X-Family-Token，吊销当前设备会话）          */
+/*  成功：{ code:0, data:{ token, name, role:'owner', hasDevice } }      */
+/*  失败：HTTP 4xx/5xx + 业务码（api/type.ts：AUTH_FAILED /              */
+/*  PHONE_REGISTERED / PHONE_NOT_ALLOWED / SETUP_CODE_INVALID /          */
+/*  RATE_LIMITED / AUTH_UNAVAILABLE），客户端据此映射字段级错误；          */
+/*  其余一律表单级红条展示                                               */
 /* ------------------------------------------------------------------ */
 
 export interface AuthSuccessData {
-  /** 账号访问凭证（后续请求携带方式由服务端实现时一并定稿） */
+  /** 账号会话凭证（owner tokens 数组中的一条，多端共存互不踢） */
   token: string;
   /** 用户称呼（注册页填写 / 登录页回显用） */
   name: string;
+  role: 'owner';
+  /** 服务端已有设备在线或历史采样：多端登录的新手机据此直接进仪表盘或停在「去配对设备」 */
+  hasDevice: boolean;
 }
 
 /** 归一后的鉴权错误：code 可据此映射字段级错误，message 为用户可读文案 */
@@ -42,12 +48,21 @@ function unwrap<T>(p: Promise<ApiResponse<T>>): Promise<T> {
   return p.then(res => res.data);
 }
 
-/** 注册并登录（server 未实现前实际提交会 404，表单级红条会兜住展示） */
-export function registerAccount(name: string, phone: string, password: string): Promise<AuthSuccessData> {
-  return unwrap(http.post<AuthSuccessData>('/api/auth/register', { name, phone, password }));
+/** 白名单所有者注册（后台口令一次性开关由服务端 OWNER_SETUP_CODE_ONETIME 控制） */
+export function registerAccount(name: string, phone: string, password: string, setupCode: string): Promise<AuthSuccessData> {
+  return unwrap(http.post<AuthSuccessData>('/api/auth/register', { name, phone, password, setupCode }));
 }
 
-/** 手机号 + 密码登录 */
+/** 手机号 + 密码登录（多端共存：签发新 token，不踢旧设备） */
 export function loginByPassword(phone: string, password: string): Promise<AuthSuccessData> {
   return unwrap(http.post<AuthSuccessData>('/api/auth/login', { phone, password }));
+}
+
+/** 退出登录：仅吊销当前设备 token，其他已登录设备不受影响 */
+export function logoutAccount(): Promise<null> {
+  return unwrap(http.request({
+    url: '/api/auth/logout',
+    method: 'POST',
+    headers: familyTokenHeader(),
+  }));
 }

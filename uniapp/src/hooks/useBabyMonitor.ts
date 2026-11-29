@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, readonly, ref, watch } from 'vue';
 import { fetchBabyStatus, fetchDevice, fetchVolume } from '@/api/baby';
 import { STATUS_META, toCardState } from '@/constants/babyStatus';
 import { colors } from '@/constants/colors';
-import { clearFamilyIdentity, getFamilyMember, getFamilyOwner } from '@/utils/family';
+import { clearFamilyIdentity, getFamilyMember, getFamilyOwner, getFamilyRole } from '@/utils/family';
 import { pingKeepAlive } from '@/utils/keepalive';
 import { maybeNotifyCry } from '@/utils/notify';
 import { resolveServerUrl } from '@/utils/server';
@@ -356,11 +356,20 @@ export function useBabyMonitor() {
     wsActive = false;
   }
 
-  /** 立即按最新 server 地址重连（加入/换绑后调用，不等 3s 自动重连） */
+  /**
+   * 立即按最新 server 地址重连（加入/换绑后调用，不等 3s 自动重连）。
+   * 顺带补启看门狗与本地计时：未登录态挂载时这些被跳过（方案 §4），
+   * 弹框内加入成功（不 reLaunch）后由本方法把全套栈拉起来（内部有去重守卫）
+   */
   function reconnect() {
+    // 无身份不连（未登录/未加入时调用方多为空态页面，直接跳过避免注定被拒的握手）
+    if (getFamilyRole() === 'none')
+      return;
     closeWs();
     stopPolling();
     connectWs();
+    startWatchdog();
+    startLocalTimer();
   }
 
   /**
@@ -392,6 +401,9 @@ export function useBabyMonitor() {
   /* -------------------- 轮询（WS 断开时兜底） -------------------- */
 
   async function refresh() {
+    // 无身份不发受保护请求（方案 §4：未登录态不连 WS、不启轮询）
+    if (getFamilyRole() === 'none')
+      return;
     try {
       const [s, v, d] = await Promise.all([
         fetchBabyStatus().catch(() => null),
@@ -433,6 +445,8 @@ export function useBabyMonitor() {
   /* -------------------- 本地计时器 -------------------- */
 
   function startLocalTimer() {
+    if (localTimer)
+      return;
     localTimer = setInterval(() => {
       durationSec.value++;
     }, 1000);
@@ -454,6 +468,10 @@ export function useBabyMonitor() {
   });
 
   onMounted(() => {
+    // 无身份（未登录未加入，方案 §2.1 冷启动停在首页未登录态）不连 WS、
+    // 不启轮询与看门狗；登录/加入后 reLaunch 重建页面时自然启动
+    if (getFamilyRole() === 'none')
+      return;
     connectWs();
     startWatchdog();
     startLocalTimer();

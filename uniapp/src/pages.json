@@ -43,12 +43,10 @@
       "path": "pages/collect/index",
       "type": "page"
     },
-    // #ifdef APP || H5
     {
       "path": "pages/device-detail/index",
       "type": "page"
     },
-    // #endif
     {
       "path": "pages/family-join-success/index",
       "type": "page"
@@ -57,18 +55,14 @@
       "path": "pages/family-share/index",
       "type": "page"
     },
-    // #ifdef APP || H5
     {
       "path": "pages/login/index",
       "type": "page"
     },
-    // #endif
-    // #ifdef APP || H5
     {
       "path": "pages/register/index",
       "type": "page"
     }
-    // #endif
   ],
   "subPackages": [],
   "tabBar": {

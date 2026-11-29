@@ -115,11 +115,12 @@ function onRename() {
 }
 
 /**
- * 解除配对（规范 5.5 底部危险操作，仅所有者）：与设置页「删除设备」同口径——
- * 清 App 端记录（配对 + 服务器地址 + 昵称 + 家庭身份），设备本身不受影响，
- * 恢复出厂只能走设备 BOOT 长按 10s 硬件手势。首页/设置页经 onShow 重读
- * hasLocalPairing() 自动回空态/占位态。正文含 E-09 要求的分享成员后果子句；
- * E-14：解除后 server 侧家庭共享一并解散，所有成员同步失效。
+ * 解除配对（规范 5.5 底部危险操作，仅所有者）：清 App 端配对记录（配对 +
+ * 服务器地址 + 昵称），设备本身不受影响，恢复出厂只能走设备 BOOT 长按 10s
+ * 硬件手势。首页/设置页经 onShow 重读 hasLocalPairing() 自动回空态/占位态。
+ * 正文含 E-09 要求的分享成员后果子句；E-14：解除后 server 侧家庭共享一并解散，
+ * 所有成员同步失效。owner 本机登录身份保留（2026-11-29 白名单方案）——
+ * 解除配对后无需重新注册/登录，reLaunch 回首页「去配对设备」态。
  */
 function onUnpair() {
   uni.showModal({
@@ -130,12 +131,11 @@ function onUnpair() {
     success: ({ confirm }) => {
       if (!confirm)
         return;
-      // E-14 联动：解散家庭注册表（成员端经 WS familyChanged 收敛）；本机身份一并清除
+      // E-14 联动：解散家庭注册表（成员端经 WS familyChanged 收敛）；owner 身份保留
       dissolveFamily().catch(() => {});
-      clearFamilyIdentity();
       clearPairingRecords();
       uni.showToast({ title: '已解除配对', icon: 'none' });
-      setTimeout(() => uni.navigateBack(), 600);
+      setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
     },
   });
 }
@@ -157,7 +157,7 @@ function onMemberExit() {
         clearFamilyIdentity();
         clearPairingRecords();
         uni.showToast({ title: '已退出家庭共享', icon: 'none' });
-        setTimeout(() => uni.navigateBack(), 600);
+        setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
       }).catch((e) => {
         uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
       });

@@ -7,12 +7,19 @@ import type { DeviceData } from '@/api/baby';
 import type { MonitorSettings } from '@/utils/monitorSettings';
 import { onHide, onShow } from '@dcloudio/uni-app';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { logoutAccount } from '@/api/auth';
 import { fetchDevice } from '@/api/baby';
-import { fetchFamilyOverview } from '@/api/family';
+import { fetchFamilyOverview, removeFamilyMember } from '@/api/family';
 import { colors } from '@/constants/colors';
 import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
-import { getFamilyRole } from '@/utils/family';
+import {
+  clearFamilyIdentity,
+  familyErrorMessage,
+  getFamilyMember,
+  getFamilyOwner,
+  getFamilyRole,
+} from '@/utils/family';
 import { getIcon } from '@/utils/icons';
 import {
   isIgnoringBatteryOptimizations,
@@ -25,7 +32,7 @@ import {
 } from '@/utils/keepalive';
 import { loadMonitorSettings, persistMonitorSettings, SENSITIVITY_OPTIONS } from '@/utils/monitorSettings';
 import { ensureNotificationEnabled, guideOffSystemNotification, isNotificationAuthorized } from '@/utils/notify';
-import { hasLocalPairing } from '@/utils/storage';
+import { clearPairingRecords, hasLocalPairing } from '@/utils/storage';
 
 const { capsuleTopGap } = useCapsuleGap();
 
@@ -282,18 +289,92 @@ function onDeviceRowTap() {
   onDeviceTap();
 }
 
-function onAccountTap() {
-  uni.showToast({ title: '账号功能开发中', icon: 'none' });
+/* ------------------------------------------------------------------ */
+/*  账号管理（2026-11-29 白名单方案）：真实称呼与角色 + 按角色分流的退出    */
+/* ------------------------------------------------------------------ */
+
+const familyRole = ref<'owner' | 'member' | 'none'>('none');
+const accountName = ref('');
+
+function refreshAccount() {
+  familyRole.value = getFamilyRole();
+  accountName.value = getFamilyMember()?.name || getFamilyOwner()?.name || '';
 }
 
-function onLogout() {
+/** 账号行右值（规范 05 v1.1.29：所有者显示称呼；成员显示称呼并标「只读成员」） */
+const accountText = computed(() => {
+  if (familyRole.value === 'owner')
+    return accountName.value ? `${accountName.value} · 所有者` : '所有者';
+  if (familyRole.value === 'member')
+    return accountName.value ? `${accountName.value} · 只读成员` : '只读成员';
+  return '';
+});
+
+/** 账号行 → 身份卡弹框 */
+function onAccountTap() {
+  if (familyRole.value === 'none') {
+    uni.showToast({ title: '尚未登录或加入家庭', icon: 'none' });
+    return;
+  }
   uni.showModal({
-    title: '退出登录',
-    content: '确定要退出当前账号吗？',
+    title: '账号管理',
+    content: familyRole.value === 'owner'
+      ? `称呼：${accountName.value || '所有者'}\n角色：所有者，可配对设备并分享给家人`
+      : `称呼：${accountName.value || '家庭成员'}\n角色：家庭成员，仅可只读查看`,
+    showCancel: false,
+    confirmText: '知道了',
+  });
+}
+
+/** 成员退出共享（E-13）：清成员身份与配对记录，回首页未登录态 */
+function onMemberExit() {
+  const me = getFamilyMember();
+  if (!me)
+    return;
+  uni.showModal({
+    title: '退出家庭共享',
+    content: '退出后将立即失去查看与接收提醒的权限，历史数据不会删除；如需再查看，请让家人重新邀请。',
+    confirmText: '退出',
     confirmColor: colors.danger,
     success: ({ confirm }) => {
-      if (confirm)
-        uni.showToast({ title: '已退出登录（演示）', icon: 'none' });
+      if (!confirm)
+        return;
+      removeFamilyMember(me.id).then(() => {
+        // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
+        clearFamilyIdentity();
+        clearPairingRecords();
+        uni.showToast({ title: '已退出家庭共享', icon: 'none' });
+        setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+      }).catch((e) => {
+        uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+      });
+    },
+  });
+}
+
+/** 底部红字操作：所有者「退出登录」/ 成员「退出家庭共享」（方案 §4） */
+function onLogout() {
+  if (familyRole.value === 'member') {
+    onMemberExit();
+    return;
+  }
+  if (familyRole.value === 'none')
+    return;
+  uni.showModal({
+    title: '退出登录',
+    content: '退出后将清除本机登录身份并吊销当前设备会话，其他已登录设备不受影响；配对记录与服务器地址保留。',
+    confirmText: '退出登录',
+    confirmColor: colors.danger,
+    success: ({ confirm }) => {
+      if (!confirm)
+        return;
+      // 服务端吊销当前 token；失败不阻断本地收敛（token 已失效时 401 全局收敛兜底）
+      logoutAccount().catch(() => {});
+      // 仅清身份，保留配对记录与服务器地址（方案 §2.5：回到首页未登录态）；
+      // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
+      clearFamilyIdentity();
+      uni.showToast({ title: '已退出登录', icon: 'none' });
+      setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
     },
   });
 }
@@ -311,6 +392,8 @@ onShow(() => {
   // 从配对页返回时刷新配对状态与设备状态
   hasPairedDevice.value = hasLocalPairing();
   loadDevice();
+  // 账号行与底部退出操作按当前家庭角色动态呈现（登录/加入/退出后回到本页即刷新）
+  refreshAccount();
   // 页面可见期间持续轮询设备在线状态（防停留期间的断网/恢复不反映）
   startDevicePoll();
   // 从系统设置页返回时刷新通知授权（用户可能刚在系统里开了/关了通知）
@@ -467,7 +550,7 @@ onBeforeUnmount(() => {
           <view class="row" @tap="onAccountTap">
             <text class="row-title text-main">账号管理</text>
             <view class="flex-1" />
-            <text class="row-value text-secondary">Sheldon</text>
+            <text class="row-value text-secondary">{{ accountText }}</text>
             <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
           </view>
           <view class="row" @tap="onAboutTap">
@@ -476,8 +559,9 @@ onBeforeUnmount(() => {
             <text class="row-value text-secondary">v1.2.0</text>
             <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
           </view>
-          <view class="row row--center" @tap="onLogout">
-            <text class="logout-text">退出登录</text>
+          <!-- 底部红字按角色分流：所有者=退出登录；成员=退出家庭共享（方案 §4） -->
+          <view v-if="familyRole !== 'none'" class="row row--center" @tap="onLogout">
+            <text class="logout-text">{{ familyRole === 'member' ? '退出家庭共享' : '退出登录' }}</text>
           </view>
         </view>
         <text class="footnote text-secondary block">调试工具已移入开发者选项（连续点击版本号 5 次开启）</text>

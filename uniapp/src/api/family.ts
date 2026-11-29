@@ -41,24 +41,19 @@ export interface JoinResultData {
   member: FamilyMemberData;
 }
 
-/** 统一业务码检查：server 用 `{ code:0 }` 表示成功，非 0 的 message 即用户可读文案 */
+/**
+ * 统一业务码检查：server 用 `{ code:0 }` 表示成功，非 0 的 message 即用户可读文案。
+ *  业务码挂在 err.code 上（如 JOIN_CODE_EXPIRED），供加入弹框做「重新扫码」等分支
+ */
 function unwrap<T>(p: Promise<ApiResponse<T>>): Promise<T> {
   return p.then((res) => {
     if (res.code !== 0) {
-      throw new Error(res.message || '请求失败');
+      const err = new Error(res.message || '请求失败') as Error & { code?: ApiResponse['code'] };
+      err.code = res.code;
+      throw err;
     }
     return res.data;
   });
-}
-
-/** 所有者认领（首次进入分享页；token 为本机生成凭证，先到先得） */
-export function claimFamily(token: string, name: string): Promise<{ role: 'owner'; ownerName: string }> {
-  return unwrap(http.request({
-    url: '/api/family/claim',
-    method: 'POST',
-    headers: familyTokenHeader(),
-    data: { token, name },
-  }));
 }
 
 /** 成员总览（owner 含 invites；member 含 self） */
