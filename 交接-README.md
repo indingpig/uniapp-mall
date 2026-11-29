@@ -44,6 +44,7 @@
 | 4 | 旧录音微窟窿 | 11-24 前录的长音频带 0.4% 嗅探缺口 |
 | 5 | 鸿蒙端缺口 | `uts-keepalive` / `uts-wavrec` 无 `app-harmony` 实现 |
 | 6 | 401 客户端文案分层 | 「网络不通 vs 身份失效」的提示区分（方案文档 §3 文案规则剩余项） |
+| 7 | 固件稳态堆内存偏紧（11-19 实证） | 长稳 `[Heap] listening` free=35340 **min=8512**，349 帧 `run_classifier` 出现 1 次 `failed to allocate tensor arena`（大声事件与 WS 活动叠加的瞬时高峰，次帧自愈，~0.3% 单帧丢失、哭声检测最坏延迟 1s）。三条内存杠杆按代价排序（均未实施）：①EI arena 预分配（库内 malloc/free 无干净钩子，难）②BLE deinit（释放 ~50K，但采集页 BLE 读 DeviceInfo 依赖它，需先把采集寻址改走 server API 下发设备 IP）③`WS_RING_SECONDS` 2→1（省 32K，采集推流更易 lost）。**触发线：连续 arena 失败或 min <5K 再动手；期间 30s [Heap] 巡检持续观察** |
 
 - 紧急恢复后门：服务器 `.env` 加 `AUTH_MODE=off` 重启（用完改回 enforce）
 
