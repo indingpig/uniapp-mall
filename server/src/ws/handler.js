@@ -12,6 +12,13 @@ let esp32Client = null;           // 设备连接 (单设备)
 let deviceListening = false;      // 设备真实监听状态 (listenState 回执驱动)
 let lastInference = null;         // { label, ts } 设备最新识别结果, 附到 audio 上喂 detector
 
+// 设备指令白名单 (2026-11-30): cmd 透传前校验，拒绝任意指令注入设备
+const ALLOWED_DEVICE_CMDS = new Set(['listen_on', 'listen_off', 'open_provision']);
+
+// 设备网络元数据 (deviceInfo 建连上报): App 设备详情页 SSID/IP/RSSI 的真数据源。
+// 单设备系统，模块级单份即可；设备断开即清，离线后 App 回退占位显示
+let deviceMeta = { ssid: '', ip: '', rssi: null, updatedAt: 0 };
+
 // 模型 label 的有效期: 推理 1s 一窗, 取 1.5s 覆盖两次 audio 间隔
 const LABEL_FRESH_MS = 1500;
 
@@ -194,10 +201,27 @@ export function createWSServer(server, detector, dataStore, familyStore) {
           return;
         }
 
+        if (msg.type === 'deviceInfo' && clientType === 'esp32') {
+          // 设备网络遥测 (server_link.cpp 建连上报一次): 字段收紧长度防滥用
+          const ssid = typeof msg.ssid === 'string' ? msg.ssid.slice(0, 64) : '';
+          const ip = typeof msg.ip === 'string' ? msg.ip.slice(0, 45) : '';
+          const rssi = typeof msg.rssi === 'number' && Number.isFinite(msg.rssi)
+            ? Math.round(msg.rssi)
+            : null;
+          deviceMeta = { ssid, ip, rssi, updatedAt: Date.now() };
+          return;
+        }
+
         if (msg.type === 'cmd' && clientType === 'app') {
           if (familyRole === 'member') {
-            // P-02 成员只读：监听开关等指令都是设备控制，成员端只收广播
+            // P-02 成员只读：监听开关等指令都是设备控制，成员端只收广播。
+            // 权限检查前置 —— 授权判定先于参数校验，成员探测指令名也不泄露白名单内容
             ws.send(JSON.stringify({ type: 'error', code: 'FORBIDDEN', message: '成员仅可查看，无法控制设备' }));
+            return;
+          }
+          // 白名单校验: 未知指令直接拒绝, 不透传设备
+          if (!ALLOWED_DEVICE_CMDS.has(msg.cmd)) {
+            ws.send(JSON.stringify({ type: 'error', code: 'BAD_REQUEST', message: '不支持的设备指令' }));
             return;
           }
           // listen_on/off = 监听偏好开关（设备端 NVS 持久化, 不随 App 在线启停,
@@ -221,6 +245,7 @@ export function createWSServer(server, detector, dataStore, familyStore) {
         esp32Client = null;
         deviceListening = false;
         lastInference = null;
+        deviceMeta = { ssid: '', ip: '', rssi: null, updatedAt: 0 };
       }
       // 监听是设备端持久偏好, App 离开不改变设备状态（旧逻辑在此向设备发 listen_off）
       console.log(`[WS] ${clientType} disconnected (total: ${clients.size})`);
@@ -290,6 +315,21 @@ function sendToEsp32(data) {
 
 export function getOnlineCount() {
   return clients.size;
+}
+
+/** 供 REST 接口向在线设备下发控制指令（仅白名单内）；返回是否发送成功 */
+export function sendCommandToEsp32(cmd) {
+  if (!ALLOWED_DEVICE_CMDS.has(cmd)) return false;
+  if (esp32Client && esp32Client.readyState === esp32Client.OPEN) {
+    esp32Client.send(JSON.stringify({ type: 'cmd', cmd }));
+    return true;
+  }
+  return false;
+}
+
+/** 供 GET /api/baby/device 返回设备实时网络信息（ssid/ip/rssi） */
+export function getDeviceMeta() {
+  return { ...deviceMeta };
 }
 
 /** 家庭变更广播（成员加入/移除/解散）：在线成员端据此实时收敛本地共享态（E-13） */
