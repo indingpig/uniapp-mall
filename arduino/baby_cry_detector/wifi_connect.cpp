@@ -5,6 +5,7 @@
 #include <Preferences.h>
 #include <esp_wifi.h>
 #include <esp_wifi_types.h>
+#include <esp_heap_caps.h>   // heap_caps_get_largest_free_block (扫描失败诊断: 内部 RAM 最大块)
 #include <atomic>
 
 /* ================================================================== */
@@ -211,7 +212,14 @@ static void startBackgroundScan(uint32_t now) {
   WiFi.disconnect(false);
   int16_t res = WiFi.scanNetworks(/* async */ true);
   if (res == WIFI_SCAN_FAILED) {
-    Serial.println("[WiFi] 扫描发起失败 (WiFi 栈未就绪?), 3s 后重试");
+    // 自愈 (2026-11-30 真机实证): EI 竞技场运行 + BLE 栈常驻时内部 RAM 紧张,
+    // esp_wifi 扫描缓冲分配失败 → WIFI_SCAN_FAILED; 底层残留扫描态/标志不清
+    // 的话会永久失败, 每次重试前先彻底清一遍 (esp_wifi_scan_stop + scanDelete)
+    esp_wifi_scan_stop();
+    WiFi.scanDelete();
+    Serial.printf("[WiFi] 扫描发起失败 3s 后重试 (sta=%d 内部RAM最大块=%u)\n",
+                  WiFi.status(),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     s_nextRetryAt = now + 3000;
     return;
   }
@@ -328,6 +336,13 @@ void wifiConnectInit(WifiStatusCallback statusCb, WifiNoKnownApCallback noKnownA
   s_statusCb = statusCb;
   s_noKnownApCb = noKnownApCb;
   s_prefs.begin(NVS_NAMESPACE, false);
+
+  // 关闭库级自动重连 (2026-11-30 真机定位, 必须最优先): arduino-esp32 3.x 默认
+  // _autoReconnect=true 且把 NO_AP_FOUND 列为可重连原因 —— WiFi.begin 找不到
+  // AP 时库自己无限 disconnect+connect, 射频恒处 connecting 态, esp_wifi_scan_start
+  // 恒 ESP_ERR_WIFI_STATE → 巡逻扫描与 BLE 列表扫描全部永久失败。重连完全归
+  // 本状态机管 (候选轮换/退避/自动开窗都依赖扫描能起来), 库不得插手
+  WiFi.setAutoReconnect(false);
 
   // 断连原因监听: 认证类失败要尽早告知 App (配对等待只有 30s);
   // NO_AP_FOUND 让自动选网立即换下一候选, 不傻等超时

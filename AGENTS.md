@@ -302,6 +302,7 @@ pio device monitor           # 串口监视器（115200）
 - Mac 上 `pio` 未进 PATH，用 `~/.platformio/penv/bin/pio`（VS Code PlatformIO 扩展自带）
 - Windows 上同理：PATH 里的 `pio.exe` 可能是坏的，用 `%USERPROFILE%\.platformio\penv\Scripts\pio.exe`
 - 板子为 **ESP32-S3 N16R8**（16MB Flash + 8MB OTA-PSRAM），但 `board = esp32-s3-devkitc-1` 的板卡定义是 N8 且无 PSRAM，故 `platformio.ini` 里显式 `board_upload.flash_size = 16MB`（否则镜像头写 8MB，bootloader 不认 4MB 以上地址）
+- **`WiFi.setAutoReconnect(false)` 必须在 init 显式关闭（2026-11-30 真机定位）**：arduino-esp32 3.x 默认 `_autoReconnect=true` 且把 `NO_AP_FOUND` 列为可重连原因（STA.cpp `_is_staReconnectableReason`）——`WiFi.begin` 连不上的 AP 会触发**库自身无限 disconnect+connect**，射频恒处 connecting 态，`esp_wifi_scan_start` 恒 `ESP_ERR_WIFI_STATE`，表现为**所有扫描（巡逻/BLE 列表）永久失败**且换任何固件逻辑都无效（内存、BLE 开关、推理启停均无关）。重连统一由 wifi_connect 状态机管理，库不得插手；排障特征 = `WiFi.scanNetworks` 恒 `WIFI_SCAN_FAILED` 而内部 RAM 充足
 - 分区表 `partitions_n16r8.csv`（仓库根）铺满 16MB：`app0`/`app1` 各 3MB OTA 双槽 + `spiffs` 数据区 9.875MB + coredump
   - **CSV 必须纯 ASCII**：PlatformIO 按系统默认编码（Windows GBK）解析，中文注释会让 `_parse_partitions` 抛 `UnicodeDecodeError` 构建失败
   - `upload.maximum_size` 不用手写，PlatformIO 会按 `app0` 的 3MB 自动覆盖

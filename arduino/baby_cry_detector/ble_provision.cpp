@@ -520,12 +520,11 @@ void bleProvisionLoop() {
   //    「首次点获取 WiFi 列表必定失败」就是这个原因。隔 150ms 重试, 别急着回错误 --
   if (!s_scanStarted) {
     if (s_scanRetryAt != 0 && (int32_t)(millis() - s_scanRetryAt) < 0) return;
-    // 后台选网扫描 (wifi_connect 状态机) 可能正占用射频: 两个模块共用全局
-    // scanComplete/scanDelete, 不先中止会让本扫描撞 ESP_ERR_WIFI_STATE 或
-    // 读到后台选网的陈旧结果。中止含底层 scan_stop + 结果清理 (见其实现)
-    if (wifiIsScanning()) {
-      wifiConnectAbortScan();
-    }
+    // 扫描前无条件清理 (2026-11-30 真机实证): 后台选网的残留扫描态/结果
+    // 会让本扫描撞 ESP_ERR_WIFI_STATE 或读到陈旧结果, 而该残留未必对应
+    // wifi_connect 的 SCANNING 态 (失败重试半途的僵尸也在此清)。
+    // abortScan 内部 = esp_wifi_scan_stop + scanDelete, 无扫描时调用无害
+    wifiConnectAbortScan();
     WiFi.mode(WIFI_STA);
     int16_t started = WiFi.scanNetworks(/* async */ true);
     if (started == WIFI_SCAN_FAILED) {

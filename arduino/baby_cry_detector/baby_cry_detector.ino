@@ -542,11 +542,15 @@ void loop() {
   // (2026-11-19 真机 TG1WDT, 复现: 配网页点「刷新列表」必崩)。收到凭据后的
   // wifiConnectBegin 同样吃内存, 故暂停范围取整个 BLE 会话而非仅扫描窗口。
   // 恢复走 startListening (偏好/出厂态门禁在内部), 用户已关监护则不自动重开
-  // 会话忙 = BLE 连接或采集 WS 客户端在位。App 采集页时序: BLE 寻址 → 断 BLE →
-  // 连采集 WS → (间隙) → 发 start。若门禁只看 BLE 或只看「正在录音」, 断 BLE
-  // 瞬间推理即抢跑, wsRing 旁若无人地膨胀 —— 2026-11-20 真机采集会话被拒的根因。
+  // 会话忙 = BLE 连接或采集 WS 客户端在位, 或配网窗口开着 (2026-11-30 追加):
+  // 窗口期必然处于断网/待配网态, 推理结果无处上报且 EI 竞技场会挤占内部
+  // RAM —— 真机实证: 竞技场运行时 esp_wifi 扫描缓冲分配失败, 巡逻扫描与
+  // BLE 列表扫描全部永久失败 (wifi_connect 扫描发起失败死循环的根因)。
+  // App 采集页时序: BLE 寻址 → 断 BLE → 连采集 WS → (间隙) → 发 start。
+  // 若门禁只看 BLE 或只看「正在录音」, 断 BLE 瞬间推理即抢跑, wsRing
+  // 旁若无人地膨胀 —— 2026-11-20 真机采集会话被拒的根因。
   // 采集会话期间推理暂停 (EI 竞技场按秒 alloc/free ~28K, 会让出干净空间)
-  bool sessionBusy = bleProvisionIsConnected() || collectServerIsClientActive();
+  bool sessionBusy = bleProvisionIsConnected() || collectServerIsClientActive() || s_windowActive;
   if (sessionBusy != s_sessionBusy) {
     s_sessionBusy = sessionBusy;
     if (sessionBusy) {
