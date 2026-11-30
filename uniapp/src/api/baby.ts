@@ -21,6 +21,10 @@ export interface DeviceData {
   connectionText: string;
   signalStrength: number;
   isOnline: boolean;
+  /** 设备网络遥测（deviceInfo 建连上报），离线/旧固件缺失 */
+  ssid?: string;
+  ip?: string;
+  rssi?: number;
 }
 
 export function fetchBabyStatus(): Promise<BabyStatusData> {
@@ -33,6 +37,14 @@ export function fetchVolume(): Promise<VolumeData> {
 
 export function fetchDevice(): Promise<DeviceData> {
   return http.get<DeviceData>('/api/baby/device').then(res => res.data);
+}
+
+/**
+ * 远程开启设备配网窗口（场景 C 在线一键换网，仅 owner）；
+ * 设备离线时服务端回 503 DEVICE_OFFLINE，由调用方引导走离线流程
+ */
+export function openDeviceProvision(): Promise<{ sent: boolean; windowSec: number }> {
+  return http.post<{ sent: boolean; windowSec: number }>('/api/baby/device/open-provision').then(res => res.data);
 }
 
 export interface HistoryRecord {

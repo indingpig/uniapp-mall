@@ -523,6 +523,11 @@ export function useBLE() {
         statusText.value = '设备配网窗口已关闭';
         return { success: false, message: 'provisioning_closed' };
       }
+      if (provisionError.value === 'auth_required') {
+        // 受信任窗 (BLE_PROV_AUTO) 提交被拒: 本连接内未写对 DEVICE_TOKEN
+        statusText.value = '自动配网需验证设备令牌';
+        return { success: false, message: 'auth_required' };
+      }
       if (provisionError.value === 'ssid') {
         statusText.value = '设备未保存 WiFi，请输入 WiFi 信息';
         return { success: false, message: 'ssid' };
