@@ -3,7 +3,7 @@ import type { DeviceData } from '@/api/baby';
 import type { MonitorSettings } from '@/utils/monitorSettings';
 import { onShow } from '@dcloudio/uni-app';
 import { computed, ref } from 'vue';
-import { fetchDevice, fetchStatsSummary } from '@/api/baby';
+import { fetchDevice, fetchStatsSummary, openDeviceProvision } from '@/api/baby';
 import { dissolveFamily, removeFamilyMember } from '@/api/family';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
@@ -51,6 +51,61 @@ function loadSummary() {
 
 /** 本机是否家庭成员（P-02 只读）：重命名/监测设置/解除配对为所有者专属 */
 const isMember = ref(false);
+
+/* ------------------------------------------------------------------ */
+/*  更换 Wi-Fi（场景 C 在线一键换网，2026-11-30 无感切换）                */
+/* ------------------------------------------------------------------ */
+
+/** 远程开窗防重入锁 */
+const openingProvision = ref(false);
+
+/** 离线引导弹框：设备没在身边/刚离线时，告知自动开窗与 BOOT 手势两条路 */
+function showOfflineWifiModal() {
+  uni.showModal({
+    title: '更换 Wi-Fi',
+    content: '设备当前离线，无需重置设备。\n若设备已带到新 Wi-Fi 环境，通电约 15 秒后会自动开启蓝牙配网窗口；也可按住板子 BOOT 键 3 秒（黄灯快闪）松手后立即扫描。',
+    confirmText: '前往扫描',
+    success: ({ confirm }) => {
+      if (confirm)
+        uni.navigateTo({ url: '/pages/pairing/index?mode=change-wifi&autoScan=1' });
+    },
+  });
+}
+
+/** owner 点「更换 Wi-Fi」：在线 → 远程开 5 分钟受信任配网窗后跳配对页
+ *  专属模式；失败按错误类型分流（离线引导 / 静默 / toast） */
+function onChangeWifi() {
+  if (isMember.value || openingProvision.value)
+    return;
+  if (!isOnline.value) {
+    showOfflineWifiModal();
+    return;
+  }
+  openingProvision.value = true;
+  uni.showLoading({ title: '正在开启配网窗口...' });
+  openDeviceProvision().then(() => {
+    uni.hideLoading();
+    uni.showToast({ title: '已开启设备配网窗口（5 分钟）', icon: 'none' });
+    setTimeout(() => {
+      uni.navigateTo({ url: '/pages/pairing/index?mode=change-wifi&autoScan=1' });
+    }, 400);
+  }).catch((err: unknown) => {
+    uni.hideLoading();
+    const e = err as { statusCode?: number; code?: string; message?: string } | undefined;
+    if (e?.statusCode === 503 || e?.code === 'DEVICE_OFFLINE') {
+      // 设备刚离线（检查到点击之间掉线）：转离线引导弹框
+      showOfflineWifiModal();
+      return;
+    }
+    if (e?.statusCode === 401) {
+      // 身份失效已由全局拦截器收敛（弹登录），此处不叠提示
+      return;
+    }
+    uni.showToast({ title: e?.message || '开启配网窗口失败', icon: 'none' });
+  }).finally(() => {
+    openingProvision.value = false;
+  });
+}
 
 function loadLocalRecords() {
   nickname.value = (uni.getStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE) as string) || '';
@@ -219,23 +274,29 @@ function onLeaveTap() {
         </view>
       </view>
 
-      <!-- ========= 连接信息卡（r16）：WiFi/IP/信号待固件遥测（改进点 8）接真数据 ========= -->
+      <!-- ========= 连接信息卡（r16）：WiFi/IP/信号固件遥测真数据（2026-11-30 无感切换） ========= -->
       <view class="group bg-card rounded-card">
         <text class="group__title text-main font-bold block">连接信息</text>
-        <view class="info-row">
-          <text class="row-label text-secondary">WiFi 网络</text>
+        <view class="info-row" @tap="onChangeWifi">
+          <text class="row-label text-secondary shrink-0">WiFi 网络</text>
           <view class="flex-1" />
-          <text class="row-value text-muted">--</text>
+          <!-- 长 SSID 单行省略：行内 flex 布局下不收缩会挤换行/挤出容器 -->
+          <text class="row-value row-value--ssid" :class="device.ssid ? 'text-main' : 'text-muted'">{{ device.ssid || '--' }}</text>
+          <!-- owner 专属「更换 Wi-Fi」入口（场景 C 在线一键换网）；成员只读（P-02） -->
+          <template v-if="!isMember">
+            <text class="row-value text-primary font-medium shrink-0">更换</text>
+            <image class="row-chevron shrink-0" :src="getIcon('chevron-right', 'primary')" mode="aspectFit" />
+          </template>
         </view>
         <view class="info-row">
           <text class="row-label text-secondary">设备 IP</text>
           <view class="flex-1" />
-          <text class="row-value text-muted">--</text>
+          <text class="row-value" :class="device.ip ? 'text-main' : 'text-muted'">{{ device.ip || '--' }}</text>
         </view>
         <view class="info-row">
           <text class="row-label text-secondary">信号强度</text>
           <view class="flex-1" />
-          <text class="row-value text-muted">--</text>
+          <text class="row-value" :class="device.rssi != null ? 'text-main' : 'text-muted'">{{ device.rssi != null ? `${device.rssi} dBm` : '--' }}</text>
         </view>
       </view>
 
@@ -351,6 +412,14 @@ page {
 /* 连接信息卡的键值信息行：设计稿无行分割线 */
 .info-row {
   @include list-row($divider: false);
+}
+
+/* WiFi 行的 SSID 值：单行省略，防长 SSID 挤压「更换」/箭头或换行撑破行高 */
+.row-value--ssid {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ------------------------------------------------------------------ */
