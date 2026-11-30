@@ -69,6 +69,24 @@ export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}
     ? requireFamilyToken(familyStore, { requireOwner: true })
     : (_req, _res, next) => next();
 
+  /** 设备级设置（设计规范 v1.1.38：05 页「哭声提醒」总闸）。
+   *  读：owner/member 均可（外层 familyGuard 已挡匿名）；写：仅所有者 */
+  router.get('/settings', (_req, res) => {
+    ok(res, familyStore.getDeviceSettings());
+  });
+
+  router.post('/settings', ownerGuard, (req, res) => {
+    const { cryAlertEnabled } = req.body || {};
+    if (typeof cryAlertEnabled !== 'boolean') {
+      throw new ApiError(400, 'cryAlertEnabled 必须为布尔值');
+    }
+    const next = familyStore.updateDeviceSettings({ cryAlertEnabled });
+    // 同步在线 App 端（v1.1.38）：后台本地通知的设备级门控立即生效，
+    // 不坐等各端下次 onShow 拉取；wsBridge 缺省时静默跳过（无 WS 通道场景）
+    wsBridge.notifyDeviceSettingsChanged?.({ cryAlertEnabled: next.cryAlertEnabled });
+    ok(res, next);
+  });
+
   router.post('/device/open-provision', ownerGuard, (_req, res) => {
     const sent = typeof wsBridge.sendCommandToEsp32 === 'function'
       && wsBridge.sendCommandToEsp32('open_provision');

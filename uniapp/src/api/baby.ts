@@ -47,6 +47,23 @@ export function openDeviceProvision(): Promise<{ sent: boolean; windowSec: numbe
   return http.post<{ sent: boolean; windowSec: number }>('/api/baby/device/open-provision').then(res => res.data);
 }
 
+/** 设备级设置（设计规范 v1.1.38：05 页「哭声提醒」设备总闸，仅 owner 可写） */
+export interface DeviceSettingsData {
+  cryAlertEnabled: boolean;
+}
+
+/** 读取设备级设置（owner/member 均可读；缺省 cryAlertEnabled=true） */
+export function fetchDeviceSettings(): Promise<DeviceSettingsData> {
+  return http.get<DeviceSettingsData>('/api/baby/settings').then(res => res.data);
+}
+
+/** 更新设备级设置（仅 owner；成员写入服务端回 403 FORBIDDEN） */
+export function updateDeviceSettings(data: DeviceSettingsData): Promise<DeviceSettingsData> {
+  // 内联字面量传参：RequestOptions.data 要求 Record<string, unknown>，
+  // interface 无隐式索引签名，展开成字面量类型才可赋值
+  return http.post<DeviceSettingsData>('/api/baby/settings', { ...data }).then(res => res.data);
+}
+
 export interface HistoryRecord {
   time: number;
   rms: number;

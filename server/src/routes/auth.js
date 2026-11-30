@@ -1,9 +1,10 @@
 /* ================================================================== */
 /*  所有者账号路由（方案-登录注册与手机白名单.md §3.4）                    */
 /*                                                                     */
-/*  POST /api/auth/register  白名单手机号 + 后台口令注册（开放，限流）     */
-/*  POST /api/auth/login     手机号 + 密码登录（开放，限流）              */
-/*  POST /api/auth/logout    吊销当前设备 token（X-Family-Token）        */
+/*  POST /api/auth/register         白名单手机号 + 后台口令注册（开放，限流） */
+/*  POST /api/auth/login            手机号 + 密码登录（开放，限流）        */
+/*  POST /api/auth/logout           吊销当前设备 token（X-Family-Token）   */
+/*  POST /api/auth/change-password  所有者改密码（X-Family-Token，v1.1.38） */
 /*                                                                     */
 /*  红线：AUTH_FAILED 一律 HTTP 403（绝不用 401，防止触发 App 全局清身份）； */
 /*  message 与日志绝不回显手机号、密码、口令、token。                      */
@@ -16,6 +17,7 @@ import {
   isSetupCodeOneTime,
   isWhitelistedPhone,
   isValidPhone,
+  maskPhone,
   normalizePhone,
   ownerSetupCodeConfigured,
   phoneKey,
@@ -71,10 +73,11 @@ export function createAuthRoutes(familyStore, { getHasDevice, notifyFamilyChange
     if (!verifyOwnerSetupCode(setupCode)) {
       throw new ApiError(400, '后台口令不正确', 'SETUP_CODE_INVALID');
     }
-    // 6. 建号/接管/测试覆盖 → 签发 token → 落盘返回
-    const token = familyStore.registerOwner({ name, phoneKey: key, passwordHash: hashPassword(password) });
+    // 6. 建号/接管/测试覆盖 → 签发 token → 落盘返回（phoneMasked 供 29 身份卡展示）
+    const phoneMasked = maskPhone(phone);
+    const token = familyStore.registerOwner({ name, phoneKey: key, phoneMasked, passwordHash: hashPassword(password) });
     console.log('[Auth] 所有者注册成功，已签发会话');
-    ok(res, { token, name, role: 'owner', hasDevice: Boolean(getHasDevice?.()) });
+    ok(res, { token, name, role: 'owner', hasDevice: Boolean(getHasDevice?.()), phoneMasked });
   });
 
   router.post('/login', authLimiters.phoneIp, authLimiters.ip, (req, res) => {
@@ -100,9 +103,15 @@ export function createAuthRoutes(familyStore, { getHasDevice, notifyFamilyChange
       // 统一 403 AUTH_FAILED：不区分「未注册」与「密码错误」（绝不用 401）
       throw new ApiError(403, '手机号或密码不正确', 'AUTH_FAILED');
     }
-    const token = familyStore.loginOwner(owner.phoneKey);
+    const token = familyStore.loginOwner(owner.phoneKey, maskPhone(phone));
     console.log('[Auth] 所有者登录成功，已签发会话');
-    ok(res, { token, name: owner.name, role: 'owner', hasDevice: Boolean(getHasDevice?.()) });
+    ok(res, {
+      token,
+      name: owner.name,
+      role: 'owner',
+      hasDevice: Boolean(getHasDevice?.()),
+      phoneMasked: owner.phoneMasked || '',
+    });
   });
 
   router.post('/logout', (req, res) => {
@@ -116,6 +125,31 @@ export function createAuthRoutes(familyStore, { getHasDevice, notifyFamilyChange
     else {
       familyStore.logoutOwner(token);
     }
+    ok(res, null);
+  });
+
+  /** 所有者改密码（弹框 31，设计规范 v1.1.38 §5.9）。
+   *  旧密错 → 403 AUTH_FAILED（绝不用 401）；成功保留当前会话、踢其他设备。
+   *  日志绝不打印新旧密码。 */
+  router.post('/change-password', authLimiters.ip, (req, res) => {
+    const token = req.headers['x-family-token'];
+    const a = familyStore.auth(token);
+    if (a.role !== 'owner') {
+      throw new ApiError(403, '仅所有者可修改密码', 'FORBIDDEN');
+    }
+    const oldPassword = typeof req.body?.oldPassword === 'string' ? req.body.oldPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    if (!oldPassword) {
+      throw new ApiError(400, '请输入当前密码');
+    }
+    if (!validatePassword(newPassword)) {
+      throw new ApiError(400, '密码需 8–20 位，含字母和数字');
+    }
+    if (oldPassword === newPassword) {
+      throw new ApiError(400, '新密码不能与当前密码相同');
+    }
+    familyStore.changeOwnerPassword(token, oldPassword, hashPassword(newPassword), verifyPassword);
+    console.log('[Auth] 所有者修改密码成功，已保留当前会话并吊销其他设备');
     ok(res, null);
   });
 

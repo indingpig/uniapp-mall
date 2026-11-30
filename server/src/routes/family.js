@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { sanitizeName as sanitizeAccountName } from '../services/accounts.js';
 import { FamilyError } from '../services/familyStore.js';
 import { joinLimiter } from '../services/rateLimit.js';
 import { ok } from '../services/errors.js';
@@ -33,6 +34,19 @@ export function createFamilyRoutes(familyStore, notifyFamilyChanged) {
   /** 成员总览：owner 含待确认邀请；member 含 self，不含邀请 */
   router.get('/overview', h((req, res) => {
     ok(res, familyStore.overview(auth(req)));
+  }));
+
+  /** 改称呼（29/30 页「修改称呼」弹框 32，owner 与 member 通用）。
+   *  与 join/invite 的兜底「家人」不同：这是用户主动改身份称呼，空值必须 400 退回 */
+  router.post('/profile', h((req, res) => {
+    const a = auth(req);
+    const name = sanitizeAccountName(req.body?.name);
+    if (!name) {
+      throw new FamilyError(400, '请输入称呼');
+    }
+    const result = familyStore.updateProfileName(a, name);
+    notifyFamilyChanged?.({ action: 'renamed', role: result.role, memberId: result.memberId, name: result.name });
+    ok(res, { role: result.role, name: result.name });
   }));
 
   /** 生成/取当前扫码加入码（5 分钟内复用同一码） */

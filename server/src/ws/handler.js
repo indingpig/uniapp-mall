@@ -145,12 +145,14 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     }
     console.log(`[WS] ${clientType} connected (total: ${clients.size})`);
 
-    // 新客户端连接后发送当前状态 (含监听状态, 避免晚入的 App 显示过期开关)
+    // 新客户端连接后发送当前状态 (含监听状态, 避免晚入的 App 显示过期开关；
+    // 设备级哭声提醒总闸一并下发, App 端本地偏好据此对齐服务端真值, v1.1.38)
     ws.send(JSON.stringify({
       type: 'init',
       status: detector.status,
       durationSec: detector.getDurationSec(),
       listening: deviceListening,
+      cryAlertEnabled: familyStore?.getDeviceSettings?.().cryAlertEnabled !== false,
     }));
 
     ws.on('message', (raw) => {
@@ -335,4 +337,10 @@ export function getDeviceMeta() {
 /** 家庭变更广播（成员加入/移除/解散）：在线成员端据此实时收敛本地共享态（E-13） */
 export function notifyFamilyChanged(payload) {
   broadcastToApps({ type: 'familyChanged', ...payload });
+}
+
+/** 设备级设置变更广播（哭声提醒总闸，v1.1.38）：所有者改 /api/baby/settings 后调用，
+ *  在线 App 端据此即时同步本地偏好，后台本地通知门控（maybeNotifyCry）立即生效 */
+export function notifyDeviceSettingsChanged(payload) {
+  broadcastToApps({ type: 'deviceSettings', ...payload });
 }

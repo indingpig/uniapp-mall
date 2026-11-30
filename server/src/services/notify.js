@@ -7,6 +7,11 @@
 // 配置全部来自本地 .env：主题名在公共 ntfy.sh 上等同密码（谁订阅谁就能收），
 // 与 token 同属敏感信息，严禁提交真实值（见 .env.example 与 AGENTS.md）。
 
+// 设备级「哭声提醒」总闸（family.json 的 deviceSettings，05 设置页所有者可控）。
+// 关闭时任何人都收不到哭声推送——设计规范 v1.1.38 副文「关闭后设备检测到哭闹
+// 不再通知任何人」。离线警告推送不归它管（本机各自的「离线警告推送」开关控制）。
+import { familyStore } from './familyStore.js';
+
 const NTFY_ENABLED = process.env.NTFY_ENABLED === 'true';
 const NTFY_URL = (process.env.NTFY_URL || 'https://ntfy.sh').replace(/\/+$/, '');
 const NTFY_TOPIC = process.env.NTFY_TOPIC || '';
@@ -58,6 +63,8 @@ const enabled = () => NTFY_ENABLED && NTFY_TOPIC;
  */
 export function pushCry() {
   if (!enabled()) return;
+  // 哭声提醒总闸：设备级关闭时跳过推送（v1.1.38，读取失败按开启处理在 store 内兜底）
+  if (!familyStore.getDeviceSettings().cryAlertEnabled) return;
   const now = Date.now();
   if (now - lastPushAt < CRY_THROTTLE_MS) return;
   lastPushAt = now;

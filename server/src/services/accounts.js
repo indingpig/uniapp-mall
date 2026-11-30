@@ -28,6 +28,13 @@ export function isValidPhone(phone) {
   return PHONE_RE.test(phone);
 }
 
+/** 手机号脱敏展示：`138****8000`（前 3 后 4）。仅作不可逆展示，绝不落明文；
+ *  空 / 非法号码返回空串（设计规范 v1.1.38 §5.9） */
+export function maskPhone(phone) {
+  const p = normalizePhone(phone);
+  return isValidPhone(p) ? `${p.slice(0, 3)}****${p.slice(-4)}` : '';
+}
+
 /** 称呼收敛：去首尾空白、限 12 字；空串 = 无效（注册侧 400），与家庭路由的「兜底家人」不同 */
 export function sanitizeName(raw) {
   return String(raw ?? '').trim().slice(0, 12);

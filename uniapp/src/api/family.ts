@@ -25,6 +25,8 @@ export interface FamilyOverviewData {
   ownerName: string;
   members: FamilyMemberData[];
   quota: { used: number; max: number };
+  /** 脱敏手机号 `138****8000`，仅 owner 视角返回（v1.1.38 29 身份卡） */
+  phoneMasked?: string;
   /** 仅 owner 视角返回 */
   invites?: FamilyInviteData[];
   /** 仅 member 视角返回 */
@@ -61,6 +63,16 @@ export function fetchFamilyOverview(): Promise<FamilyOverviewData> {
   return unwrap(http.request({
     url: '/api/family/overview',
     headers: familyTokenHeader(),
+  }));
+}
+
+/** 改称呼（v1.1.38 弹框 32，owner/member 通用）：成功后家人列表各端经 WS 同步 */
+export function updateProfileName(name: string): Promise<{ role: 'owner' | 'member'; name: string }> {
+  return unwrap(http.request({
+    url: '/api/family/profile',
+    method: 'POST',
+    headers: familyTokenHeader(),
+    data: { name },
   }));
 }
 

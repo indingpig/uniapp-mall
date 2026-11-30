@@ -62,6 +62,14 @@
     {
       "path": "pages/register/index",
       "type": "page"
+    },
+    {
+      "path": "pages/account/index",
+      "type": "page"
+    },
+    {
+      "path": "pages/background-guard/index",
+      "type": "page"
     }
   ],
   "subPackages": [],

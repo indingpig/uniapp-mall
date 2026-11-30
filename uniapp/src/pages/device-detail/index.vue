@@ -3,7 +3,7 @@ import type { DeviceData } from '@/api/baby';
 import type { MonitorSettings } from '@/utils/monitorSettings';
 import { onShow } from '@dcloudio/uni-app';
 import { computed, ref } from 'vue';
-import { fetchDevice, fetchStatsSummary, openDeviceProvision } from '@/api/baby';
+import { fetchDevice, fetchDeviceSettings, fetchStatsSummary, openDeviceProvision, updateDeviceSettings } from '@/api/baby';
 import { dissolveFamily, removeFamilyMember } from '@/api/family';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
@@ -129,8 +129,33 @@ const settings = ref<MonitorSettings>(loadMonitorSettings());
  *  恒为 null → 琥珀条整条隐藏；有数据时渲染「发现新版本 v{x}，建议更新」 */
 const firmwareUpdate = ref<{ version: string } | null>(null);
 
+/** 普通偏好行：仅落本地（与设置页共用一份 monitorSettings） */
 function onSettingChange() {
   persistMonitorSettings(settings.value);
+}
+
+/**
+ * 哭声提醒（设备级总闸，v1.1.38）：与 05 设置页同一服务端真值——
+ * 拨动即调 /api/baby/settings，失败回滚 + toast；本地偏好同步落盘
+ */
+function onCryAlertChange() {
+  const next = settings.value.cryAlert;
+  persistMonitorSettings(settings.value);
+  updateDeviceSettings({ cryAlertEnabled: next }).catch((e) => {
+    settings.value.cryAlert = !next;
+    persistMonitorSettings(settings.value);
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  });
+}
+
+/** onShow 以服务端哭声总闸真值校正本地（其他端可能改过），失败保持本地值 */
+function syncCryAlertFromServer() {
+  fetchDeviceSettings().then((s) => {
+    if (s && typeof s.cryAlertEnabled === 'boolean') {
+      settings.value.cryAlert = s.cryAlertEnabled;
+      persistMonitorSettings(settings.value);
+    }
+  }).catch(() => {});
 }
 
 onShow(() => {
@@ -138,6 +163,9 @@ onShow(() => {
   loadSummary();
   loadLocalRecords();
   settings.value = loadMonitorSettings();
+  if (!isMember.value) {
+    syncCryAlertFromServer();
+  }
 });
 
 /* ------------------------------------------------------------------ */
@@ -328,7 +356,7 @@ function onLeaveTap() {
         <view class="row">
           <text class="row-title text-main">哭声提醒</text>
           <view class="flex-1" />
-          <AppSwitch v-model="settings.cryAlert" @change="onSettingChange" />
+          <AppSwitch v-model="settings.cryAlert" @change="onCryAlertChange" />
         </view>
         <view class="row">
           <text class="row-title text-main">状态变化提醒</text>
@@ -346,17 +374,16 @@ function onLeaveTap() {
       </view>
     </view>
 
-    <!-- ========= 更换 Wi-Fi 离线引导弹框（设计板 25 / v1.1.30，基底同 24 号加入弹框）
-         遮罩点按 = 取消；y380（居中位下移 91px，露出「更换 ›」入口）============ -->
+    <!-- ========= 更换 Wi-Fi 离线引导弹框（设计板 25 / v1.1.34 单步文案 + 严格垂直居中）
+         遮罩点按 = 取消；mask flex 居中即严格垂直居中（v1.1.34 校正，不再下移 96px）==== -->
     <view v-if="wifiModal.visible" class="mask" @tap="closeWifiModal">
       <view class="wifi-modal" @tap.stop>
         <text class="wifi-modal__title text-main block">更换 Wi-Fi</text>
         <text class="wifi-modal__subtitle text-secondary block">设备当前离线，无需重置</text>
         <view class="wifi-modal__steps">
-          <text class="wifi-modal__line text-main block">1. 带到新环境通电约 15 秒，</text>
-          <text class="wifi-modal__line text-main block">自动开启蓝牙配网</text>
-          <text class="wifi-modal__line wifi-modal__line--gap text-main block">2. 或按住 BOOT 键 3 秒，</text>
-          <text class="wifi-modal__line text-main block">黄灯闪后松手立即扫描</text>
+          <text class="wifi-modal__line text-main block">按住设备 BOOT 键 3 秒，看到黄灯闪后松手，</text>
+          <text class="wifi-modal__line text-main block">即可进入 5 分钟蓝牙配网模式</text>
+          <text class="wifi-modal__hint text-muted block">继续按满 10 秒红灯会恢复出厂，请勿长按</text>
         </view>
         <view class="wifi-modal__actions">
           <AppButton variant="secondary" size="quick" @tap="closeWifiModal">
@@ -493,14 +520,17 @@ page {
     margin-top: rpx(20);
   }
 
-  // 13/400 行高 22，每条在逗号处断 2 行，条目间距 8（条目内两行紧贴）
+  // 单步两行 13/400 行高 22，在逗号处断行（v1.1.33 起，原「两条编号说明」已废弃）
   &__line {
     font-size: rpx(13);
     line-height: rpx(22);
+  }
 
-    &--gap {
-      margin-top: rpx(8);
-    }
+  // 11px 防误触提示（v1.1.33 补，恢复出厂红线）
+  &__hint {
+    margin-top: rpx(8);
+    font-size: rpx(11);
+    line-height: rpx(16);
   }
 
   &__actions {

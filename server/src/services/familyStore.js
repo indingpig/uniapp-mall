@@ -39,8 +39,15 @@ const hasAccount = (owner) => Boolean(owner && owner.phoneKey && owner.passwordH
 
 class FamilyStore {
   constructor() {
-    /** 家庭注册表：owner(含账号与多会话 tokens) + members(≤6，不含 owner) + 待确认 invites + 当前扫码加入码 */
-    this.registry = { owner: null, members: [], invites: [], joinCode: null };
+    /** 家庭注册表：owner(含账号与多会话 tokens) + members(≤6，不含 owner) + 待确认 invites
+     *  + 当前扫码加入码 + 设备级设置（v1.1.38：cryAlertEnabled 哭声提醒总闸） */
+    this.registry = {
+      owner: null,
+      members: [],
+      invites: [],
+      joinCode: null,
+      deviceSettings: { cryAlertEnabled: true },
+    };
     this._load();
   }
 
@@ -54,7 +61,7 @@ class FamilyStore {
    *    （保留现有 members 不被误清空）
    *  @returns {string} 新签发的会话 token
    */
-  registerOwner({ name, phoneKey, passwordHash }) {
+  registerOwner({ name, phoneKey, phoneMasked, passwordHash }) {
     const now = Date.now();
     const { owner } = this.registry;
     if (hasAccount(owner)) {
@@ -68,6 +75,7 @@ class FamilyStore {
       // 开发/测试：白名单号码凭口令覆盖重注册，全部旧会话作废
       owner.name = name;
       owner.phoneKey = phoneKey;
+      owner.phoneMasked = phoneMasked;
       owner.passwordHash = passwordHash;
       owner.registeredAt = now;
       owner.tokens = [];
@@ -80,6 +88,7 @@ class FamilyStore {
     this.registry.owner = {
       name,
       phoneKey,
+      phoneMasked,
       passwordHash,
       registeredAt: now,
       tokens: [{ token, createdAt: now }],
@@ -100,11 +109,15 @@ class FamilyStore {
   }
 
   /** 登录：追加新会话；超过上限淘汰最早的一条（方案 §3.3.1）。
-   *  tokens 恒按时间追加、createdAt 单调不减，队首即最旧，直接 shift 无需排序 */
-  loginOwner(key) {
+   *  tokens 恒按时间追加、createdAt 单调不减，队首即最旧，直接 shift 无需排序。
+   *  phoneMasked 兼容补齐：存量记录无此字段时随本次登录落盘（v1.1.38） */
+  loginOwner(key, phoneMasked) {
     const owner = this.getOwnerByKey(key);
     if (!owner) {
       throw new FamilyError(401, '请先登录');
+    }
+    if (phoneMasked && !owner.phoneMasked) {
+      owner.phoneMasked = phoneMasked;
     }
     const token = genToken();
     owner.tokens.push({ token, createdAt: Date.now() });
@@ -137,6 +150,69 @@ class FamilyStore {
     owner.tokens = [];
     this._persist();
     return owner;
+  }
+
+  /** 所有者自助改密码（设计规范 v1.1.38 §5.9 / 弹框 31）。
+   *  旧密不匹配 → 403 AUTH_FAILED（绝不用 401，防止触发客户端全局清身份）；
+   *  成功后**保留当前设备会话 currentToken、吊销其余全部**（改密踢其他设备） */
+  changeOwnerPassword(currentToken, oldPassword, newPasswordHash, verifyFn) {
+    const { owner } = this.registry;
+    if (!hasAccount(owner)) {
+      throw new FamilyError(404, '所有者账号不存在');
+    }
+    if (!verifyFn(oldPassword, owner.passwordHash)) {
+      throw new FamilyError(403, '当前密码不正确', 'AUTH_FAILED');
+    }
+    owner.passwordHash = newPasswordHash;
+    if (Array.isArray(owner.tokens)) {
+      owner.tokens = owner.tokens.filter(t => t.token === currentToken);
+    }
+    this._persist();
+  }
+
+  /** 改称呼（owner 改自己 / member 改自己，29/30 页「修改称呼」弹框 32）。
+   *  路由层已做 sanitizeName 非空校验，这里再兜一道并统一收敛 ≤12 字 */
+  updateProfileName(auth, name) {
+    const clean = String(name ?? '').trim().slice(0, 12);
+    if (!clean) {
+      throw new FamilyError(400, '请输入称呼');
+    }
+    if (auth.role === 'owner') {
+      const { owner } = this.registry;
+      if (!owner) {
+        throw new FamilyError(404, '所有者不存在');
+      }
+      owner.name = clean;
+      this._persist();
+      return { role: 'owner', name: clean };
+    }
+    const member = this.registry.members.find(m => m.id === auth.member.id);
+    if (!member) {
+      throw new FamilyError(404, '成员不存在');
+    }
+    member.name = clean;
+    this._persist();
+    return { role: 'member', name: clean, memberId: member.id };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  设备级设置（family.json 的 deviceSettings，设计规范 v1.1.38）        */
+  /* ------------------------------------------------------------------ */
+
+  /** 哭声提醒总闸（05 页）：缺省/损坏数据一律视为开启（安全默认 = 提醒送达） */
+  getDeviceSettings() {
+    const v = this.registry.deviceSettings?.cryAlertEnabled;
+    return { cryAlertEnabled: v !== false };
+  }
+
+  updateDeviceSettings(patch) {
+    const next = this.getDeviceSettings();
+    if (typeof patch?.cryAlertEnabled === 'boolean') {
+      next.cryAlertEnabled = patch.cryAlertEnabled;
+    }
+    this.registry.deviceSettings = next;
+    this._persist();
+    return next;
   }
 
   /** 按 token 鉴权 → { role:'owner' } | { role:'member', member }
@@ -175,7 +251,12 @@ class FamilyStore {
       quota: { used: members.length, max: MEMBER_CAP },
     };
     if (auth.role === 'owner') {
-      return { ...base, invites: invites.map(({ id, name, createdAt, expiresAt }) => ({ id, name, createdAt, expiresAt })) };
+      return {
+        ...base,
+        // 脱敏手机号（29 身份卡）：owner 专属，member 响应不含（v1.1.38）
+        phoneMasked: owner?.phoneMasked || '',
+        invites: invites.map(({ id, name, createdAt, expiresAt }) => ({ id, name, createdAt, expiresAt })),
+      };
     }
     return {
       ...base,
@@ -264,9 +345,16 @@ class FamilyStore {
   }
 
   /** 解散家庭注册表（解除配对联动，E-14：所有分享关系同步失效）。
-   *  保留 owner 账号与会话：所有者解除配对后无需重新注册或重新登录（方案 §3.3.4） */
+   *  保留 owner 账号与会话与设备级设置：所有者解除配对后无需重新注册或重新登录
+   *  （方案 §3.3.4；哭声提醒总闸不随解散重置） */
   dissolve() {
-    this.registry = { owner: this.registry.owner, members: [], invites: [], joinCode: null };
+    this.registry = {
+      owner: this.registry.owner,
+      members: [],
+      invites: [],
+      joinCode: null,
+      deviceSettings: this.registry.deviceSettings,
+    };
     this._persist();
   }
 
@@ -314,6 +402,7 @@ class FamilyStore {
           members: Array.isArray(data.members) ? data.members : [],
           invites: Array.isArray(data.invites) ? data.invites : [],
           joinCode: data.joinCode ?? null,
+          deviceSettings: data.deviceSettings ?? { cryAlertEnabled: true },
         };
       }
     } catch {

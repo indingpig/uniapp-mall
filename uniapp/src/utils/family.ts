@@ -12,6 +12,8 @@ import { joinURL } from '@/utils/tools';
 export interface FamilyOwnerInfo {
   token: string;
   name: string;
+  /** 脱敏手机号 `138****8000`（前 3 后 4，v1.1.38 29 身份卡；仅展示不参与鉴权） */
+  phoneMasked?: string;
 }
 
 export interface FamilyMemberInfo {
@@ -73,6 +75,35 @@ export function clearFamilyIdentity(): void {
   syncFamilyRole();
 }
 
+/* ------------------------------------------------------------------ */
+/*  改称呼 / 脱敏（设计规范 v1.1.38 §5.9，弹框 32 与 29 身份卡）          */
+/* ------------------------------------------------------------------ */
+
+/** 本地缓存的 owner 称呼更新（改称呼弹框 32 成功后调用，触发响应式同步） */
+export function updateLocalOwnerName(name: string): void {
+  const owner = getFamilyOwner();
+  if (owner) {
+    saveFamilyOwner({ ...owner, name });
+  }
+}
+
+/** 本地缓存的 member 称呼更新（改称呼弹框 32 成功后调用） */
+export function updateLocalMemberName(name: string): void {
+  const member = getFamilyMember();
+  if (member) {
+    saveFamilyMember({ ...member, name });
+  }
+}
+
+/**
+ * 手机号脱敏展示：`138****8000`（前 3 后 4）；空或非法返回空串。
+ *  与 server accounts.js maskPhone 同规则——本地兜底用，真值以 overview 响应为准
+ */
+export function maskPhone(phone: string): string {
+  const p = String(phone ?? '').replace(/[\s-]/g, '');
+  return /^1[3-9]\d{9}$/.test(p) ? `${p.slice(0, 3)}****${p.slice(-4)}` : '';
+}
+
 /** 家庭 token 请求头（owner/member 通用，server 据此鉴权与判角色） */
 export function familyTokenHeader(): Record<string, string> {
   const token = getFamilyMember()?.token || getFamilyOwner()?.token;
@@ -89,6 +120,8 @@ export interface OwnerAuthData {
   role?: 'owner';
   /** 服务端已有设备在线或历史采样 */
   hasDevice?: boolean;
+  /** 脱敏手机号 `138****8000`（v1.1.38，登录/注册响应带回） */
+  phoneMasked?: string;
 }
 
 /**
@@ -97,7 +130,11 @@ export interface OwnerAuthData {
  *  角色同步由 saveFamilyOwner 内联完成
  */
 export function applyOwnerAuth(data: OwnerAuthData): void {
-  saveFamilyOwner({ token: data.token, name: data.name });
+  saveFamilyOwner({
+    token: data.token,
+    name: data.name,
+    ...(data.phoneMasked ? { phoneMasked: data.phoneMasked } : {}),
+  });
   if (data.hasDevice && !hasLocalPairing()) {
     // 设备真名待 server 设备注册表（v1.2）落地后由 /api/device 回填
     storage.set(CACHE_KEY.PAIRED_DEVICE, { name: '宝宝监护器' });

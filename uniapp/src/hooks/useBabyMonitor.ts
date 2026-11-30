@@ -5,6 +5,7 @@ import { STATUS_META, toCardState } from '@/constants/babyStatus';
 import { colors } from '@/constants/colors';
 import { clearFamilyIdentity, getFamilyMember, getFamilyOwner, getFamilyRole } from '@/utils/family';
 import { pingKeepAlive } from '@/utils/keepalive';
+import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
 import { maybeNotifyCry } from '@/utils/notify';
 import { resolveServerUrl } from '@/utils/server';
 import { clearPairingRecords } from '@/utils/storage';
@@ -27,7 +28,7 @@ const STALE_OFFLINE_MS = 15_000;
 const WATCHDOG_INTERVAL = 5_000;
 
 interface WsMessage {
-  type: 'init' | 'statusChange' | 'volume' | 'inference' | 'listenState' | 'familyChanged' | 'error';
+  type: 'init' | 'statusChange' | 'volume' | 'inference' | 'listenState' | 'familyChanged' | 'deviceSettings' | 'error';
   status?: string;
   durationSec?: number;
   rms?: number;
@@ -40,6 +41,8 @@ interface WsMessage {
   score?: number;
   // listenState 消息 (设备监听状态回执)
   listening?: boolean;
+  // init / deviceSettings 消息：设备级哭声提醒总闸（v1.1.38，服务端真值）
+  cryAlertEnabled?: boolean;
   // familyChanged 消息 (成员加入/移除/解散广播)
   action?: 'added' | 'removed' | 'dissolved';
   memberId?: string;
@@ -116,6 +119,22 @@ export function useBabyMonitor() {
   function notifyOnCryTransition(next?: string) {
     if (next === 'crying' && status.value.status !== 'crying')
       maybeNotifyCry();
+  }
+
+  /**
+   * 设备级哭声提醒总闸同步（v1.1.38）：init / deviceSettings 帧带来服务端真值，
+   * 改写本地 monitorSettings 让 maybeNotifyCry 的设备级门控立即生效——
+   * 所有者在另一台手机关掉总闸后，本机后台不再弹哭声本地通知。
+   * 值相同则不落盘（所有者本机自己触发的广播回声在此自然收敛为 no-op）。
+   */
+  function applyRemoteCryAlert(enabled?: boolean) {
+    if (typeof enabled !== 'boolean')
+      return;
+    const s = loadMonitorSettings();
+    if (s.cryAlert === enabled)
+      return;
+    s.cryAlert = enabled;
+    persistMonitorSettings(s);
   }
 
   /**
@@ -215,6 +234,12 @@ export function useBabyMonitor() {
             // 可能是别人开着监听，初始 false 会显示错）
             if (msg.listening !== undefined)
               listening.value = msg.listening;
+            // 建连即对齐设备级哭声总闸服务端真值（v1.1.38）
+            applyRemoteCryAlert(msg.cryAlertEnabled);
+            break;
+          case 'deviceSettings':
+            // 所有者改总闸的实时广播：本机偏好即时跟进（v1.1.38）
+            applyRemoteCryAlert(msg.cryAlertEnabled);
             break;
           case 'statusChange':
             if (msg.to) {

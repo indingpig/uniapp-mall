@@ -8,7 +8,7 @@ import type { MonitorSettings } from '@/utils/monitorSettings';
 import { onHide, onShow } from '@dcloudio/uni-app';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { logoutAccount } from '@/api/auth';
-import { fetchDevice } from '@/api/baby';
+import { fetchDevice, fetchDeviceSettings, updateDeviceSettings } from '@/api/baby';
 import { fetchFamilyOverview, removeFamilyMember } from '@/api/family';
 import { colors } from '@/constants/colors';
 import { useBackToBackground } from '@/hooks/useBackToBackground';
@@ -22,15 +22,10 @@ import {
 } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
 import {
-  isIgnoringBatteryOptimizations,
   isKeepAliveAvailable,
   isKeepAliveRunning,
-  openAutoStartSettings,
-  requestIgnoreBatteryOptimizations,
-  startKeepAlive,
-  stopKeepAlive,
 } from '@/utils/keepalive';
-import { loadMonitorSettings, persistMonitorSettings, SENSITIVITY_OPTIONS } from '@/utils/monitorSettings';
+import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
 import { ensureNotificationEnabled, guideOffSystemNotification, isNotificationAuthorized } from '@/utils/notify';
 import { clearPairingRecords, hasLocalPairing } from '@/utils/storage';
 
@@ -85,11 +80,11 @@ function stopDevicePoll() {
 }
 
 /* ------------------------------------------------------------------ */
-/*  监控设置（本地持久化，后端暂无对应接口）                              */
-/*  偏好结构收敛在 utils/monitorSettings.ts（设备详情页监测设置卡共用）    */
+/*  监控设置（本机偏好收敛在 utils/monitorSettings.ts，设备详情页共用）    */
+/*  v1.1.38 三开关口径：推送通知=本机总闸；哭声提醒=设备级总闸（owner，    */
+/*  走 server /api/baby/settings 真值）；离线警告推送=本机成员级独立偏好，  */
+/*  推送通知关闭时仅 UI 置灰，不覆写存储原值                                */
 /* ------------------------------------------------------------------ */
-
-const VOLUME_OPTIONS = ['30%', '50%', '70%', '100%'];
 
 const settings = ref<MonitorSettings>(loadMonitorSettings());
 
@@ -116,6 +111,7 @@ function persistSettings() {
  * - 打开：确保通知可用——系统通知被关则确认框引导去系统设置页
  *   （Android 13+ 且未授权时先弹运行时授权）；取消则回退开关。
  * - 关闭：保存偏好后，若系统通知仍开启则引导去系统设置一并关闭（主流 App 行为）。
+ *   只做本机 UI 门控（离线警告行置灰），不覆写 offlinePushEnabled 存储原值。
  */
 async function onPushNotifyChange() {
   if (!settings.value.pushNotify) {
@@ -133,84 +129,53 @@ async function onPushNotifyChange() {
   uni.showToast({ title: '需在系统设置中允许通知后再开启', icon: 'none' });
 }
 
+/**
+ * 哭声提醒（设备级总闸，仅所有者可见，设计规范 v1.1.38）：
+ * 开关切服务端 /api/baby/settings（失败回滚 + toast），同时同步本地偏好
+ * （设备详情页监测设置卡同读一份）。不受「推送通知」关闭联动置灰。
+ */
+function onCryAlertChange() {
+  const next = settings.value.cryAlert;
+  persistSettings();
+  updateDeviceSettings({ cryAlertEnabled: next }).catch((e) => {
+    settings.value.cryAlert = !next;
+    persistSettings();
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  });
+}
+
+/** onShow 从服务端拉设备级真值（其他端可能改过），失败保持本地值不阻塞 */
+function syncCryAlertFromServer() {
+  fetchDeviceSettings().then((s) => {
+    if (s && typeof s.cryAlertEnabled === 'boolean') {
+      settings.value.cryAlert = s.cryAlertEnabled;
+      persistSettings();
+    }
+  }).catch(() => {});
+}
+
 /* ------------------------------------------------------------------ */
-/*  后台保活（App 端分区；工具层内部已做平台隔离，H5 为空实现）            */
+/*  后台守护（v1.1.38：详情收进 27 二级页，本页只留一行入口 + 三态右值）   */
 /* ------------------------------------------------------------------ */
 
-/** 后台保活分区仅 Android 显示（本期只发布 Android；iOS 无前台服务概念，也未打包） */
+/** 后台守护分区仅 Android 显示（iOS 走 Background Modes audio；工具层已隔离） */
 const keepAliveAvailable = isKeepAliveAvailable();
 
-/** 电池优化白名单状态：进入页面/onShow 重查（用户可能刚在系统弹窗里点了允许） */
-const batteryWhitelisted = ref(true);
-
-/**
- * 前台服务实时状态：onShow 重查。
- * 此前 isKeepAliveRunning() 是无人调用的死抽象（评审 P2 提过 running 是纯内存态，
- * 进程重建后失真）。这里如实展示，并把失真风险写进界面文案——监护场景下
- * 「以为在跑、实际没跑」比「明确显示异常」危险得多。
- */
+/** 前台服务实时状态：onShow 重查（用户可能刚在系统里强停过本应用） */
 const keepAliveRunning = ref(false);
 
-/**
- * 后台保活开关：启动/停止前台服务并持久化偏好。
- * 关闭立即停服务（通知栏常驻消失）；开启时若系统通知未授权，前台服务照启——
- * 它只保活不弹通知，与「推送通知」开关互不干扰。
- */
-function onKeepAliveChange() {
-  persistSettings();
-  if (settings.value.keepAlive) {
-    startKeepAlive();
-    uni.showToast({ title: '后台保活已开启', icon: 'none' });
-  }
-  else {
-    stopKeepAlive();
-    uni.showToast({ title: '后台保活已关闭', icon: 'none' });
-  }
-}
+/** 电池优化白名单状态：进 27 页后由二级页管理，本页不再直接操作 */
+const guardState = computed<'off' | 'running' | 'interrupted'>(() => {
+  if (!settings.value.keepAlive)
+    return 'off';
+  return keepAliveRunning.value ? 'running' : 'interrupted';
+});
 
-/** 电池优化白名单行：发起系统确认框（已豁免时系统无弹窗），onShow 回来后重查 */
-function onBatteryWhitelistTap() {
-  if (batteryWhitelisted.value) {
-    uni.showToast({ title: '已豁免电池优化，无需设置', icon: 'none' });
-    return;
-  }
-  const fired = requestIgnoreBatteryOptimizations();
-  if (!fired)
-    uni.showToast({ title: '请在系统设置的电池页面手动允许', icon: 'none' });
-}
+/** 顶部琥珀提示条（28 板）：仅 Android 且守护要求开启但前台服务已中断时显示 */
+const guardAlertVisible = computed(() => keepAliveAvailable && guardState.value === 'interrupted');
 
-/** 自启动引导：确认后按机型跳转（ROM 版本差异大，失败自动降级应用详情页） */
-function onAutoStartTap() {
-  uni.showModal({
-    title: '允许自启动',
-    content: '将跳转到系统自启动管理页，允许本应用自启动并关闭省电限制，可大幅降低锁屏后被杀概率',
-    confirmText: '去设置',
-    cancelText: '暂不',
-    success: ({ confirm }) => {
-      if (confirm)
-        openAutoStartSettings();
-    },
-  });
-}
-
-function pickSensitivity() {
-  uni.showActionSheet({
-    itemList: SENSITIVITY_OPTIONS,
-    success: ({ tapIndex }) => {
-      settings.value.sensitivity = SENSITIVITY_OPTIONS[tapIndex];
-      persistSettings();
-    },
-  });
-}
-
-function pickAlertVolume() {
-  uni.showActionSheet({
-    itemList: VOLUME_OPTIONS,
-    success: ({ tapIndex }) => {
-      settings.value.alertVolume = VOLUME_OPTIONS[tapIndex];
-      persistSettings();
-    },
-  });
+function goBackgroundGuard() {
+  uni.navigateTo({ url: '/pages/background-guard/index' });
 }
 
 /* ------------------------------------------------------------------ */
@@ -247,22 +212,22 @@ function goPairing() {
 /*  家庭共享（设计板 19 / CR-01 成员制）：管理页 pages/family-share       */
 /* ------------------------------------------------------------------ */
 
-/** 行右值（板05）：owner 显示 N/6，member 显示「已加入」；未认领/拉取失败留空 */
+/** 分享行右值（板05）：owner 显示 N/6；成员不显示分享行 */
 const familyQuotaText = ref('');
 
 function refreshFamilyQuota() {
-  if (!hasPairedDevice.value || getFamilyRole() === 'none') {
+  if (!hasPairedDevice.value || getFamilyRole() !== 'owner') {
     familyQuotaText.value = '';
     return;
   }
   fetchFamilyOverview().then((data) => {
-    familyQuotaText.value = data.role === 'owner' ? `${data.quota.used}/${data.quota.max}` : '已加入';
+    familyQuotaText.value = `${data.quota.used}/${data.quota.max}`;
   }).catch(() => {
     familyQuotaText.value = '';
   });
 }
 
-/** 分享给家人 → 成员管理页（owner 管理成员/出码/邀请；member 只读 + 退出） */
+/** 分享给家人 → 成员管理页（owner 管理成员/出码/邀请） */
 function onShareTap() {
   uni.navigateTo({ url: '/pages/family-share/index' });
 }
@@ -289,8 +254,15 @@ function onDeviceRowTap() {
   onDeviceTap();
 }
 
+/** 添加新设备（仅所有者，守 D-01 单设备）：已配对时置灰不可点 */
+function onAddDeviceTap() {
+  if (hasPairedDevice.value)
+    return;
+  goPairing();
+}
+
 /* ------------------------------------------------------------------ */
-/*  账号管理（2026-11-29 白名单方案）：真实称呼与角色 + 按角色分流的退出    */
+/*  账号入口（v1.1.38：跳账号管理/个人资料二级页 pages/account）           */
 /* ------------------------------------------------------------------ */
 
 const familyRole = ref<'owner' | 'member' | 'none'>('none');
@@ -301,29 +273,22 @@ function refreshAccount() {
   accountName.value = getFamilyMember()?.name || getFamilyOwner()?.name || '';
 }
 
-/** 账号行右值（规范 05 v1.1.29：所有者显示称呼；成员显示称呼并标「只读成员」） */
+/** 账号行右值（板05/29/30：所有者「称呼 · 所有者」；成员「称呼 · 家庭成员」） */
 const accountText = computed(() => {
   if (familyRole.value === 'owner')
     return accountName.value ? `${accountName.value} · 所有者` : '所有者';
   if (familyRole.value === 'member')
-    return accountName.value ? `${accountName.value} · 只读成员` : '只读成员';
+    return accountName.value ? `${accountName.value} · 家庭成员` : '家庭成员';
   return '';
 });
 
-/** 账号行 → 身份卡弹框 */
+/** 账号行 → 账号管理（owner）/ 个人资料（member）二级页 */
 function onAccountTap() {
   if (familyRole.value === 'none') {
     uni.showToast({ title: '尚未登录或加入家庭', icon: 'none' });
     return;
   }
-  uni.showModal({
-    title: '账号管理',
-    content: familyRole.value === 'owner'
-      ? `称呼：${accountName.value || '所有者'}\n角色：所有者，可配对设备并分享给家人`
-      : `称呼：${accountName.value || '家庭成员'}\n角色：家庭成员，仅可只读查看`,
-    showCancel: false,
-    confirmText: '知道了',
-  });
+  uni.navigateTo({ url: '/pages/account/index' });
 }
 
 /** 成员退出共享（E-13）：清成员身份与配对记录，回首页未登录态 */
@@ -352,7 +317,7 @@ function onMemberExit() {
   });
 }
 
-/** 底部红字操作：所有者「退出登录」/ 成员「退出家庭共享」（方案 §4） */
+/** 底部红字操作卡：所有者「退出登录」/ 成员「退出家庭共享」（方案 §4） */
 function onLogout() {
   if (familyRole.value === 'member') {
     onMemberExit();
@@ -389,6 +354,9 @@ onMounted(() => {
 });
 
 onShow(() => {
+  // 先重载本地设置：从 27 页关掉「后台保活」返回时，内存里的 settings.keepAlive
+  // 还是旧值 true，不重载会误判成 interrupted 弹中断警告
+  loadSettings();
   // 从配对页返回时刷新配对状态与设备状态
   hasPairedDevice.value = hasLocalPairing();
   loadDevice();
@@ -398,11 +366,11 @@ onShow(() => {
   startDevicePoll();
   // 从系统设置页返回时刷新通知授权（用户可能刚在系统里开了/关了通知）
   systemNotifyAuth.value = isNotificationAuthorized();
-  // 从分享管理页返回时刷新成员配额（板05 右值 N/6 / 已加入）
+  // 设备级哭声提醒总闸以服务端为真值（其他端可能改过）
+  syncCryAlertFromServer();
+  // 从分享管理页返回时刷新成员配额（板05 右值 N/6）
   refreshFamilyQuota();
-  // 从系统弹窗/设置页返回时重查电池优化白名单状态
-  batteryWhitelisted.value = isIgnoringBatteryOptimizations();
-  // 前台服务运行状态同样重查（用户可能刚在系统里强停过本应用）
+  // 前台服务运行状态重查（守护三态右值与顶部提示条依赖它）
   keepAliveRunning.value = isKeepAliveRunning();
 });
 
@@ -424,123 +392,97 @@ onBeforeUnmount(() => {
         <text class="page-title text-main font-bold">设置</text>
       </view>
 
+      <!-- ========= 守护中断提示条（28 板，仅 Android 且 keepAlive 已开但服务中断） ========= -->
+      <view v-if="guardAlertVisible" class="alert-strip rounded-md flex items-center" @tap="goBackgroundGuard">
+        <!-- 库内 error 图标硬编码红底（不吃 currentColor），琥珀感叹号用纯 CSS 绘制 -->
+        <view class="alert-strip__badge rounded-full flex flex-col items-center justify-center shrink-0">
+          <view class="alert-strip__badge-bar" />
+          <view class="alert-strip__badge-dot" />
+        </view>
+        <text class="alert-strip__text block">后台守护已中断，可能收不到提醒</text>
+        <view class="flex-1" />
+        <text class="alert-strip__action block">去处理 ›</text>
+      </view>
+
       <!-- ========= 设备管理 ========= -->
       <view class="section">
         <text class="section__title block mb-2">设备管理</text>
         <view class="group bg-card rounded-lg">
           <view class="row" @tap="onDeviceRowTap">
-            <image class="row-icon" :src="getIcon('signal-bars', hasPairedDevice ? 'primary' : 'muted')" mode="aspectFit" />
+            <image class="row-icon" :src="getIcon('device', hasPairedDevice ? 'primaryDeep' : 'muted')" mode="aspectFit" />
             <view class="row-body flex-1">
               <text class="row-title text-main">{{ hasPairedDevice ? device.name : '未配对设备' }}</text>
-              <text class="row-desc text-secondary block">{{ hasPairedDevice ? `充电宝供电 · ${device.connectionText}` : '配对后可在这里查看设备状态' }}</text>
+              <text class="row-desc text-secondary block">{{ hasPairedDevice ? `USB 供电 · ${device.connectionText}` : '配对后可在这里查看设备状态' }}</text>
             </view>
             <view v-if="hasPairedDevice" class="online-badge rounded-pill" :class="device.isOnline ? 'online-badge--on' : 'online-badge--off'">
               {{ device.isOnline ? '在线' : '离线' }}
             </view>
             <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
           </view>
-          <view class="row" @tap="goPairing">
-            <view class="plus-chip rounded-full flex items-center justify-center shrink-0">
-              <image class="plus-chip__icon" :src="getIcon('plus', 'secondary')" mode="aspectFit" />
-            </view>
-            <view class="row-body flex-1 ml-3">
-              <text class="row-title text-main">添加新设备</text>
-              <text class="row-desc text-secondary block">通过蓝牙连接新设备</text>
-            </view>
-            <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
-          </view>
-          <!-- 分享给家人（设计板 05/19：设备管理组第三行，右值 N/6；CR-01 成员制） -->
-          <view class="row" @tap="onShareTap">
-            <view class="plus-chip rounded-full flex items-center justify-center shrink-0">
-              <image class="plus-chip__icon" :src="getIcon('users', 'primary')" mode="aspectFit" />
+          <!-- 分享给家人（仅所有者可见，成员隐藏；右值 N/6，CR-01 成员制） -->
+          <view v-if="familyRole === 'owner'" class="row" @tap="onShareTap">
+            <view class="chip chip--green rounded-full flex items-center justify-center shrink-0">
+              <image class="chip__icon" :src="getIcon('users', 'primaryDeep')" mode="aspectFit" />
             </view>
             <view class="row-body flex-1 ml-3">
               <text class="row-title text-main">分享给家人</text>
-              <text class="row-desc text-secondary block">家人加入后可同步查看宝宝状态，仅可只读查看</text>
+              <text class="row-desc text-secondary block">家人加入后可只读查看宝宝状态</text>
             </view>
             <text v-if="familyQuotaText" class="row-value text-secondary">{{ familyQuotaText }}</text>
             <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
           </view>
+          <!-- 添加新设备（仅所有者可见）：已配对置灰守 D-01 单设备 -->
+          <view v-if="familyRole === 'owner'" class="row" :class="{ 'row--disabled': hasPairedDevice }" @tap="onAddDeviceTap">
+            <view class="chip chip--gray rounded-full flex items-center justify-center shrink-0">
+              <image class="chip__icon" :src="getIcon('plus', hasPairedDevice ? 'muted' : 'secondary')" mode="aspectFit" />
+            </view>
+            <view class="row-body flex-1 ml-3">
+              <text class="row-title text-main">添加新设备</text>
+              <text class="row-desc text-secondary block">{{ hasPairedDevice ? '暂不支持添加第二台设备' : '通过蓝牙连接新设备' }}</text>
+            </view>
+            <image v-if="!hasPairedDevice" class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
+          </view>
         </view>
       </view>
 
-      <!-- ========= 监控设置 ========= -->
+      <!-- ========= 提醒设置 ========= -->
       <view class="section">
-        <text class="section__title block mb-2">监控设置</text>
+        <text class="section__title block mb-2">提醒设置</text>
         <view class="group bg-card rounded-lg">
+          <!-- 推送通知（首行，本机接收总闸）：双行 + 副文 -->
           <view class="row">
-            <text class="row-title text-main">哭声提醒</text>
-            <view class="flex-1" />
-            <AppSwitch v-model="settings.cryAlert" @change="persistSettings" />
-          </view>
-          <view class="row" @tap="pickSensitivity">
-            <text class="row-title text-main">灵敏度阈值</text>
-            <view class="flex-1" />
-            <text class="row-value text-secondary">{{ settings.sensitivity }}</text>
-            <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
-          </view>
-          <view class="row" @tap="pickAlertVolume">
-            <text class="row-title text-main">提醒音量</text>
-            <view class="flex-1" />
-            <text class="row-value text-secondary">{{ settings.alertVolume }}</text>
-            <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
-          </view>
-          <view class="row">
-            <text class="row-title text-main">推送通知</text>
-            <view class="flex-1" />
+            <view class="row-body flex-1">
+              <text class="row-title text-main block">推送通知</text>
+              <text class="row-desc text-secondary block">关闭后本机不再接收任何提醒</text>
+            </view>
             <AppSwitch v-model="pushNotifySwitch" @change="onPushNotifyChange" />
           </view>
-          <!-- 离线警告推送（设计定义补全 D-02/Q-01，规范 5 节 05 屏新增行）：
-               成员级各自生效，默认开；关闭后不接收设备离线推送，
-               不影响哭闹推送与 App 内离线提示条。推送通道落地后的接线点 -->
-          <view class="row">
+          <!-- 哭声提醒（设备级总闸，仅所有者可见）：走服务端真值，不受推送通知联动 -->
+          <view v-if="familyRole === 'owner'" class="row">
+            <view class="row-body flex-1">
+              <text class="row-title text-main block">哭声提醒</text>
+              <text class="row-desc text-secondary block">关闭后设备检测到哭闹不再通知任何人</text>
+            </view>
+            <AppSwitch v-model="settings.cryAlert" @change="onCryAlertChange" />
+          </view>
+          <!-- 离线警告推送：推送通知关闭时整行置灰（开关禁用，不改存储原值） -->
+          <view class="row" :class="{ 'row--disabled': !pushNotifySwitch }">
             <view class="row-body flex-1">
               <text class="row-title text-main block">离线警告推送</text>
               <text class="row-desc text-secondary block">关闭后不再接收设备离线提醒</text>
             </view>
-            <AppSwitch v-model="settings.offlinePushEnabled" @change="persistSettings" />
+            <AppSwitch v-model="settings.offlinePushEnabled" :disabled="!pushNotifySwitch" @change="persistSettings" />
           </view>
-        </view>
-      </view>
-
-      <!-- ========= 后台保活（App 端）========= -->
-      <view v-if="keepAliveAvailable" class="section">
-        <text class="section__title block mb-2">后台保活</text>
-        <view class="group bg-card rounded-lg">
-          <view class="row">
-            <view class="row-body flex-1">
-              <text class="row-title text-main block">后台保活</text>
-              <text class="row-desc text-secondary block">常驻通知运行监护，锁屏后仍能收到哭声提醒</text>
-            </view>
-            <AppSwitch v-model="settings.keepAlive" @change="onKeepAliveChange" />
-          </view>
-          <view class="row" @tap="onBatteryWhitelistTap">
-            <text class="row-title text-main">电池优化白名单</text>
+          <!-- 后台守护（仅 Android）：单行入口 → 27 二级页，三态右值 -->
+          <view v-if="keepAliveAvailable" class="row" @tap="goBackgroundGuard">
+            <text class="row-title text-main">后台守护</text>
             <view class="flex-1" />
-            <text class="row-value" :class="batteryWhitelisted ? 'text-secondary' : 'text-danger'">
-              {{ batteryWhitelisted ? '已豁免' : '未豁免，点击设置' }}
+            <text class="row-value" :class="`row-value--guard-${guardState}`">
+              {{ guardState === 'off' ? '已关闭' : (guardState === 'running' ? '运行中' : '已中断') }}
             </text>
-            <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
-          </view>
-          <view class="row">
-            <view class="row-body flex-1">
-              <text class="row-title text-main block">常驻服务状态</text>
-              <text class="row-desc text-secondary block">被系统清理后显示「未运行」，点开应用会自动恢复</text>
-            </view>
-            <text class="row-value" :class="keepAliveRunning ? 'text-secondary' : 'text-danger'">
-              {{ keepAliveRunning ? '运行中' : '未运行' }}
-            </text>
-          </view>
-          <view class="row" @tap="onAutoStartTap">
-            <view class="row-body flex-1">
-              <text class="row-title text-main block">允许自启动</text>
-              <text class="row-desc text-secondary block">跳转系统自启动管理，降低清理后被杀概率</text>
-            </view>
             <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
           </view>
         </view>
-        <text class="footnote text-secondary block">被一键清理/划掉卡片后，哭声提醒由 ntfy 兜底推送送达（需订阅配置）</text>
-        <text class="footnote text-secondary block">手机重启后常驻服务会自动恢复，但监护连接需点开应用才重建；常驻通知显示「监护已中断」即表示当前没在监护</text>
       </view>
 
       <!-- ========= 通用 ========= -->
@@ -548,7 +490,7 @@ onBeforeUnmount(() => {
         <text class="section__title block mb-2">通用</text>
         <view class="group bg-card rounded-lg">
           <view class="row" @tap="onAccountTap">
-            <text class="row-title text-main">账号管理</text>
+            <text class="row-title text-main">{{ familyRole === 'member' ? '个人资料' : '账号管理' }}</text>
             <view class="flex-1" />
             <text class="row-value text-secondary">{{ accountText }}</text>
             <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
@@ -559,12 +501,15 @@ onBeforeUnmount(() => {
             <text class="row-value text-secondary">v1.2.0</text>
             <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
           </view>
-          <!-- 底部红字按角色分流：所有者=退出登录；成员=退出家庭共享（方案 §4） -->
-          <view v-if="familyRole !== 'none'" class="row row--center" @tap="onLogout">
-            <text class="logout-text">{{ familyRole === 'member' ? '退出家庭共享' : '退出登录' }}</text>
-          </view>
         </view>
-        <text class="footnote text-secondary block">调试工具已移入开发者选项（连续点击版本号 5 次开启）</text>
+      </view>
+
+      <!-- ========= 退出操作（独立卡、居中红字，与通用卡分离降低误触） ========= -->
+      <view v-if="familyRole !== 'none'" class="section">
+        <view class="group bg-card rounded-lg row row--center" @tap="onLogout">
+          <text class="logout-text">{{ familyRole === 'member' ? '退出家庭共享' : '退出登录' }}</text>
+        </view>
+        <text v-if="familyRole === 'member'" class="footnote text-secondary block">家庭成员为只读成员，不可管理设备与其他成员。</text>
       </view>
 
       <!-- ========= 开发者选项（隐藏） ========= -->
@@ -586,8 +531,6 @@ onBeforeUnmount(() => {
         </view>
       </view>
     </view>
-
-    <!-- 家庭共享弹框已移除（CR-01）：「分享给家人」行改跳 pages/family-share 成员管理页 -->
 
     <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载 -->
   </view>
@@ -631,6 +574,49 @@ page {
 }
 
 /* ------------------------------------------------------------------ */
+/*  守护中断提示条（28 板：琥珀浅底 r12 高 36px，整条可点 → 27）          */
+/* ------------------------------------------------------------------ */
+.alert-strip {
+  gap: rpx(8);
+  height: rpx(36);
+  padding: 0 rpx(12);
+  background-color: $color-amber-soft;
+
+  // 琥珀圆 + 白色竖线/圆点感叹号（纯 CSS，同 27 页 off 态白横线的实现口径）
+  &__badge {
+    width: rpx(14);
+    height: rpx(14);
+    background-color: $color-amber;
+  }
+
+  &__badge-bar {
+    width: rpx(2);
+    height: rpx(5);
+    border-radius: rpx(1);
+    background-color: $color-white;
+  }
+
+  &__badge-dot {
+    width: rpx(2);
+    height: rpx(2);
+    border-radius: 50%;
+    background-color: $color-white;
+  }
+
+  &__text {
+    font-size: rpx(12);
+    font-weight: 500;
+    color: $color-amber-ink;
+  }
+
+  &__action {
+    font-size: rpx(12);
+    font-weight: 600;
+    color: $color-amber-ink;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /*  卡片分组与行                                                        */
 /* ------------------------------------------------------------------ */
 .group {
@@ -643,6 +629,12 @@ page {
 
   &--center {
     justify-content: center;
+  }
+
+  // 置灰行（D-01 已配对的「添加新设备」/ 推送通知关闭时的「离线警告推送」）：
+  // 仅降透明度，不裁剪触控外的内容
+  &--disabled {
+    opacity: 0.45;
   }
 }
 
@@ -669,6 +661,19 @@ page {
 
 .row-value {
   font-size: 26rpx;
+
+  // 后台守护三态右值（板05）：已关闭灰 / 运行中绿 / 已中断琥珀
+  &--guard-off {
+    color: $color-text-secondary;
+  }
+
+  &--guard-running {
+    color: $color-primary-deep;
+  }
+
+  &--guard-interrupted {
+    color: $color-amber-ink;
+  }
 }
 
 .row-arrow {
@@ -678,7 +683,7 @@ page {
 }
 
 /* ------------------------------------------------------------------ */
-/*  在线徽章 / 添加设备                                                 */
+/*  在线徽章 / 行首图标圆                                               */
 /* ------------------------------------------------------------------ */
 .online-badge {
   padding: 6rpx 20rpx;
@@ -696,10 +701,19 @@ page {
   }
 }
 
-.plus-chip {
+.chip {
   width: 64rpx;
   height: 64rpx;
-  background-color: $color-card-soft;
+
+  // 分享给家人：浅绿圆（板05）
+  &--green {
+    background-color: $color-primary-soft;
+  }
+
+  // 添加新设备：中性灰圆
+  &--gray {
+    background-color: $color-card-soft;
+  }
 
   &__icon {
     width: 28rpx;
@@ -714,8 +728,8 @@ page {
 }
 
 .footnote {
-  margin-top: 20rpx;
+  margin-top: 16rpx;
   padding: 0 4rpx;
-  font-size: 24rpx;
+  font-size: 22rpx; // 11px 弱灰脚注（板05 成员版）
 }
 </style>

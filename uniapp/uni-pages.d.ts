@@ -5,6 +5,8 @@
 
 type _LocationUrl =
   "/pages/home/index" |
+  "/pages/account/index" |
+  "/pages/background-guard/index" |
   "/pages/ble-test/index" |
   "/pages/collect/index" |
   "/pages/device-detail/index" |

@@ -7,10 +7,13 @@ import { joinURL } from '@/utils/tools';
 /* ------------------------------------------------------------------ */
 /*  登录 / 注册 / 登出 API（方案-登录注册与手机白名单.md §3.4，v1.1.29）  */
 /*                                                                     */
-/*  POST /api/auth/register { name, phone, password, setupCode }        */
-/*  POST /api/auth/login    { phone, password }                         */
-/*  POST /api/auth/logout   （X-Family-Token，吊销当前设备会话）          */
-/*  成功：{ code:0, data:{ token, name, role:'owner', hasDevice } }      */
+/*  POST /api/auth/register         { name, phone, password, setupCode } */
+/*  POST /api/auth/login            { phone, password }                  */
+/*  POST /api/auth/logout           （X-Family-Token，吊销当前设备会话）   */
+/*  POST /api/auth/change-password  { oldPassword, newPassword }         */
+/*                                  （X-Family-Token，v1.1.38 弹框 31）   */
+/*  成功：{ code:0, data:{ token, name, role:'owner', hasDevice,          */
+/*         phoneMasked? } }                                              */
 /*  失败：HTTP 4xx/5xx + 业务码（api/type.ts：AUTH_FAILED /              */
 /*  PHONE_REGISTERED / PHONE_NOT_ALLOWED / SETUP_CODE_INVALID /          */
 /*  RATE_LIMITED / AUTH_UNAVAILABLE），客户端据此映射字段级错误；          */
@@ -25,6 +28,8 @@ export interface AuthSuccessData {
   role: 'owner';
   /** 服务端已有设备在线或历史采样：多端登录的新手机据此直接进仪表盘或停在「去配对设备」 */
   hasDevice: boolean;
+  /** 脱敏手机号 `138****8000`（前 3 后 4，v1.1.38 29 身份卡展示用；旧 server 缺失） */
+  phoneMasked?: string;
 }
 
 /** 归一后的鉴权错误：code 可据此映射字段级错误，message 为用户可读文案 */
@@ -84,5 +89,19 @@ export function logoutAccount(): Promise<null> {
     url: authUrl('/api/auth/logout'),
     method: 'POST',
     headers: familyTokenHeader(),
+  }));
+}
+
+/**
+ * 所有者改密码（设计规范 v1.1.38 弹框 31）。服务端成功后**保留当前设备会话、
+ * 吊销其他全部设备**；旧密错误返回 403 + AUTH_FAILED（刻意不用 401，防止触发
+ * 全局清身份），调用方据 authErrorOf(err).code === 'AUTH_FAILED' 就地标红旧密码框
+ */
+export function changePassword(oldPassword: string, newPassword: string): Promise<null> {
+  return unwrap(http.request({
+    url: authUrl('/api/auth/change-password'),
+    method: 'POST',
+    headers: familyTokenHeader(),
+    data: { oldPassword, newPassword },
   }));
 }

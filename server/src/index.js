@@ -10,6 +10,7 @@ import {
   createWSServer,
   getOnlineCount,
   notifyFamilyChanged,
+  notifyDeviceSettingsChanged,
   sendCommandToEsp32,
   getDeviceMeta,
 } from './ws/handler.js';
@@ -61,6 +62,7 @@ const familyGuard = requireFamilyToken(familyStore);
 app.use('/api/baby', familyGuard, createBabyRoutes(detector, dataStore, familyStore, {
   sendCommandToEsp32,
   getDeviceMeta,
+  notifyDeviceSettingsChanged,
 }));
 app.use('/api/history', familyGuard, createHistoryRoutes(dataStore));
 app.use('/api/stats', familyGuard, createStatsRoutes());
