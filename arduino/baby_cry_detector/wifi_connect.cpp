@@ -1,39 +1,89 @@
 #include "wifi_connect.h"
 #include "config.h"
+#include "ble_provision.h"
 #include <WiFi.h>
 #include <Preferences.h>
+#include <esp_wifi.h>
+#include <esp_wifi_types.h>
+#include <atomic>
+
+/* ================================================================== */
+/*  状态机                                                              */
+/*  旧版「单凭据 + 零散 bool」换成显式状态机 (2026-11-30 无感切换):      */
+/*   IDLE                 无凭据 (出厂) / 手动配网失败等 BLE 断开回滚    */
+/*   BACKOFF_WAIT         退避等待下一轮后台扫描                        */
+/*   SCANNING             异步扫描, 命中已存列表建候选队列               */
+/*   CONNECTING_AUTO      按候选逐个试连 (含隐藏网槽 0 兜底)            */
+/*   CONNECTING_MANUAL    App 经 BLE 写入的新凭据直连                   */
+/*   CONNECTED            在线, 监控掉线                                */
+/* ================================================================== */
+
+enum WifiState : uint8_t {
+  WIFI_IDLE = 0,
+  WIFI_BACKOFF_WAIT,
+  WIFI_SCANNING,
+  WIFI_CONNECTING_AUTO,
+  WIFI_CONNECTING_MANUAL,
+  WIFI_CONNECTED,
+};
+
+struct WifiCred {
+  String ssid;
+  String pass;
+};
+
+/* 同一次扫描命中的已存网络候选 */
+struct Candidate {
+  uint8_t savedIdx;
+  int32_t rssi;
+};
 
 /* ================================================================== */
 /*  静态状态                                                            */
 /* ================================================================== */
 
-static WifiStatusCallback s_statusCb = nullptr;
+static WifiStatusCallback   s_statusCb    = nullptr;
+static WifiNoKnownApCallback s_noKnownApCb = nullptr;
 
-static bool    s_attempting = false;    // 是否正在尝试连接
-static uint32_t s_attemptStart = 0;     // 本次尝试开始时间
-static uint32_t s_lastCheck = 0;        // 上次轮询时间
-static int     s_failCount = 0;         // 失败计数
-static bool    s_hasSaved = false;      // NVS 是否存有凭据 (出厂态判定)
-static volatile bool s_authFail = false; // 断连原因 = 密码错误 (4 次握手超时)
+static WifiState s_state = WIFI_IDLE;
 
-// 掉线自愈: WiFi 库不会自己重连, 曾连上后掉线 (或首轮尝试放弃) 时
-// 按退避序列反复重连, 路由器半夜重启等故障不再「永久失联只能拔电」
-static bool     s_everConnected = false;    // 本次上电是否曾连上 (掉线检测基准)
-static bool     s_reconnectMode = false;    // 处于退避重连态 (LED 慢闪依据)
-static bool     s_reconnectPending = false; // 已排定一次延后重连
-static uint32_t s_nextRetryAt = 0;          // 排定的重连发起时刻
-static uint32_t s_backoff = WIFI_BACKOFF_FIRST_MS; // 下次失败的退避值
-static uint32_t s_reconnectCount = 0;       // 本轮掉线已尝试次数 (供遥测)
+// 断连原因 (WiFi 事件回调置位, 连接轮询消费): 密码错/认证失败 与 AP 不存在分开,
+// 手动配网可就地报「密码错误」而不是傻等 15s 超时
+// (3.x 下 4 次握手超时部分 WPA2/WPA3 路由器报 204 而非 15, 两个都归入密码错)
+static std::atomic<bool> s_authFail{false};
+static std::atomic<bool> s_noApFound{false};
 
+// NVS 多凭据库 (MRU: 槽 0 = 最近成功连接的网)
 static Preferences s_prefs;
+static WifiCred s_saved[WIFI_MAX_SAVED];
+static uint8_t  s_savedCount = 0;
+static bool     s_hasSaved = false;      // 出厂态判定 (wifiHasSavedCredentials)
 
+// 当前尝试的凭据 (AUTO = 候选 / MANUAL = App 新凭据 / 隐藏兜底 = 槽 0)
 static String s_currentSSID;
 static String s_currentPass;
-// NVS 已存凭据的缓存 (2026-11-29 Flash 磨损节流): 每次掉线重连成功都无条件
-// putString 会反复擦写同一 NVS 页 —— NVS 有磨损均衡, 但 7x24 频繁掉线场景
-// 仍是无谓磨损。凭据与缓存相同则跳过落盘
-static String s_savedSSID;
-static String s_savedPass;
+
+// 候选队列 + 试连位置
+static Candidate s_candidates[WIFI_MAX_SAVED];
+static uint8_t   s_candCount = 0;
+static uint8_t   s_candPos   = 0;
+static bool      s_tryingHiddenFallback = false;
+
+// 扫描 / 退避
+static uint32_t s_scanStartedAt = 0;      // 本轮扫描发起时刻 (超时兜底)
+static uint32_t s_nextRetryAt = 0;        // 下次扫描发起时刻
+static uint32_t s_backoff = WIFI_BACKOFF_FIRST_MS;
+static uint8_t  s_noKnownScanStreak = 0;  // 连续 0 命中轮数
+static bool     s_autoProvNotified = false;  // 本轮断网周期已请求过自动开窗 (只请求一次)
+
+// 连接尝试
+static uint32_t s_attemptStart = 0;
+static uint32_t s_lastCheck = 0;
+static uint8_t  s_manualFailCount = 0;
+
+// 掉线自愈遥测 (LED 慢闪 + App「已尝试 N 次」)
+static bool     s_reconnectMode = false;
+static uint32_t s_reconnectCount = 0;
 
 /* ================================================================== */
 /*  内部工具                                                            */
@@ -45,188 +95,477 @@ static void reportStatus(const char* status) {
   }
 }
 
-// 发起一次连接尝试 (App 新凭据 / 退避重连共用)
-static void startAttempt(uint32_t now) {
-  WiFi.disconnect();
-  WiFi.begin(s_currentSSID.c_str(), s_currentPass.c_str());
-  // 关 WiFi 省电: modem 在 beacon 间隔打盹会让 TCP ACK 迟滞 100-400ms,
-  // 超过 wsRing (250ms) 即采集推流丢样。audio_app README 早有同案
-  // (setSleep(false)+delay(1)), 主固件集成推流时未同步 (2026-11-24 lost=yes 定位)
-  WiFi.setSleep(false);
-  s_attempting = true;
-  s_attemptStart = now;
-  s_lastCheck = 0;
-  s_authFail = false;
-}
-
-// 退避序列推进: 3s → 30s → 60s 封顶
 static uint32_t nextBackoff(uint32_t cur) {
   if (cur < WIFI_BACKOFF_STEP2_MS) return WIFI_BACKOFF_STEP2_MS;
   return WIFI_BACKOFF_MAX_MS;
 }
 
-// 排定一次延后重连 (进入退避重连态)
-static void scheduleReconnect(uint32_t now, uint32_t delayMs) {
+// 发起一次连接尝试 (候选/隐藏兜底/手动配网共用)
+static void startAttempt(uint32_t now) {
+  WiFi.disconnect(false);
+  WiFi.begin(s_currentSSID.c_str(), s_currentPass.c_str());
+  // 关 WiFi 省电: modem 在 beacon 间隔打盹会让 TCP ACK 迟滞 100-400ms,
+  // 超过 wsRing (250ms) 即采集推流丢样 (2026-11-24 lost=yes 定位)
+  WiFi.setSleep(false);
+  if (s_reconnectMode) s_reconnectCount++;
+  s_attemptStart = now;
+  s_lastCheck = 0;
+  s_authFail = false;
+  s_noApFound = false;
+}
+
+/* ---------- NVS 凭据库 ---------- */
+
+// 全量落盘: 数量 + 各槽位 + 旧单键同步为槽 0 (旧固件回滚后仍能联网)
+// 调用点仅在「连上后置顶/新增」与「旧键迁移」, 写入频率 = 换网频率, 无磨损压力
+static void persistCredentials() {
+  s_prefs.putUChar(NVS_KEY_WIFI_COUNT, s_savedCount);
+  for (uint8_t i = 0; i < s_savedCount; i++) {
+    char key[8];
+    snprintf(key, sizeof(key), "w_s%u", i);
+    s_prefs.putString(key, s_saved[i].ssid);
+    snprintf(key, sizeof(key), "w_p%u", i);
+    s_prefs.putString(key, s_saved[i].pass);
+  }
+  if (s_savedCount > 0) {
+    s_prefs.putString(NVS_KEY_WIFI_SSID, s_saved[0].ssid);
+    s_prefs.putString(NVS_KEY_WIFI_PASS, s_saved[0].pass);
+  }
+}
+
+static void loadSavedCredentials() {
+  uint8_t cnt = s_prefs.getUChar(NVS_KEY_WIFI_COUNT, 0);
+  if (cnt > WIFI_MAX_SAVED) cnt = WIFI_MAX_SAVED;
+  for (uint8_t i = 0; i < cnt && s_savedCount < WIFI_MAX_SAVED; i++) {
+    char key[8];
+    snprintf(key, sizeof(key), "w_s%u", i);
+    String ssid = s_prefs.getString(key, "");
+    snprintf(key, sizeof(key), "w_p%u", i);
+    String pass = s_prefs.getString(key, "");
+    if (ssid.length() > 0 && pass.length() > 0) {
+      s_saved[s_savedCount].ssid = ssid;
+      s_saved[s_savedCount].pass = pass;
+      s_savedCount++;
+    }
+  }
+  // 旧单键固件升级首启: 平滑迁移进槽 0
+  if (s_savedCount == 0) {
+    String ssid = s_prefs.getString(NVS_KEY_WIFI_SSID, "");
+    String pass = s_prefs.getString(NVS_KEY_WIFI_PASS, "");
+    if (ssid.length() > 0 && pass.length() > 0) {
+      s_saved[0].ssid = ssid;
+      s_saved[0].pass = pass;
+      s_savedCount = 1;
+      persistCredentials();
+      Serial.println("[WiFi] 旧单凭据已迁移到多凭据库槽位 0");
+    }
+  }
+  s_hasSaved = s_savedCount > 0;
+}
+
+// MRU 置顶落盘 (仅在 WL_CONNECTED 时调用): 连上哪个网哪个进槽 0。
+// 槽 0 且密码未变 = 零擦写 (7x24 同网重连无 NVS 磨损)
+static void saveCredentialMRU(const String& ssid, const String& pass) {
+  if (s_savedCount > 0 && s_saved[0].ssid == ssid && s_saved[0].pass == pass) return;
+
+  int idx = -1;
+  for (uint8_t i = 0; i < s_savedCount; i++) {
+    if (s_saved[i].ssid == ssid) { idx = i; break; }
+  }
+  if (idx == 0) {
+    s_saved[0].pass = pass;   // 同网改密
+  }
+  else if (idx > 0) {
+    for (int i = idx; i > 0; i--) s_saved[i] = s_saved[i - 1];
+    s_saved[0] = {ssid, pass};
+  }
+  else {
+    if (s_savedCount < WIFI_MAX_SAVED) s_savedCount++;
+    for (int i = s_savedCount - 1; i > 0; i--) s_saved[i] = s_saved[i - 1];
+    s_saved[0] = {ssid, pass};
+  }
+  persistCredentials();
+  Serial.printf("[WiFi] 凭据库更新: %u 组, 置顶 [%s]\n", s_savedCount, ssid.c_str());
+}
+
+/* ---------- 扫描 ---------- */
+
+void wifiConnectAbortScan() {
+  // 底层扫描状态机全局唯一: 停掉并清结果, 避免后续 scanNetworks 撞
+  // ESP_ERR_WIFI_STATE / scanComplete 读到陈旧数据。无扫描在跑时均无害
+  esp_wifi_scan_stop();
+  WiFi.scanDelete();
+  if (s_state == WIFI_SCANNING) {
+    s_state = WIFI_BACKOFF_WAIT;
+    s_nextRetryAt = millis() + 2000;
+  }
+}
+
+bool wifiIsScanning() {
+  return s_state == WIFI_SCANNING;
+}
+
+// 发起后台异步扫描 (BACKOFF_WAIT → SCANNING); 失败留在 BACKOFF_WAIT 稍后重试
+static void startBackgroundScan(uint32_t now) {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false);
+  int16_t res = WiFi.scanNetworks(/* async */ true);
+  if (res == WIFI_SCAN_FAILED) {
+    Serial.println("[WiFi] 扫描发起失败 (WiFi 栈未就绪?), 3s 后重试");
+    s_nextRetryAt = now + 3000;
+    return;
+  }
+  s_scanStartedAt = now;
+  s_state = WIFI_SCANNING;
+  Serial.println("[WiFi] 后台扫描周边 WiFi...");
+}
+
+// 对候选队列第 pos 个已存网络发起连接 (AUTO 态)
+static void beginCandidate(uint8_t pos, uint32_t now) {
+  const WifiCred& c = s_saved[s_candidates[pos].savedIdx];
+  s_currentSSID = c.ssid;
+  s_currentPass = c.pass;
+  Serial.printf("[WiFi] 尝试已存网络 %u/%u: %s (rssi %ld)\n",
+                (unsigned)(pos + 1), (unsigned)s_candCount,
+                c.ssid.c_str(), (long)s_candidates[pos].rssi);
+  reportStatus(BLE_STATUS_CONNECTING_WIFI);
+  startAttempt(now);
+}
+
+// 扫描结果分派: 候选 > 0 → 逐个试连; 0 命中 → 重扫 / 隐藏兜底 / 巡检
+// (candCount 为本次扫描建好的 s_candidates 填充数; 调用前 state 仍是 SCANNING)
+static void handleScanResult(uint8_t candCount, uint32_t now) {
+  s_state = WIFI_BACKOFF_WAIT;   // 缺省落回退避态, 候选分支在下面覆盖
+  if (candCount > 0) {
+    s_candCount = candCount;
+    s_candPos = 0;
+    s_tryingHiddenFallback = false;
+    beginCandidate(0, now);
+    s_state = WIFI_CONNECTING_AUTO;
+    return;
+  }
+
+  s_noKnownScanStreak++;
+  if (s_noKnownScanStreak < WIFI_NO_AP_STREAK_TO_OPEN_BLE) {
+    // 第 1 轮 0 命中: 防单次扫描丢包, 短隔再扫一轮
+    Serial.printf("[WiFi] 第 %u 轮扫描无已知网, %us 后再扫\n",
+                  (unsigned)s_noKnownScanStreak, WIFI_SCAN_RETRY_GAP_MS / 1000);
+    s_nextRetryAt = now + WIFI_SCAN_RETRY_GAP_MS;
+    return;
+  }
+  if (!s_autoProvNotified) {
+    // 连续 0 命中: 对槽 0 做一次隐藏 SSID 兜底直连 (扫描看不到隐藏网)。
+    // 用 >= 而非 == : BLE 会话守门可能让本轮开窗请求被跳过, 断开后下一轮
+    // 0 命中要能重新走到兜底+开窗, 不能卡死在巡检分支
+    Serial.println("[WiFi] 连续 0 命中, 对槽位 0 做隐藏网兜底直连 (10s)");
+    s_tryingHiddenFallback = true;
+    s_candCount = 0;
+    s_currentSSID = s_saved[0].ssid;
+    s_currentPass = s_saved[0].pass;
+    reportStatus(BLE_STATUS_CONNECTING_WIFI);
+    startAttempt(now);
+    s_state = WIFI_CONNECTING_AUTO;
+    return;
+  }
+  // 自动窗已开过: 低频巡检 (原网恢复 / 换了新环境配好网都会走成功分支复位)
+  s_backoff = nextBackoff(s_backoff);
+  Serial.printf("[WiFi] 巡检: %lus 后再扫\n", (unsigned long)(s_backoff / 1000));
+  s_nextRetryAt = now + s_backoff;
+}
+
+// 一个候选 (或隐藏兜底) 连接失败: 换下一个候选, 或收轮进退避 + 请求自动开窗
+static void candidateFailed(uint32_t now) {
+  if (!s_tryingHiddenFallback && (uint8_t)(s_candPos + 1) < s_candCount) {
+    s_candPos++;
+    beginCandidate(s_candPos, now);
+    return;
+  }
+
+  // 本轮所有在场候选均失败 (路由器改密 / 全都不在场 + 隐藏兜底失败)
+  Serial.println("[WiFi] 本轮候选全部失败");
+  WiFi.disconnect(false);
+  // 请求自动开窗 (只一次): BLE 会话中不开 (用户正在操作, 开窗会切换模式
+  // 重置会话鉴权态 —— onWifiNoKnownAp 侧还有第二道守门)
+  if (!s_autoProvNotified && !bleProvisionIsConnected() &&
+      (s_tryingHiddenFallback || s_noKnownScanStreak >= WIFI_NO_AP_STREAK_TO_OPEN_BLE || s_candCount > 0)) {
+    s_autoProvNotified = true;
+    if (s_noKnownApCb) {
+      Serial.println("[WiFi] 已存网络不可用, 请求开启受信任配网窗");
+      s_noKnownApCb();
+    }
+  }
   s_reconnectMode = true;
-  s_reconnectPending = true;
-  s_nextRetryAt = now + delayMs;
+  s_backoff = nextBackoff(s_backoff);
+  s_nextRetryAt = now + s_backoff;
+  s_state = WIFI_BACKOFF_WAIT;
+}
+
+// 连接成功 (AUTO / MANUAL 共用): MRU 落盘 + 全部计数复位
+static void onConnected(uint32_t now) {
+  (void)now;
+  Serial.printf("[WiFi] Connected! IP: %s SSID: [%s] RSSI: %d\n",
+                WiFi.localIP().toString().c_str(),
+                WiFi.SSID().c_str(), WiFi.RSSI());
+  if (s_reconnectMode) {
+    Serial.printf("[WiFi] 掉线重连成功 (尝试 %lu 次)\n", (unsigned long)s_reconnectCount);
+  }
+  saveCredentialMRU(s_currentSSID, s_currentPass);
+  s_hasSaved = true;
+  s_reconnectMode = false;
+  s_noKnownScanStreak = 0;
+  s_autoProvNotified = false;
+  s_manualFailCount = 0;
+  s_backoff = WIFI_BACKOFF_FIRST_MS;   // 成功清零: 下一轮掉线从 3s 起步
+  reportStatus(BLE_STATUS_WIFI_CONNECTED);
+  s_state = WIFI_CONNECTED;
 }
 
 /* ================================================================== */
 /*  对外接口                                                            */
 /* ================================================================== */
 
-/* 已配网设备「仅改服务器」场景的立即重连 (2026-11-29): 设备正处于掉线退避
- * (最长 60s) 时, 用户经 BLE 只更新了服务器地址并等待重连结果 —— 不主动发起
- * 就得干等退避到期。条件齐备 (有已存凭据、未连上、不在尝试中) 才发起 */
-void wifiReconnectSaved() {
-  if (s_hasSaved && !wifiIsConnected() && !s_attempting) {
-    wifiConnectBegin(s_savedSSID, s_savedPass);
+void wifiConnectInit(WifiStatusCallback statusCb, WifiNoKnownApCallback noKnownApCb) {
+  s_statusCb = statusCb;
+  s_noKnownApCb = noKnownApCb;
+  s_prefs.begin(NVS_NAMESPACE, false);
+
+  // 断连原因监听: 认证类失败要尽早告知 App (配对等待只有 30s);
+  // NO_AP_FOUND 让自动选网立即换下一候选, 不傻等超时
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+    uint8_t reason = info.wifi_sta_disconnected.reason;
+    if (reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+        reason == WIFI_REASON_AUTH_FAIL ||
+        reason == WIFI_REASON_HANDSHAKE_TIMEOUT) {
+      s_authFail.store(true, std::memory_order_release);
+    }
+    else if (reason == WIFI_REASON_NO_AP_FOUND) {
+      s_noApFound.store(true, std::memory_order_release);
+    }
+  }, WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+
+  loadSavedCredentials();
+  if (s_hasSaved) {
+    Serial.printf("[WiFi] 凭据库 %u 组, 槽 0 = [%s]\n", s_savedCount, s_saved[0].ssid.c_str());
+    s_nextRetryAt = millis() + 500;   // 稍缓首轮扫描: 等 BLE/系统初始化完
+    s_state = WIFI_BACKOFF_WAIT;
+  }
+  else {
+    Serial.println("[WiFi] 无已存凭据, 等待 BLE 配网");
+    s_state = WIFI_IDLE;
   }
 }
 
 void wifiConnectBegin(const String& ssid, const String& pass) {
+  Serial.printf("[WiFi] App 新凭据, 直连 [%s]...\n", ssid.c_str());
+  // 清后台扫描残留 (两个模块共用全局扫描状态机, 撞上会 ESP_ERR_WIFI_STATE)
+  wifiConnectAbortScan();
   s_currentSSID = ssid;
   s_currentPass = pass;
-
-  Serial.printf("[WiFi] Connecting to %s...\n", ssid.c_str());
-  reportStatus(BLE_STATUS_CONNECTING_WIFI);
-
-  // App 新凭据接入: 清掉上一轮掉线自愈的中间态
+  s_manualFailCount = 0;
+  s_candCount = 0;
+  s_tryingHiddenFallback = false;
   s_reconnectMode = false;
-  s_reconnectPending = false;
-  s_reconnectCount = 0;
+  s_noKnownScanStreak = 0;
   s_backoff = WIFI_BACKOFF_FIRST_MS;
-  s_failCount = 0;
+  reportStatus(BLE_STATUS_CONNECTING_WIFI);
   startAttempt(millis());
+  s_state = WIFI_CONNECTING_MANUAL;
 }
 
-void wifiConnectInit(WifiStatusCallback statusCb) {
-  s_statusCb = statusCb;
-  s_prefs.begin(NVS_NAMESPACE, false);
+void wifiReconnectSaved() {
+  if (s_savedCount == 0 || wifiIsConnected()) return;
+  if (s_state == WIFI_SCANNING || s_state == WIFI_CONNECTING_AUTO || s_state == WIFI_CONNECTING_MANUAL) return;
 
-  // 断连原因监听: 4 次握手超时 (reason 15) = 密码错误, 要尽早告知 App 就地提示
-  // (若等 30s×10 次重试跑完才报, App 的配对等待早超时了)
-  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
-    if (info.wifi_sta_disconnected.reason == 15)
-      s_authFail = true;
-  }, WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-
-  // 读取已保存的凭据 (留缓存: 重连成功时比对, 相同则不重写 NVS)
-  s_savedSSID = s_prefs.getString(NVS_KEY_WIFI_SSID, "");
-  s_savedPass  = s_prefs.getString(NVS_KEY_WIFI_PASS, "");
-  s_hasSaved = (s_savedSSID.length() > 0 && s_savedPass.length() > 0);
-
-  if (s_hasSaved) {
-    Serial.printf("[WiFi] Found saved WiFi: %s\n", s_savedSSID.c_str());
-    wifiConnectBegin(s_savedSSID, s_savedPass);
+  if (bleProvisionIsConnected()) {
+    // 「仅改服务器」就发生在 BLE 会话中: BACKOFF_WAIT 会被扫描互斥挡住,
+    // 直接对槽 0 直连。失败不会触发自动开窗 (candidateFailed 有会话守门 +
+    // 固件 onWifiNoKnownAp 第二道守门), 只按退避巡检
+    s_currentSSID = s_saved[0].ssid;
+    s_currentPass = s_saved[0].pass;
+    s_tryingHiddenFallback = false;
+    s_candCount = 0;
+    Serial.printf("[WiFi] BLE 会话中立即重连已存 [%s]\n", s_currentSSID.c_str());
+    reportStatus(BLE_STATUS_CONNECTING_WIFI);
+    startAttempt(millis());
+    s_state = WIFI_CONNECTING_AUTO;
   }
   else {
-    Serial.println("[WiFi] No saved credentials, waiting for BLE provisioning");
+    // 平时 (可能在退避等待): 提前发起下一轮扫描
+    s_backoff = WIFI_BACKOFF_FIRST_MS;
+    s_nextRetryAt = millis();
+    s_state = WIFI_BACKOFF_WAIT;
   }
 }
 
 void wifiLoop() {
   uint32_t now = millis();
 
-  // 1) 掉线检测: 曾连上、不在尝试、也无已排定的重连, 而 STA 已断 → 进入退避重连
-  if (!s_attempting && !s_reconnectPending &&
-      s_everConnected && WiFi.status() != WL_CONNECTED) {
-    Serial.println("[WiFi] 掉线 (曾连上), 进入退避重连");
-    s_backoff = WIFI_BACKOFF_FIRST_MS;
-    s_reconnectCount = 0;
-    scheduleReconnect(now, s_backoff);
-    return;
-  }
+  switch (s_state) {
 
-  // 2) 退避到期 → 发起重连尝试
-  //    (s_backoff 在发起时即前移: 本次失败就用该值排下一次)
-  if (!s_attempting && s_reconnectPending &&
-      (int32_t)(now - s_nextRetryAt) >= 0) {
-    s_reconnectPending = false;
-    s_reconnectCount++;
-    Serial.printf("[WiFi] 重连尝试 #%lu (退避 %lus)\n",
-                  (unsigned long)s_reconnectCount,
-                  (unsigned long)(s_backoff / 1000));
-    startAttempt(now);
-    s_backoff = nextBackoff(s_backoff);
-    reportStatus(BLE_STATUS_CONNECTING_WIFI);
-    return;
-  }
-
-  if (!s_attempting) return;
-
-  if (now - s_lastCheck < WIFI_CHECK_INTERVAL_MS) return;
-  s_lastCheck = now;
-
-  if (WiFi.status() == WL_CONNECTED) {
-    // 连接成功
-    Serial.printf("[WiFi] Connected! IP: %s\n", WiFi.localIP().toString().c_str());
-    if (s_reconnectMode) {
-      Serial.printf("[WiFi] 掉线重连成功 (尝试 %lu 次)\n", (unsigned long)s_reconnectCount);
+  case WIFI_IDLE:
+    // 手动配网失败后原地等用户 (BLE 会话还在, App 可能重试);
+    // 用户离开 (BLE 断) 且有已存凭据 → 回滚扫描旧网, 不让设备变砖
+    if (s_hasSaved && !bleProvisionIsConnected()) {
+      s_reconnectMode = true;
+      s_backoff = WIFI_BACKOFF_FIRST_MS;
+      s_nextRetryAt = now + 1000;
+      s_state = WIFI_BACKOFF_WAIT;
+      Serial.println("[WiFi] BLE 已断开, 回滚扫描已存网络");
     }
+    break;
 
-    // 持久化凭据: 与已存值相同则跳过 (Flash 磨损节流, 2026-11-29)
-    if (s_currentSSID != s_savedSSID || s_currentPass != s_savedPass) {
-      s_prefs.putString(NVS_KEY_WIFI_SSID, s_currentSSID);
-      s_prefs.putString(NVS_KEY_WIFI_PASS, s_currentPass);
-      s_savedSSID = s_currentSSID;
-      s_savedPass = s_currentPass;
-    }
-    // 本次上电内立刻脱离出厂态: 否则 isFactoryState() 到重启前都为真,
-    // LED 一直慢闪, closeProvisionWindow() 也会被它的早退挡掉 (广播不停)
-    s_hasSaved = true;
-
-    reportStatus(BLE_STATUS_WIFI_CONNECTED);
-
-    s_attempting = false;
-    s_failCount = 0;
-    s_everConnected = true;
-    s_reconnectMode = false;
-    s_reconnectPending = false;
-    s_backoff = WIFI_BACKOFF_FIRST_MS;   // 成功清零: 下一轮掉线从 3s 起步
-  }
-  else if (now - s_attemptStart > WIFI_CONNECT_TIMEOUT_MS) {
-    if (s_reconnectMode) {
-      // 退避重连的单次尝试失败 → 永不放弃, 按退避排下一次 (60s 封顶)
-      Serial.printf("[WiFi] 重连尝试 #%lu 失败, %lus 后再试\n",
-                    (unsigned long)s_reconnectCount,
-                    (unsigned long)(s_backoff / 1000));
-      WiFi.disconnect();
-      s_attempting = false;
-      s_reconnectPending = true;
-      s_nextRetryAt = now + s_backoff;
-    }
-    else {
-      // 首轮 (开机自动连 / App 配网) 超时失败
-      s_failCount++;
-      Serial.printf("[WiFi] Attempt %d failed (timeout)\n", s_failCount);
-
-      if (s_failCount >= WIFI_MAX_ATTEMPTS) {
-        // 首轮放弃: 对 App 报错收尾, 但不再「等新凭据」等死 ——
-        // 转入退避重连 (路由器此刻才恢复 / 凭据本就有效时能自愈)
-        Serial.println("[WiFi] 首轮放弃, 转入退避重连");
-        reportStatus(BLE_STATUS_ERROR_WIFI);
-        WiFi.disconnect();
-        s_attempting = false;
-        s_failCount = 0;
-        s_backoff = WIFI_BACKOFF_STEP2_MS;   // 刚跑完 5 分钟, 30s 后再试
-        scheduleReconnect(now, s_backoff);
+  case WIFI_BACKOFF_WAIT:
+    if ((int32_t)(now - s_nextRetryAt) >= 0) {
+      // BLE 互斥: 会话或列表扫描进行中不抢射频 (推流/配网优先), 顺延
+      if (bleProvisionIsConnected() || bleProvisionIsScanning()) {
+        s_nextRetryAt = now + 2000;
+        break;
       }
-      else {
-        // 重试 (startAttempt 统一入口: disconnect + begin + setSleep(false),
-        // 旧版手写三行漏了 setSleep —— 掉线重连成功后 modem 打盹会拖累推流)
+      startBackgroundScan(now);   // 失败时留在本态并已排定重试
+    }
+    break;
+
+  case WIFI_SCANNING: {
+    int16_t n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_RUNNING) {
+      // 扫描卡死兜底 (射频被强占/驱动异常): 10s 未回当 0 命中收轮。
+      // 先底层中止再删结果 —— scanDelete 只释放结果内存, 不停底层扫描,
+      // 不 scan_stop 会让僵尸扫描一直占着射频 (2026-11-30 复审补)
+      if ((uint32_t)(now - s_scanStartedAt) > 10000) {
+        Serial.println("[WiFi] 扫描超时, 当作 0 命中");
+        esp_wifi_scan_stop();
+        WiFi.scanDelete();
+        handleScanResult(0, now);
+      }
+      break;
+    }
+    if (n < 0) {
+      Serial.printf("[WiFi] 扫描失败 (%d), 当作 0 命中\n", n);
+      WiFi.scanDelete();
+      handleScanResult(0, now);
+      break;
+    }
+
+    // 建候选队列: 扫描结果 × 已存列表 SSID 精确匹配, 同槽保留最强 RSSI。
+    // 外层不设 candCount 截断: 候选满后同名更强 AP 仍要参与同槽 RSSI 合并,
+    // 只在「追加新候选」时判满 (2026-11-30 复审修正)
+    uint8_t candCount = 0;
+    for (int16_t i = 0; i < n; i++) {
+      String ssid = WiFi.SSID(i);
+      if (ssid.length() == 0) continue;   // 隐藏网扫描看不到, 由兜底直连覆盖
+      for (uint8_t j = 0; j < s_savedCount; j++) {
+        if (ssid != s_saved[j].ssid) continue;
+        int32_t rssi = WiFi.RSSI(i);
+        uint8_t k = 0;
+        for (; k < candCount; k++) {
+          if (s_candidates[k].savedIdx == j) {
+            if (rssi > s_candidates[k].rssi) s_candidates[k].rssi = rssi;
+            break;
+          }
+        }
+        if (k == candCount && candCount < WIFI_MAX_SAVED) {
+          s_candidates[candCount].savedIdx = j;
+          s_candidates[candCount].rssi = rssi;
+          candCount++;
+        }
+        break;
+      }
+    }
+    WiFi.scanDelete();
+
+    // 排序: RSSI 降序 (n≤5 冒泡足够); 槽 0 (最近成功网) 且 rssi >= -75 置顶
+    // 粘滞 —— 多热点信号接近时不无谓跳网
+    for (uint8_t a = 0; a + 1 < candCount; a++) {
+      for (uint8_t b = 0; b + 1 + a < candCount; b++) {
+        if (s_candidates[b].rssi < s_candidates[b + 1].rssi) {
+          Candidate tmp = s_candidates[b];
+          s_candidates[b] = s_candidates[b + 1];
+          s_candidates[b + 1] = tmp;
+        }
+      }
+    }
+    if (candCount > 1 && s_candidates[0].savedIdx != 0) {
+      for (uint8_t k = 1; k < candCount; k++) {
+        if (s_candidates[k].savedIdx == 0 && s_candidates[k].rssi >= -75) {
+          Candidate top = s_candidates[k];
+          for (uint8_t m = k; m > 0; m--) s_candidates[m] = s_candidates[m - 1];
+          s_candidates[0] = top;
+          Serial.println("[WiFi] 槽 0 信号尚可, 粘滞置顶");
+          break;
+        }
+      }
+    }
+
+    Serial.printf("[WiFi] 扫描完成: %d AP, 命中 %u 个已存网\n", n, candCount);
+    handleScanResult(candCount, now);
+    break;
+  }
+
+  case WIFI_CONNECTING_AUTO:
+    if (now - s_lastCheck < WIFI_SCAN_POLL_INTERVAL_MS) return;
+    s_lastCheck = now;
+
+    if (WiFi.status() == WL_CONNECTED) {
+      onConnected(now);
+      break;
+    }
+    {
+      bool authFail = s_authFail.exchange(false);
+      bool noAp = s_noApFound.exchange(false);
+      uint32_t timeout = s_tryingHiddenFallback ? WIFI_HIDDEN_FALLBACK_TIMEOUT_MS
+                                                : WIFI_AUTO_ATTEMPT_TIMEOUT_MS;
+      if (authFail || noAp || (uint32_t)(now - s_attemptStart) > timeout) {
+        if (authFail) Serial.println("[WiFi] 候选认证失败 (密码错/被拒)");
+        if (noAp) Serial.println("[WiFi] 候选不在场 (NO_AP_FOUND)");
+        candidateFailed(now);
+      }
+    }
+    break;
+
+  case WIFI_CONNECTING_MANUAL:
+    if (now - s_lastCheck < WIFI_SCAN_POLL_INTERVAL_MS) return;
+    s_lastCheck = now;
+
+    if (WiFi.status() == WL_CONNECTED) {
+      onConnected(now);
+      break;
+    }
+    if (s_authFail.exchange(false)) {
+      // 密码错立即收场: 不覆盖 NVS, App 就地行内提示
+      Serial.println("[WiFi] 密码错误 (4-Way Handshake Timeout)");
+      WiFi.disconnect(false);
+      reportStatus(BLE_STATUS_ERROR_WIFI_PASS);
+      s_state = WIFI_IDLE;   // BLE 断开后由 IDLE 回滚旧网
+      break;
+    }
+    if (s_noApFound.exchange(false) || (uint32_t)(now - s_attemptStart) > WIFI_MANUAL_ATTEMPT_TIMEOUT_MS) {
+      s_manualFailCount++;
+      if (s_manualFailCount < WIFI_MANUAL_MAX_ATTEMPTS) {
+        Serial.printf("[WiFi] 手动配网尝试 #%u 失败, 重试\n", (unsigned)s_manualFailCount);
         startAttempt(now);
       }
+      else {
+        // 达上限: 报错收尾, 不覆盖 NVS; BLE 断开后 IDLE 自动回滚连回旧网
+        Serial.println("[WiFi] 手动配网放弃 (凭据未落盘, 断开 BLE 后回滚旧网)");
+        WiFi.disconnect(false);
+        reportStatus(BLE_STATUS_ERROR_WIFI);
+        s_state = WIFI_IDLE;
+      }
     }
-  }
-  else {
-    // 仍在连接中: 密码错误要尽早告知 (App 的配对等待只有 30s)
-    if (s_authFail) {
-      s_authFail = false;
-      Serial.println("[WiFi] 密码错误 (4-Way Handshake Timeout)");
-      reportStatus(BLE_STATUS_ERROR_WIFI_PASS);
+    break;
+
+  case WIFI_CONNECTED:
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("[WiFi] 掉线 (曾连上), 进入退避重连");
+      s_reconnectMode = true;
+      s_reconnectCount = 0;
+      s_noKnownScanStreak = 0;
+      s_autoProvNotified = false;
+      s_backoff = WIFI_BACKOFF_FIRST_MS;
+      s_nextRetryAt = now + WIFI_BACKOFF_FIRST_MS;
+      s_state = WIFI_BACKOFF_WAIT;
     }
+    break;
   }
 }
 
@@ -240,6 +579,14 @@ bool wifiHasSavedCredentials() {
 
 String wifiGetIP() {
   return WiFi.localIP().toString();
+}
+
+String wifiGetCurrentSSID() {
+  return wifiIsConnected() ? WiFi.SSID() : String("");
+}
+
+int32_t wifiGetRSSI() {
+  return wifiIsConnected() ? (int32_t)WiFi.RSSI() : 0;
 }
 
 bool wifiIsReconnecting() {

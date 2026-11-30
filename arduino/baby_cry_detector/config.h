@@ -12,6 +12,11 @@
 #define NVS_KEY_WIFI_SSID      "wifi_ssid"
 #define NVS_KEY_WIFI_PASS      "wifi_pass"
 #define NVS_KEY_SERVER_URL     "server_url"
+/* 多 Wi-Fi 凭据库 (2026-11-30 无感切换): 槽位键动态拼接 "w_s0".."w_s4" (SSID)
+ * 与 "w_p0".."w_p4" (Pass), 数量键 wifi_cnt (uint8)。旧单键保留: 首次启动迁移
+ * 进槽 0, 且每次落盘同步回写旧键为槽 0 (旧固件回滚后仍能联网) */
+#define WIFI_MAX_SAVED         5
+#define NVS_KEY_WIFI_COUNT     "wifi_cnt"
 #define NVS_KEY_INFER_ON       "infer_on"   // 监听偏好 (bool, 默认 true): App listen_on/off 持久化于此
 #define NVS_KEY_DEVICE_TOKEN   "dev_token"  // 设备令牌 (2026-11-26 鉴权): 配网时 App 经 BLE 写入
 #define SERVER_URL_MAX_LEN     96      // 服务器地址上限 (写入口校验, 见 server_url.h)
@@ -33,6 +38,17 @@
 #define WIFI_BACKOFF_STEP2_MS     30000   // 第二档退避
 #define WIFI_BACKOFF_MAX_MS       60000   // 退避封顶 (之后每次均此值)
 
+/* 智能选网 + 防变砖超时 (2026-11-30 多凭据状态机, 见 wifi_connect.cpp):
+ * 旧三常量 (WIFI_CONNECT_TIMEOUT_MS / WIFI_CHECK_INTERVAL_MS / WIFI_MAX_ATTEMPTS)
+ * 保留仅作兼容, 新状态机不再引用 */
+#define WIFI_AUTO_ATTEMPT_TIMEOUT_MS    12000  // 自动选网单热点连接上限
+#define WIFI_HIDDEN_FALLBACK_TIMEOUT_MS 10000  // 隐藏 SSID 槽位 0 兜底直连上限
+#define WIFI_MANUAL_ATTEMPT_TIMEOUT_MS  15000  // BLE 手动配网单次上限
+#define WIFI_MANUAL_MAX_ATTEMPTS        2      // BLE 手动配网最多 2 次 (30s 内收口)
+#define WIFI_SCAN_RETRY_GAP_MS          5000   // 0 命中时第 1→2 轮扫描间隔
+#define WIFI_NO_AP_STREAK_TO_OPEN_BLE   2      // 连续 N 轮无已知 AP 后触发自动配网窗
+#define WIFI_SCAN_POLL_INTERVAL_MS      500    // 扫描态/连接态检查间隔
+
 /* ================================================================== */
 /*  BLE 状态值 (通过 Status 特征值通知 App)                              */
 /* ================================================================== */
@@ -49,6 +65,7 @@
 #define BLE_STATUS_ERROR_PROVISION  "error:provisioning_closed"  // 配网窗口未开, 写入被拒
 #define BLE_STATUS_ERROR_SERVER_URL "error:server_url"  // 服务器地址未通过校验, 写入被拒
 #define BLE_STATUS_ERROR_DEVICE_TOKEN "error:device_token"  // 设备令牌非法 (超长/含非法字符), 写入被拒
+#define BLE_STATUS_ERROR_AUTH_REQUIRED "error:auth_required"  // 受信任窗 (AUTO) 提交须先验匹配 DEVICE_TOKEN
 #define BLE_STATUS_FACTORY_RESET    "factory_reset"  // 恢复出厂 (BOOT 长按 10s) 触发时经 BLE 通知
 
 /* ================================================================== */
