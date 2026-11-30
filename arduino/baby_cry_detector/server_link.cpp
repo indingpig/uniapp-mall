@@ -418,6 +418,35 @@ static void sendListenState() {
   wsSendText(msg);
 }
 
+// 设备网络遥测 (2026-11-30 无感切换): SSID/IP/RSSI 随建连上报一次,
+// 后端转发到 App 设备详情页 (改进点 8 遥测)。SSID 来自设备自己的 NVS,
+// 非敏感凭据本体, 但仍按日志规范走 JSON 转义防注入
+static void sendDeviceInfo() {
+  // 最坏情形: 32 字节 SSID 中引号/反斜杠全转义翻倍 (64) + IP/RSSI/外壳 ≈ 130,
+  // msg[220] < wsSendMasked 缓冲 256, 安全
+  char msg[220];
+  String ssid = wifiGetCurrentSSID();
+  String esc;
+  esc.reserve(ssid.length() + 4);
+  for (size_t i = 0; i < ssid.length(); i++) {
+    char ch = ssid[i];
+    if (ch == '"' || ch == '\\') {
+      esc += '\\';
+      esc += ch;
+    }
+    else if ((uint8_t)ch < 0x20) {
+      esc += ' ';   // 控制字符不可进 JSON, 降级为空格
+    }
+    else {
+      esc += ch;
+    }
+  }
+  snprintf(msg, sizeof(msg),
+           "{\"type\":\"deviceInfo\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d}",
+           esc.c_str(), wifiGetIP().c_str(), (int)wifiGetRSSI());
+  wsSendText(msg);
+}
+
 /* ================================================================== */
 /*  公开接口                                                            */
 /* ================================================================== */
@@ -521,6 +550,7 @@ void serverLinkLoop() {
       if (tryConnect()) {
         s_backoffMs = SERVER_BACKOFF_MIN_MS;          // 成功复位退避
         if (s_listening) sendListenState();           // 重连补发监听状态
+        sendDeviceInfo();                             // 建连上报 SSID/IP/RSSI 遥测
       } else {
         s_backoffMs = s_backoffMs * 2 >= SERVER_BACKOFF_MAX_MS
                           ? SERVER_BACKOFF_MAX_MS
