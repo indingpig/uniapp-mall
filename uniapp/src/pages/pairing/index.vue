@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { BLEDevice, WifiAp } from '@/hooks/useBLE';
-import { onShow } from '@dcloudio/uni-app';
+import { onLoad, onShow } from '@dcloudio/uni-app';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
@@ -28,6 +28,17 @@ const bleNotSupported = ref(false);
 /** 蓝牙权限被拒（设计稿 21）：App 端蓝牙授权为 denied 时的引导态。
  *  与「不支持蓝牙」区分：被拒可去系统设置开启，开启后本态自动解除 */
 const bleBlocked = ref<'' | 'denied'>('');
+
+/** 更换 Wi-Fi 模式（场景 C 在线一键换网, 2026-11-30）：从设备详情跳入。
+ *  连上设备后强制进选网/输密码态（不进「沿用 WiFi」），服务器/令牌沿用本机缓存折叠提交 */
+const isChangeWifiMode = ref(false);
+/** 「前往扫描」待触发标记：onLoad 记录, onShow 中扫描态就绪后自动开扫一次 */
+let autoScanPending = false;
+
+onLoad((query) => {
+  isChangeWifiMode.value = query?.mode === 'change-wifi';
+  autoScanPending = query?.autoScan === '1';
+});
 
 function checkBlePermission() {
   // #ifdef APP-PLUS
@@ -331,7 +342,13 @@ async function onSelectDevice(device: BLEDevice) {
         catch {
           deviceHasWifi.value = Boolean(uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE));
         }
-        if (deviceHasWifi.value) {
+        if (isChangeWifiMode.value) {
+          // 更换 Wi-Fi 模式：强制进入选网/输密码，折叠服务器与令牌（沿用本机缓存值）
+          reuseWifi.value = false;
+          showAdvanced.value = false;
+          void preselectCurrentWifi();
+        }
+        else if (deviceHasWifi.value) {
           reuseWifi.value = true;
           showAdvanced.value = true; // 直接展开服务器/令牌输入，一键提交
         }
@@ -416,6 +433,12 @@ async function onStartPair() {
     else if (result.message === 'provisioning_closed') {
       showToast('设备配网窗口已关闭：请按住设备 BOOT 键 3 秒重新开启');
     }
+    else if (result.message === 'auth_required') {
+      // 受信任窗 (BLE_PROV_AUTO) 提交被拒：本连接内未写对 DEVICE_TOKEN。
+      // 展开高级设置引导填令牌；或按 BOOT 3s 升级全开放窗（全新手机配网用）
+      showAdvanced.value = true;
+      showToast('自动配网需核验设备令牌：请在高级设置填写 DEVICE_TOKEN，或按住设备 BOOT 键 3 秒重开配网');
+    }
     else if (result.message === 'ssid') {
       reuseWifi.value = false;
       showToast('设备未保存 WiFi：请输入 WiFi 名称和密码');
@@ -471,6 +494,16 @@ onShow(() => {
   // 从系统设置返回时复核权限：用户开启蓝牙权限后解除 21 号引导态
   if (bleBlocked.value === 'denied')
     checkBlePermission();
+  // 场景 C：设备详情远程开窗后跳入，扫描态就绪即自动开扫一次。
+  // 先复核权限（从系统设置返回时刚授权的情形），再判能否开扫
+  // （权限被拒不重试 —— 引导态自己会兜底；防重入靠标记清零）
+  if (autoScanPending) {
+    checkBlePermission();
+    if (currentStep.value === 'scan' && !scanning.value && bleBlocked.value !== 'denied') {
+      autoScanPending = false;
+      void startScanFlow();
+    }
+  }
 });
 
 onBeforeUnmount(() => {
@@ -498,7 +531,7 @@ onBeforeUnmount(() => {
       <view class="navbar__back flex items-center justify-center" @tap="goBack">
         <image class="navbar__back-icon" :src="getIcon('chevron-left', 'ink')" mode="aspectFit" />
       </view>
-      <text class="navbar__title text-main font-semibold">设备配对</text>
+      <text class="navbar__title text-main font-semibold">{{ isChangeWifiMode ? '更换 Wi-Fi' : '设备配对' }}</text>
     </view>
 
     <!-- ========= 三步条（引导态/权限被拒态隐藏） ========= -->
@@ -656,7 +689,7 @@ onBeforeUnmount(() => {
           <AppButton size="quick" variant="secondary" class="mt-3" @tap="onHelp">
             配对失败？查看帮助
           </AppButton>
-          <text class="footnote text-muted block text-center">提示：设备首次使用需长按电源键 3 秒进入配对模式</text>
+          <text class="footnote text-muted block text-center">提示：已配网设备换网无需重置——新环境通电 ~15 秒自动开窗，或按住 BOOT 键 3 秒（黄灯快闪）松手</text>
         </template>
 
         <!-- 已发现的设备 -->
