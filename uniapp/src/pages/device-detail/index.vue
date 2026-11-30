@@ -59,17 +59,22 @@ const isMember = ref(false);
 /** 远程开窗防重入锁 */
 const openingProvision = ref(false);
 
-/** 离线引导弹框：设备没在身边/刚离线时，告知自动开窗与 BOOT 手势两条路 */
+/** 更换 Wi-Fi 离线引导弹框（设计板 25 / v1.1.30，基底同 24 号加入弹框） */
+const wifiModal = ref({ visible: false });
+
 function showOfflineWifiModal() {
-  uni.showModal({
-    title: '更换 Wi-Fi',
-    content: '设备当前离线，无需重置设备。\n若设备已带到新 Wi-Fi 环境，通电约 15 秒后会自动开启蓝牙配网窗口；也可按住板子 BOOT 键 3 秒（黄灯快闪）松手后立即扫描。',
-    confirmText: '前往扫描',
-    success: ({ confirm }) => {
-      if (confirm)
-        uni.navigateTo({ url: '/pages/pairing/index?mode=change-wifi&autoScan=1' });
-    },
-  });
+  wifiModal.value.visible = true;
+}
+
+/** 取消 / 点遮罩：关闭弹框，留在设备详情 */
+function closeWifiModal() {
+  wifiModal.value.visible = false;
+}
+
+/** 前往扫描：跳配对扫描页，沿用现有扫描流程 */
+function goWifiScan() {
+  wifiModal.value.visible = false;
+  uni.navigateTo({ url: '/pages/pairing/index?mode=change-wifi&autoScan=1' });
 }
 
 /** owner 点「更换 Wi-Fi」：在线 → 远程开 5 分钟受信任配网窗后跳配对页
@@ -340,6 +345,29 @@ function onLeaveTap() {
         <text class="unpair__hint text-secondary block">{{ isMember ? '退出后需家人重新邀请才能再查看' : '解除后需重新扫描并配对设备' }}</text>
       </view>
     </view>
+
+    <!-- ========= 更换 Wi-Fi 离线引导弹框（设计板 25 / v1.1.30，基底同 24 号加入弹框）
+         遮罩点按 = 取消；y380（居中位下移 91px，露出「更换 ›」入口）============ -->
+    <view v-if="wifiModal.visible" class="mask" @tap="closeWifiModal">
+      <view class="wifi-modal" @tap.stop>
+        <text class="wifi-modal__title text-main block">更换 Wi-Fi</text>
+        <text class="wifi-modal__subtitle text-secondary block">设备当前离线，无需重置</text>
+        <view class="wifi-modal__steps">
+          <text class="wifi-modal__line text-main block">1. 带到新环境通电约 15 秒，</text>
+          <text class="wifi-modal__line text-main block">自动开启蓝牙配网</text>
+          <text class="wifi-modal__line wifi-modal__line--gap text-main block">2. 或按住 BOOT 键 3 秒，</text>
+          <text class="wifi-modal__line text-main block">黄灯闪后松手立即扫描</text>
+        </view>
+        <view class="wifi-modal__actions">
+          <AppButton variant="secondary" size="quick" @tap="closeWifiModal">
+            取消
+          </AppButton>
+          <AppButton size="quick" @tap="goWifiScan">
+            前往扫描
+          </AppButton>
+        </view>
+      </view>
+    </view>
   </view>
 </template>
 
@@ -420,6 +448,67 @@ page {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ */
+/*  更换 Wi-Fi 离线引导弹框（设计板 25 / v1.1.30，基底同 24 号加入弹框）  */
+/* ------------------------------------------------------------------ */
+
+.mask {
+  position: fixed;
+  inset: 0;
+  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: $color-mask;
+}
+
+.wifi-modal {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: rpx(334);
+  padding: rpx(24) rpx(20) rpx(20);
+  background-color: $color-card;
+  border: 1px solid $color-border;
+  border-radius: rpx(20);
+  // 严格垂直居中（2026-11-30 真机定稿；设计稿 v1.1.30 原 y380 下移 91px
+  // 为露出「更换」入口，真机评估后改回居中，其余不变）
+
+  &__title {
+    font-size: rpx(18);
+    font-weight: 700;
+  }
+
+  &__subtitle {
+    margin-top: rpx(8);
+    font-size: rpx(13);
+    text-align: center;
+  }
+
+  &__steps {
+    align-self: stretch;
+    margin-top: rpx(20);
+  }
+
+  // 13/400 行高 22，每条在逗号处断 2 行，条目间距 8（条目内两行紧贴）
+  &__line {
+    font-size: rpx(13);
+    line-height: rpx(22);
+
+    &--gap {
+      margin-top: rpx(8);
+    }
+  }
+
+  &__actions {
+    display: flex;
+    gap: rpx(10);
+    width: 100%;
+    margin-top: rpx(24);
+  }
 }
 
 /* ------------------------------------------------------------------ */
