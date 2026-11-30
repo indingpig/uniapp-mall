@@ -16,7 +16,7 @@
 
 ## 中优先级:跨端链路
 
-- [ ] **WiFi 弧线分档** — 与信号条不同,需三端:固件加 WiFi RSSI 上报字段 → server 透传 → App 分档渲染(现为写死满格绿)
+- [ ] **WiFi 弧线分档** — **三端管道已通(2026-11-30)**:固件 deviceInfo 建连上报 rssi → server `/api/baby/device` 返回 rssi+signalStrength 格数 → 设备详情页已展示真值;**残留**:首页 WiFi 图标仍为二态(wifi-signal/wifi-off,`home/index.vue:825`),未接 RSSI 分档
 
 ## 服务端数据层(2026-11-10 全量代码复核新增,待排期)
 
@@ -48,25 +48,21 @@
 > 已完成项不列:4.2 恢复出厂(BOOT 长按 10s,实测通过)、2 的轻量部分(配对窗口 + Just Works 加密)。
 > 阶段策略:先做设备/App 单侧能力(阶段一) → 测试服 ~100 行参照实现(阶段二) → 真服务端按契约重写(阶段三)。
 
-- [x] **改进点 5:WiFi 掉线自动重连**(实施顺序第 1,高频缺口) — 代码完成并上板(2026-11-11);开机自动连/正常链路真机已验,**掉线自愈场景仍待验证(需路由器断电→上电配合,看串口「重连尝试 #N」日志与 LED 慢闪)**
-  - `wifiLoop()` 新增掉线检测(曾连上 + STA 断开)与退避重连状态机:3s→30s→60s 封顶,成功清零;首轮 10 次放弃后不再「等新凭据」等死,同样转入退避重连
-  - 掉线重连期 LED 慢闪(与配网快闪区分);`wifiGetReconnectCount()` 供改进点 8 遥测,成为 App 离线横幅「已尝试 N 次」的真实数据源
+- [x] **改进点 5:WiFi 掉线自动重连**(实施顺序第 1,高频缺口) — 代码完成并上板(2026-11-11);**2026-11-30 整体重构**:原「单凭据退避直连」状态机升级为多凭据 MRU 状态机(掉线→后台扫描→命中择优选连),退避序列保留且封顶档转入扫描巡检;`wifiGetReconnectCount()` 供改进点 8 遥测。⚠️ 附带根因教训:必须 `WiFi.setAutoReconnect(false)`,否则库级自动重连与状态机打架导致所有扫描永久失败(详见 AGENTS.md arduino 节)
 - [x] **改进点 1:扫描用 Service UUID 过滤**(实施顺序第 1) — 完成(2026-11-11 **真机验证通过**:配网扫描命中设备全流程走通)
   - `useBLE.ts` `services: [BLE_SERVICE_UUID]`;固件广播已带该 UUID(`ble_provision.cpp` addServiceUUID + scan response),H5 mock 不受影响(mock 只按 namePrefix 过滤)
 - [x] **改进点 3+7 剩余:写入口 URL 校验收敛**(实施顺序第 2) — 完成(2026-11-11 **真机验证通过**:关窗时 `not_allowed`;开窗时非法协议/超长/内部空格/缺参四分支全拦,合法写入放行)
   - 新增 `server_url.h`(header-only,免改 platformio src_filter,两处共用):`ws://`/`wss://` 前缀 + 长度 ≤96 + 去空白 + host 非空
   - BLE ServerURL 拒非法值并回报新状态码 `error:server_url`(App 有 `error:*` 通用兜底提示);`/setserver` 加门槛「未配网态或配网窗口期才开放」(复用 `wifiHasSavedCredentials()`+`bleProvisionIsEnabled()`,无需新接口),非法值回 `bad_url`、已配网关窗拒 `not_allowed`
   - **附带修复(2026-11-11 真机抓到)**:已配网设备开机未关窗 —— `s_enabled` 默认 true,原逻辑只对出厂态开窗、已配网态等 `server_connected` 才关窗,server 连不上时 BLE 写入口/广播无限期敞开(且 `/setserver` 门控被 `IsEnabled()==true` 架空);现开机即按出厂/已配网分流关窗
-- [ ] **改进点 4.3:OTA**(实施顺序第 3,与恢复出厂当时一并排的运维兜底) — 前置:分区表 `huge_app.csv` 无 OTA 槽,先换 `nvs+otadata+2×3MB ota_0/1`(借一次 USB 烧录写新表);局域网用 ArduinoOTA,产品化演进服务端下发固件(配合改进点 8 版本号比对)
+- [ ] **改进点 4.3:OTA**(实施顺序第 3,与恢复出厂当时一并排的运维兜底) — ~~前置:分区表无 OTA 槽~~ **前置已就绪**:16MB 分区表 `partitions_n16r8.csv` 已铺 `app0`/`app1` 各 3MB OTA 双槽(2026-11-20 随 3.x 迁移落地,真机在跑),固件 OTA 代码零行;局域网用 ArduinoOTA,产品化演进服务端下发固件(配合改进点 8 版本号构建注入)
 - [ ] **改进点 4.1:SoftAP 降级配网** — BLE 不可用(手机不支持/权限)时兜底;可搬 `audio_app` 的 AP+Web 配网(`http://192.168.4.1/config`),极简替代是给 `/setserver` 配 AP 模式;SmartConfig 已淘汰勿用
 - [x] **ServerLink 死链检测(2026-11-10 真机新发现)** — 完成(2026-11-11 **真机端到端验证通过**):对抗 TCP 半开黑洞,根治 App 周期性误判离线
   - 固件每 10s 发一帧 WS ping(server ws 库自动回 pong),30s 未收到服务端任何字节判死链主动断开走重连(`SERVER_PING_MS`/`SERVER_DEAD_LINK_MS`);验证:SIGSTOP 暂停 node → 30s 触发 → 3s 重试 → 恢复后 1s 重连,正常链路 2min+ 零误报
   - 首版误报教训:活性刷新必须在 `wsProcessIncoming` **之前**(帧被消费后 available() 恒为 0);WSL 编译+Windows esptool 烧录路线见 `todo-配网安全.md` 调试注意
-- [ ] **改进点 8:设备信息/遥测上报**(实施顺序第 4) — 卡着本清单两项跨端任务(WiFi 弧线分档缺 RSSI、离线横幅「已尝试 N 次」缺重连计数)
-  - 版本号构建注入(`build_flags -DFW_VERSION` 用 git describe);DeviceInfo 动态组装 `{name,version,has_wifi,server_url_set}` 并在配网状态变化时 notify——现 `ble_provision.cpp:434` 仍写死 `version:"1.0","has_wifi":false`,已配网设备在 App 里永远显示「未配网」
-  - 上行加遥测:`audio` 心跳带 `rssi` 或独立 `telemetry` 消息(rssi/reconnects/uptime_s/heap_free),server 透传给 App
-- [ ] **改进点 6:服务端设备身份认证**(实施顺序第 5,改动小) — 与改进点 2 对偶:2 防「配网时谁写设备」,6 防「运行时谁冒充设备」;现在任何人 `ws://host:3001/ws?esp32` 即可顶掉真设备伪造哭声
-  - token(TOFU 语义:配网时 App 下发,固件存 NVS,连接带 `?esp32&token=`,server 校验不符即拒绝)+cmd 下行白名单(listen_on/listen_off);产品化再升级 wss
+- [x] **改进点 8:设备信息/遥测上报** — **大头完成(2026-11-30)**:ServerLink 建连即上报 `deviceInfo {ssid,ip,rssi}`(server_link.cpp `sendDeviceInfo`,JSON 转义防注入),server 存档并经 `GET /api/baby/device` 出真数据(设备详情 WiFi/IP/信号已展示);掉线横幅「已尝试 N 次」接 `wifiGetReconnectCount()` 真计数;配网态 BLE DeviceInfo(name/has_wifi)在 wifi_connected 时刷新供采集页自动取址
+  - 残留:固件 DeviceInfo 仍写死 `version:"1.0"`(`ble_provision.cpp:627`)——OTA 版本比对前需构建注入(`-DFW_VERSION` 用 git describe);uptime_s/heap_free 字段未加
+- [x] **改进点 6:服务端设备身份认证** — 完成(2026-11-26 上线,2026-11-30 随白名单/cut-over 收口):设备令牌 TOFU(配网时 App 经 BLE 写入 NVS,WS 握手期校验,拒绝在 101 前完成防「假成功」);cmd 下行白名单(listen_on/off + **open_provision**);握手 401 分层提示(server_auth → 配对页引导重填 DEVICE_TOKEN)。真机实证:无/错 token 被拒、真设备断线重连正常
 - [ ] **改进点 9.1:server 补 deviceOnline/deviceOffline 广播**(成本极小,可提前) — 设备 WS open/close 时推给 App,离线态从 detector 15s 看门狗「猜」变「通知」(README TODO「连接/断连状态同步」欠账)
 - [ ] **改进点 2 剩余:Passkey / WiFiProv 级配网认证**(先出方案评审) — 现有窗口+Just Works 兜底,家庭场景够用,产品化再上高级认证
 - [ ] ~~改进点 9.3 多设备~~ **砍掉**(2026-11-10 决策:不做多设备,家庭共享走单设备多观众,见 v1.2「家庭共享」节) — 9.2 owner_token 绑定模型同步降级为可选:家人手机无需配对、直连 server 观看即可,设备所有权由 BLE 配网窗口(物理存在)兜底;解绑/换绑等产品化阶段再评估
