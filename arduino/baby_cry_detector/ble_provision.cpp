@@ -32,10 +32,21 @@ static BleServerOnlyCallback s_serverOnlyCb = nullptr;
  * serverLinkStart 必须在 loopTask 执行 (碰 WiFi/server_link 栈状态) —— BT 回调
  * 只置位, bleProvisionLoop (loopTask) exchange 消费 */
 static std::atomic<bool> s_serverReloadPending{false};
+/* 完整凭据转发标志 (2026-11-30 线程安全修复): 原实现 s_credsCb 在 BT 写回调里
+ * 直调 —— 回调链一路进 wifiConnectBegin 的 WiFi.begin()/Preferences 写盘,
+ * 跨任务碰 WiFi/NVS 栈。改与 s_serverReloadPending 同款: BT 只暂存+置位,
+ * loopTask 消费后才真正触发上层连接 */
+static std::atomic<bool> s_credsPending{false};
+static String s_commitSSID;
+static String s_commitPass;
 /* 跨 BT 任务 (BLE 回调) 与 loopTask 共享的开关一律 std::atomic<bool>
  * (2026-11-29 稳定性: volatile 不保证跨核可见性与读写原子性) */
 static std::atomic<bool> s_bleConnected{false};
-static std::atomic<bool> s_enabled{true};   // 配网窗口: 出厂态默认开, 主固件按 NVS 凭据状态设定
+/* 配网窗口三态 (见 ble_provision.h 枚举注释)。原单 bool s_enabled 由它取代 */
+static std::atomic<uint8_t> s_provMode{(uint8_t)BLE_PROV_OPEN};
+/* AUTO 受信任窗的会话级令牌鉴权态: 本连接内写对 DEVICE_TOKEN 才置真,
+ * 连接/断连/模式切换一律复位 (凭据提交门 ServerURL 写回调检查) */
+static std::atomic<bool> s_sessionTokenVerified{false};
 
 // 暂存 App 写入的凭据 (仅 loopTask 读写: BT 回调写、ServerURL 写完后清、断连清)
 static String s_pendingSSID;
@@ -67,12 +78,23 @@ static const uint32_t BLE_PAIR_WAIT_MS = 20000;  // 配对等待上限, 超时�
 static void updateStatus(const String& status);
 static void dumpGattTableOnce();   // 定义在文件尾 (bleProvisionInit 之后)
 
+/* 定长比对 (AUTO 窗令牌校验): 不以首差异早退, 抹平时序侧信道。
+ * 令牌是设备所有权凭证, 校验路径不泄露前缀信息 */
+static bool constantTimeEquals(const String& a, const String& b) {
+  if (a.length() != b.length()) return false;
+  uint8_t diff = 0;
+  for (size_t i = 0; i < a.length(); i++) {
+    diff |= (uint8_t)(a[i] ^ b[i]);
+  }
+  return diff == 0;
+}
+
 /* ================================================================== */
 /*  配网窗口: 写入守门                                                   */
 /* ================================================================== */
 
 static bool writeAllowed(const char* what) {
-  if (s_enabled) return true;
+  if (bleProvisionIsEnabled()) return true;
   Serial.printf("[BLE] 配网窗口未开启, 拒绝写入 %s\n", what);
   updateStatus(BLE_STATUS_ERROR_PROVISION);
   return false;
@@ -162,6 +184,23 @@ class ServerURLWriteCallback : public BLECharacteristicCallbacks {
     }
     Serial.printf("[BLE] Server URL received: [%s]\n", url.c_str());
 
+    // AUTO 受信任窗提交门: 无物理接触背书的窗 (失联自动开窗 / 远程指令), 提交
+    // 任何配置前须本连接内写对 DEVICE_TOKEN (App 写特征值顺序 = 令牌先于 URL,
+    // owner 的 App 缓存令牌自动通过)。设备无令牌 (调试态) 不设门
+    if (bleProvisionGetMode() == BLE_PROV_AUTO) {
+      Preferences roPrefs;
+      roPrefs.begin(NVS_NAMESPACE, true);
+      String storedToken = roPrefs.getString(NVS_KEY_DEVICE_TOKEN, "");
+      roPrefs.end();
+      if (storedToken.length() > 0 && !s_sessionTokenVerified.load()) {
+        Serial.println("[BLE] Auto-window commit rejected: device token not verified");
+        s_pendingSSID = "";
+        s_pendingPass = "";
+        bleProvisionUpdateStatus(BLE_STATUS_ERROR_AUTH_REQUIRED);
+        return;
+      }
+    }
+
     // 持久化服务器地址 (重启后由 server_link 从 NVS 读取并连接后端)
     Preferences prefs;
     prefs.begin(NVS_NAMESPACE, false);
@@ -172,14 +211,22 @@ class ServerURLWriteCallback : public BLECharacteristicCallbacks {
     //   两项齐全 = 完整配网; 两项全空 = 仅更新服务器(沿用已存 WiFi);
     //   一半一半 = 半截凭据, 清暂存明确报错, 绝不静默沿用旧 WiFi
     if (s_pendingSSID.length() > 0 && s_pendingPass.length() > 0) {
-      Serial.println("[BLE] All credentials received!");
-      if (s_credsCb) {
-        s_credsCb(s_pendingSSID, s_pendingPass);
+      // 防覆盖 (2026-11-30 复审): loopTask 尚未消费上一次提交时, 本次写入
+      // 直接忽略 —— 覆盖 s_commitSSID/Pass 会让 loopTask 拿到错配的凭据对
+      if (s_credsPending.load(std::memory_order_acquire)) {
+        Serial.println("[BLE] credentials commit pending, ignore this write");
+        s_pendingSSID = "";
+        s_pendingPass = "";
+        return;
       }
-      // 凭据已交付: 清暂存 —— 断连/重配网不会把旧凭据二次下发,
-      // 也不会让重启前的运行态残留含密码的 String
+      Serial.println("[BLE] All credentials received!");
+      // 线程安全 (2026-11-30): 回调链进 wifiConnectBegin 会碰 WiFi/NVS 栈,
+      // 不在 BT 任务直调 —— 暂存后由 bleProvisionLoop (loopTask) 消费触发
+      s_commitSSID = s_pendingSSID;
+      s_commitPass = s_pendingPass;
       s_pendingSSID = "";
       s_pendingPass = "";
+      s_credsPending.store(true, std::memory_order_release);
     }
     else if (s_pendingSSID.length() == 0 && s_pendingPass.length() == 0) {
       if (wifiHasSavedCredentials()) {
@@ -209,6 +256,33 @@ class DeviceTokenWriteCallback : public BLECharacteristicCallbacks {
     String raw = c->getValue();
     String token = String(raw.c_str());
     token.trim();
+
+    // AUTO 受信任窗: 写令牌 = 验令牌, 不改 NVS。本连接内写对已存令牌才放行
+    // 后续提交 (ServerURL 写回调的提交门检查 s_sessionTokenVerified);
+    // 设备本身无令牌 (调试态) 直接视为已验证 —— 与提交门的空令牌豁免一致
+    if (bleProvisionGetMode() == BLE_PROV_AUTO) {
+      Preferences roPrefs;
+      roPrefs.begin(NVS_NAMESPACE, true);
+      String storedToken = roPrefs.getString(NVS_KEY_DEVICE_TOKEN, "");
+      roPrefs.end();
+      if (storedToken.length() == 0) {
+        s_sessionTokenVerified = true;
+        Serial.println("[BLE] Auto-window: no stored token, treat as verified");
+        return;
+      }
+      if (token.length() > 0 && constantTimeEquals(token, storedToken)) {
+        s_sessionTokenVerified = true;
+        Serial.printf("[BLE] Auto-window device token verified (len=%u)\n",
+                      (unsigned)token.length());
+        return;
+      }
+      // 不匹配 (含空串试图清令牌): 不改 NVS, 报错引导 owner 填对令牌或 BOOT 3s 升级全开放窗
+      s_sessionTokenVerified = false;
+      Serial.printf("[BLE] Auto-window token rejected (len=%u, expected len=%u)\n",
+                    (unsigned)token.length(), (unsigned)storedToken.length());
+      bleProvisionUpdateStatus(BLE_STATUS_ERROR_AUTH_REQUIRED);
+      return;
+    }
 
     // 空串 = 清除令牌 (退回未鉴权状态, 仅本机局域网调试用)
     if (token.length() == 0) {
@@ -274,6 +348,7 @@ class ServerConnectionCallback : public BLEServerCallbacks {
   // 必须服务端先发 Security Request, 否则凭据写入报 GATT_INSUF_AUTHENTICATION
   void onConnect(BLEServer* server, esp_ble_gatts_cb_param_t* param) override {
     s_bleConnected = true;
+    s_sessionTokenVerified = false;   // 会话级鉴权态: 每次连接重新验证
     updateStatus(BLE_STATUS_IDLE);
     // 服务端主动发起加密的原因见 s_encryptPending 注释; 触发点不在连接时
     // (手机还在发现服务, 会撞车), 而在 App 的 WiFiList 写入
@@ -291,11 +366,12 @@ class ServerConnectionCallback : public BLEServerCallbacks {
     s_encryptPending = false;
     s_encryptDone = false;
     s_encrypted = false;
+    s_sessionTokenVerified = false;   // 会话级鉴权态: 断连即作废
     // 未交付完的凭据一并清掉 (2026-11-29): 防下次连接把上次写了一半的
     // SSID/密码误当成完整凭据触发 wifiConnectBegin
     s_pendingSSID = "";
     s_pendingPass = "";
-    if (s_enabled) {
+    if (bleProvisionIsEnabled()) {
       Serial.println("[BLE] App disconnected, restarting advertising");
       BLEDevice::startAdvertising();
     } else {
@@ -400,6 +476,13 @@ static void sendWifiListResults() {
 
 void bleProvisionLoop() {
   dumpGattTableOnce();   // 启动后一次性打印板子真实 GATT 属性表（排查手机缓存用）
+  // 完整凭据提交: BT 写回调只暂存+置位 (见 s_credsPending 注释), 这里
+  // (loopTask) 才真正触发上层连接
+  if (s_credsPending.exchange(false, std::memory_order_acq_rel) && s_credsCb) {
+    s_credsCb(s_commitSSID, s_commitPass);
+    s_commitSSID = "";
+    s_commitPass = "";
+  }
   // 「仅更新服务器（沿用已存 WiFi）」: BT 写回调只置位, 这里 (loopTask) 安全
   // 消费 —— 回调体可能重连 WiFi / 重启 server_link, 不能在 BT 任务执行
   if (s_serverReloadPending.exchange(false, std::memory_order_acq_rel) && s_serverOnlyCb) {
@@ -437,6 +520,12 @@ void bleProvisionLoop() {
   //    「首次点获取 WiFi 列表必定失败」就是这个原因。隔 150ms 重试, 别急着回错误 --
   if (!s_scanStarted) {
     if (s_scanRetryAt != 0 && (int32_t)(millis() - s_scanRetryAt) < 0) return;
+    // 后台选网扫描 (wifi_connect 状态机) 可能正占用射频: 两个模块共用全局
+    // scanComplete/scanDelete, 不先中止会让本扫描撞 ESP_ERR_WIFI_STATE 或
+    // 读到后台选网的陈旧结果。中止含底层 scan_stop + 结果清理 (见其实现)
+    if (wifiIsScanning()) {
+      wifiConnectAbortScan();
+    }
     WiFi.mode(WIFI_STA);
     int16_t started = WiFi.scanNetworks(/* async */ true);
     if (started == WIFI_SCAN_FAILED) {
@@ -483,20 +572,41 @@ void bleProvisionSetServerOnlyCallback(BleServerOnlyCallback cb) {
   s_serverOnlyCb = cb;
 }
 
-void bleProvisionSetEnabled(bool enabled) {
-  if (s_enabled == enabled) return;
-  s_enabled = enabled;
-  if (enabled) {
-    BLEDevice::startAdvertising();
-    Serial.println("[BLE] 配网窗口开启, 恢复广播");
-  } else {
+void bleProvisionSetMode(BleProvisionMode mode) {
+  if ((uint8_t)mode == s_provMode.load()) return;
+  s_provMode.store((uint8_t)mode);
+  s_sessionTokenVerified = false;   // 模式切换重置会话鉴权态 (AUTO 窗令牌须本连接内验证)
+  if (mode == BLE_PROV_CLOSED) {
     BLEDevice::stopAdvertising();
-    Serial.println("[BLE] 配网窗口关闭, 停止广播");
+    Serial.println("[BLE] 配网窗口关闭 (CLOSED), 停止广播");
+  } else {
+    // 已有 App 连着时不重启广播: startAdvertising 会在连接态重置广播参数,
+    // 可能扰动在途的链路加密/订阅 (2026-11-30 复审守卫); 断连时 onDisconnect
+    // 会按窗口态恢复广播
+    if (!s_bleConnected) {
+      BLEDevice::startAdvertising();
+    }
+    Serial.printf("[BLE] 配网窗口开启 (%s)%s\n",
+                  mode == BLE_PROV_AUTO ? "AUTO 受信任窗(提交须验令牌)" : "OPEN 全开放窗",
+                  s_bleConnected ? " [连接中, 广播保持]" : "");
   }
 }
 
+BleProvisionMode bleProvisionGetMode() {
+  return (BleProvisionMode)s_provMode.load();
+}
+
+/* 兼容包装: collect_server.cpp 等旧调用点。true → OPEN, false → CLOSED */
+void bleProvisionSetEnabled(bool enabled) {
+  bleProvisionSetMode(enabled ? BLE_PROV_OPEN : BLE_PROV_CLOSED);
+}
+
 bool bleProvisionIsEnabled() {
-  return s_enabled;
+  return s_provMode.load() != (uint8_t)BLE_PROV_CLOSED;
+}
+
+bool bleProvisionIsScanning() {
+  return s_scanRequested.load();
 }
 
 /* ================================================================== */

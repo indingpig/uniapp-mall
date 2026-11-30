@@ -95,15 +95,32 @@ void bleProvisionRefreshDeviceInfo();
  */
 bool bleProvisionIsConnected();
 
+/* ================================================================== */
+/*  配网窗口三态 (2026-11-30 无感切换)                                    */
+/*    CLOSED 停广播拒写; OPEN 全开放窗 —— 仅物理在场场景 (出厂态 / BOOT    */
+/*    3s), 允许全新手机配网与写入/轮换令牌; AUTO 受信任窗 —— 无物理接触   */
+/*    背书的开窗 (失联自动开窗 / 远程 open_provision 指令), 提交配网须先  */
+/*    写入匹配的 DEVICE_TOKEN, 防 BLE 范围内陌生人篡改配置或劫持令牌      */
+/* ================================================================== */
+enum BleProvisionMode : uint8_t {
+  BLE_PROV_CLOSED = 0,  // 停广播，拒写
+  BLE_PROV_AUTO   = 1,  // 受信任窗：开广播，允许扫列表；提交须校验 NVS 已存 DEVICE_TOKEN
+  BLE_PROV_OPEN   = 2,  // 全开放窗：允许新机配网与写入新令牌
+};
+
 /**
- * 配网窗口开关 (配网安全性, 改进点 2/4.2):
- *   - true:  恢复广播, 接受凭据写入
- *   - false: 停止广播, 拒绝凭据写入 (Status 回报 error:provisioning_closed)
- * 出厂态 (NVS 无凭据) 应保持 true, 由主固件在初始化时按凭据状态设定;
- * 已配网设备平时关闭, BOOT 短按重开
+ * 切换配网窗口模式 (幂等): 非 CLOSED 恢复广播, CLOSED 停广播。
+ * 每次切换重置会话级令牌鉴权态 (AUTO 窗的 DEVICE_TOKEN 校验须本连接内完成)
  */
+void bleProvisionSetMode(BleProvisionMode mode);
+BleProvisionMode bleProvisionGetMode();
+
+/* 兼容包装 (collect_server.cpp 等旧调用点): true → BLE_PROV_OPEN, false → BLE_PROV_CLOSED */
 void bleProvisionSetEnabled(bool enabled);
+/* mode != CLOSED (窗口开着即 true) */
 bool bleProvisionIsEnabled();
+/* WiFi 列表扫描进行中 (App 触发的配网辅助扫描) —— 供 wifi_connect 错开射频 */
+bool bleProvisionIsScanning();
 
 /**
  * 主循环轮询: 处理 WiFi 扫描结果回传 (App 写 WIFI_LIST 特征值后触发扫描)
