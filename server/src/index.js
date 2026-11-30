@@ -6,7 +6,13 @@ import { Detector } from './services/detector.js';
 import { dataStore } from './services/dataStore.js';
 import { startSimulator } from './services/simulator.js';
 import { familyStore } from './services/familyStore.js';
-import { createWSServer, getOnlineCount, notifyFamilyChanged } from './ws/handler.js';
+import {
+  createWSServer,
+  getOnlineCount,
+  notifyFamilyChanged,
+  sendCommandToEsp32,
+  getDeviceMeta,
+} from './ws/handler.js';
 import { logNotifyConfig } from './services/notify.js';
 import { createBabyRoutes } from './routes/baby.js';
 import { createHistoryRoutes } from './routes/history.js';
@@ -52,7 +58,10 @@ app.get('/api/health', (_req, res) => {
 // 板子拉取配置类接口额外允许设备令牌通过。
 const familyGuard = requireFamilyToken(familyStore);
 
-app.use('/api/baby', familyGuard, createBabyRoutes(detector, dataStore));
+app.use('/api/baby', familyGuard, createBabyRoutes(detector, dataStore, familyStore, {
+  sendCommandToEsp32,
+  getDeviceMeta,
+}));
 app.use('/api/history', familyGuard, createHistoryRoutes(dataStore));
 app.use('/api/stats', familyGuard, createStatsRoutes());
 // family 路由内部自带更细的角色校验（owner/member 分支），此处只挡匿名

@@ -1,7 +1,8 @@
 import { Router } from 'express';
-import { ok } from '../services/errors.js';
+import { ok, ApiError } from '../services/errors.js';
+import { requireFamilyToken } from '../services/auth.js';
 
-export function createBabyRoutes(detector, dataStore) {
+export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}) {
   const router = Router();
 
   const STATUS_META = {
@@ -11,6 +12,14 @@ export function createBabyRoutes(detector, dataStore) {
     playing: { text: '正在玩耍', iconKey: 'face-cry', iconColor: '#5b9bd5' },
     offline: { text: '设备离线', iconKey: 'face-cry', iconColor: '#999999' },
   };
+
+  /** RSSI dBm → 信号格数 (App 端 4 格显示)；无遥测数据时调用方回退默认值 */
+  function rssiToBars(rssi) {
+    if (rssi >= -60) return 4;
+    if (rssi >= -70) return 3;
+    if (rssi >= -80) return 2;
+    return 1;
+  }
 
   /** 获取当前宝宝状态 */
   router.get('/status', (_req, res) => {
@@ -37,15 +46,40 @@ export function createBabyRoutes(detector, dataStore) {
     });
   });
 
-  /** 获取设备信息 */
+  /** 获取设备信息 (含 deviceInfo 遥测的 SSID/IP/RSSI 真数据, 2026-11-30) */
   router.get('/device', (_req, res) => {
     const isOnline = detector.status !== 'offline';
+    const meta = typeof wsBridge.getDeviceMeta === 'function' ? wsBridge.getDeviceMeta() : null;
+    const hasMeta = isOnline && meta && (meta.ssid || meta.ip || meta.rssi !== null);
     ok(res, {
       name: 'ESP32 婴儿监护器',
       connectionText: isOnline ? '已连接 · 正常' : '未连接',
-      signalStrength: 4,
+      signalStrength: hasMeta && meta.rssi !== null ? rssiToBars(meta.rssi) : (isOnline ? 4 : 0),
       isOnline,
+      ...(hasMeta ? { ssid: meta.ssid, ip: meta.ip, rssi: meta.rssi } : {}),
     });
+  });
+
+  /**
+   * 远程开启设备配网窗口 (场景 C 在线一键换网)。仅所有者可调用：
+   * 下发 open_provision 后设备开 5 分钟受信任 BLE 窗 (BLE_PROV_AUTO,
+   * 提交须验 DEVICE_TOKEN)，App 引导跳转配对页「更换 Wi-Fi」模式
+   */
+  const ownerGuard = familyStore
+    ? requireFamilyToken(familyStore, { requireOwner: true })
+    : (_req, _res, next) => next();
+
+  router.post('/device/open-provision', ownerGuard, (_req, res) => {
+    const sent = typeof wsBridge.sendCommandToEsp32 === 'function'
+      && wsBridge.sendCommandToEsp32('open_provision');
+    if (!sent) {
+      throw new ApiError(
+        503,
+        '设备当前离线，请等待设备自动开启配网窗口或按住设备 BOOT 键 3 秒',
+        'DEVICE_OFFLINE',
+      );
+    }
+    ok(res, { sent: true, windowSec: 300 });
   });
 
   return router;
