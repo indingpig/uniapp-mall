@@ -144,6 +144,10 @@ static uint32_t s_btnDownAt = 0;
 static bool     s_windowActive = false;   // 配网窗口开关 (回绕安全: 判定用有符号差值)
 static uint32_t s_windowUntil = 0;        // 配网窗口截止时刻 (millis 回绕安全:
                                           // (int32_t)(now - until) >= 0 即到期)
+static bool     s_windowFromRemote = false;   // 远程指令开的窗: 未提交新配置前,
+                                              // 旧 WS 闪断重连不得误关 (onServerLinkState)
+static bool     s_provisionSubmitted = false; // 本次窗口内是否收到过凭据/配置提交
+static BleProvisionMode s_windowMode = BLE_PROV_CLOSED;  // 窗口模式 (超时重开判定)
 // GPIO0 防误触 (CH343 的 DTR/RTS 会把 GPIO0 钳低): 装填条件为「连续高电平
 // BTN_REARM_HIGH_MS」—— 单次采样不足以证明按键真的空闲, 上电瞬间的毛刺
 // 不会让判定永久生效; 被钳住期间永不装填, 解除钳制后须连续空闲 2s 才恢复。
@@ -153,15 +157,23 @@ static const uint32_t BTN_REARM_HIGH_MS = 2000;
 
 static void closeProvisionWindow() {
   s_windowActive = false;
-  bleProvisionSetEnabled(false);   // 内部已打 "[BLE] 配网窗口关闭, 停止广播"
+  s_windowFromRemote = false;
+  s_provisionSubmitted = false;
+  s_windowMode = BLE_PROV_CLOSED;
+  bleProvisionSetMode(BLE_PROV_CLOSED);   // 内部已打关闭日志
   led_off();
 }
 
-static void openProvisionWindow() {
+static void openProvisionWindow(BleProvisionMode mode = BLE_PROV_OPEN, bool fromRemote = false) {
   s_windowActive = true;
   s_windowUntil = millis() + PROVISION_WINDOW_MS;
-  bleProvisionSetEnabled(true);
-  Serial.printf("[Provision] 配网窗口开启 %lu 分钟\n",
+  s_windowFromRemote = fromRemote;
+  s_provisionSubmitted = false;
+  s_windowMode = mode;
+  bleProvisionSetMode(mode);
+  Serial.printf("[Provision] 配网窗口开启 (mode=%s, remote=%d, %lu 分钟)\n",
+                mode == BLE_PROV_AUTO ? "AUTO受信任窗(提交须验令牌)" : "OPEN全开放",
+                fromRemote ? 1 : 0,
                 (unsigned long)(PROVISION_WINDOW_MS / 60000UL));
 }
 
@@ -204,7 +216,9 @@ static void bootButtonLoop() {
     s_btnHighSince = now;
     Serial.printf("[Btn] release, held %lu ms\n", (unsigned long)held);
     if (held >= BOOT_HOLD_WINDOW_MS) {
-      openProvisionWindow();
+      // 显式全开放窗 (物理在场背书): 若此前是失联自动开的受信任窗 (AUTO),
+      // 按键把它升级成 OPEN —— 全新手机 (无 DEVICE_TOKEN) 也能配网
+      openProvisionWindow(BLE_PROV_OPEN, false);
     }
     return;
   }
@@ -267,12 +281,26 @@ void onWifiStatus(const char* status) {
   }
 }
 
-// BLE 收到完整 WiFi 凭据 → 交给 WiFi 模块连接
+// WiFi 自动选网无已知网可用 (连续扫描无命中 / 已存候选全部连失败) → 自动开启
+// 受信任配网窗 (BLE_PROV_AUTO: 提交须验 DEVICE_TOKEN, 陌生手机无法篡改)。
+// 双守门: BLE 会话中不开 (会切窗模式重置会话鉴权态, 且用户本就在操作, 看得到
+// App 报错); 已有窗口开着不开 (BOOT/远程开的窗优先, 不降级)
+void onWifiNoKnownAp() {
+  if (isFactoryState()) return;
+  if (bleProvisionIsConnected()) return;
+  if (s_windowActive) return;
+  Serial.println("[Provision] 未发现已知 WiFi, 自动开启受信任 BLE 配网窗 (5 分钟)");
+  openProvisionWindow(BLE_PROV_AUTO, false);
+}
+
+// BLE 收到完整 WiFi 凭据 → 交给 WiFi 模块连接 (经 bleProvisionLoop 转发,
+// 不在 BT 任务执行 —— 见 ble_provision.cpp s_credsPending)
 void onCredentialsReceived(const String& ssid, const String& pass) {
   // 配网成功即置「监听开」偏好并持久化 (用户确认的产品策略: 新配网设备默认监护)
   s_provisioned = true;
   s_inferWanted = true;
   persistInferWanted();
+  if (s_windowActive) s_provisionSubmitted = true;
   wifiConnectBegin(ssid, pass);
 }
 
@@ -280,6 +308,7 @@ void onCredentialsReceived(const String& ssid, const String& pass) {
 // (BLE 写回调经 s_serverReloadPending 原子标志转发, 见 ble_provision.cpp)
 void onServerConfigOnly() {
   s_provisioned = true;
+  if (s_windowActive) s_provisionSubmitted = true;
   if (wifiIsConnected()) {
     // 先报 wifi_connected 让 App 拿到精确阶段 —— 之后服务器连不上/401 时
     // 分层提示是「服务器问题」而非笼统超时
@@ -306,6 +335,12 @@ void onServerCmd(const char* cmd) {
     Serial.printf("[Cmd] 监听偏好持久化: %s\n", s_inferWanted ? "开" : "关");
     if (s_inferWanted) startListening();
     else stopListening();
+  } else if (strcmp(cmd, "open_provision") == 0) {
+    // 场景 C (在线一键换网): owner 经 App 远程开窗。走 BLE_PROV_AUTO 而非
+    // OPEN —— 无物理接触背书的窗, 提交换网须校验 DEVICE_TOKEN, 防 BLE 范围
+    // 内陌生人借窗劫持/覆写令牌; owner 的 App 缓存令牌自动通过, 零体验差异
+    Serial.println("[Cmd] 收到远程指令: 开启受信任配网窗口");
+    openProvisionWindow(BLE_PROV_AUTO, true);
   } else {
     Serial.printf("[Cmd] 未知指令: %s\n", cmd);
   }
@@ -316,7 +351,11 @@ void onServerLinkState(bool connected) {
   bleProvisionUpdateStatus(connected ? BLE_STATUS_SERVER_CONNECTED
                                      : BLE_STATUS_WIFI_CONNECTED);
   if (connected) {
-    closeProvisionWindow();
+    // 远程开的窗 (s_windowFromRemote) 在尚未提交新配置前不关:
+    // 旧 WS 闪断重连会再触发本回调, 无条件关窗会把刚开的窗误杀
+    if (!s_windowFromRemote || s_provisionSubmitted) {
+      closeProvisionWindow();
+    }
     startListening();   // 配网闭环即恢复推理, 不等 App 断开 BLE (常开)
   }
 }
@@ -390,8 +429,8 @@ void setup() {
 
   printHeap("boot");
 
-  // WiFi 模块 (读取 NVS 自动重连)
-  wifiConnectInit(onWifiStatus);
+  // WiFi 模块 (多凭据库自动选网; 无已知网时回调自动开受信任配网窗)
+  wifiConnectInit(onWifiStatus, onWifiNoKnownAp);
 
   // BLE 配网模块 (WiFi 凭据 + 服务器地址写入并持久化)
   bleProvisionInit(deviceName);
@@ -403,7 +442,7 @@ void setup() {
   // 才收口, server 连不上时 BLE 写入口/广播会无限期敞开 (2026-11-11 真机抓到:
   // server 不可达的已配网设备持续广播, /setserver 门控也被架空)
   if (isFactoryState()) {
-    openProvisionWindow();
+    openProvisionWindow(BLE_PROV_OPEN, false);
   } else {
     closeProvisionWindow();
   }
@@ -447,15 +486,22 @@ void loop() {
   bootButtonLoop();
 
   // 配网窗口超时 (回绕安全: 有符号差值判定, 原 millis() >= s_windowUntil 在
-  // 49.7 天回绕点会让窗口永久关闭/闪烁异常)
+  // 49.7 天回绕点会让窗口永久关闭/闪烁异常)。
+  // 超时一律直接关窗 (2026-11-30 复审定稿, 不做自动续期): 出厂态仍会以 LED
+  // 慢闪表明待配网, 重开窗走 BOOT 3s —— 自动续期会让断网设备在婴儿房彻夜
+  // 快闪, 且远程 AUTO 窗可能在断网态被无谓续期
   if (s_windowActive && (int32_t)(millis() - s_windowUntil) >= 0) {
     closeProvisionWindow();
   }
   // LED 状态与配网窗口同步 (2026-11-29): 采集 WS 客户端接入后 collect_server
   // 会直接 bleProvisionSetEnabled(false) 关窗停广播 —— 但这里 s_windowActive
-  // 仍为 true, LED 会继续快闪误导。检测到窗口被采集会话收走即同步熄灭
+  // 仍为 true, LED 会继续快闪误导。检测到窗口被采集会话收走即同步熄灭并清
+  // 窗口标记 (与 closeProvisionWindow 同一套复位, 防远程窗标记残留跨窗口生效)
   if (s_windowActive && !bleProvisionIsEnabled()) {
     s_windowActive = false;
+    s_windowFromRemote = false;
+    s_provisionSubmitted = false;
+    s_windowMode = BLE_PROV_CLOSED;
     led_off();
   }
   if (s_windowActive) {
