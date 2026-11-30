@@ -214,15 +214,17 @@ static bool wsHandleIncoming(WiFiClient& c) {
 }
 
 /* ================================================================== */
-/*  物理存在门禁 (2026-11-29 安全加固)                                    */
-/*  采集服务只允许在「出厂态 / 配网窗口开着」时被局域网访问 —— 与 BLE 凭据  */
-/*  写入同一条信任边界 (物理按键开窗 = 人在设备旁)。已配网且窗口关闭后,     */
-/*  任何局域网探测 (页面/写入/推流) 一律 403。/rms 例外: 已授权建立的采集   */
-/*  WS 会话期间电平表仍可用 (App 采集页要实时显示), 平时照样拒绝           */
+/*  物理存在门禁 (2026-11-29 安全加固; 2026-11-30 收窄到 OPEN 窗)          */
+/*  采集服务只允许在「出厂态 / 全开放配网窗 (OPEN)」时被局域网访问 —— 与   */
+/*  BLE 凭据写入同一条信任边界 (物理按键开窗 = 人在设备旁)。失联自动开窗/  */
+/*  远程指令开的受信任窗 (AUTO) 无物理在场背书, 不放行局域网明文通道。     */
+/*  已配网且窗口关闭后, 任何局域网探测 (页面/写入/推流) 一律 403。/rms 例外: */
+/*  已授权建立的采集 WS 会话期间电平表仍可用 (App 采集页要实时显示), 平时  */
+/*  照样拒绝                                                              */
 /* ================================================================== */
 
 static bool isCollectWindowOpen() {
-  return !wifiHasSavedCredentials() || bleProvisionIsEnabled();
+  return !wifiHasSavedCredentials() || bleProvisionGetMode() == BLE_PROV_OPEN;
 }
 
 static void sendForbidden(WiFiClient& c) {
@@ -283,8 +285,8 @@ static String queryParam(const String& query, const char* key) {
  * 仅未配网态 / 配网窗口期开放 (改进点 3+7 运行时侧): 已配网设备的改指向
  * 收敛到 BOOT 短按 3s + App 重配网, 防 LAN 内任意主机改地址 */
 static void handleSetServer(WiFiClient& c, const String& query) {
-  if (wifiHasSavedCredentials() && !bleProvisionIsEnabled()) {
-    Serial.println("[SetServer] rejected: 已配网且窗口未开");
+  if (wifiHasSavedCredentials() && bleProvisionGetMode() != BLE_PROV_OPEN) {
+    Serial.println("[SetServer] rejected: 已配网且全开放窗未开 (AUTO/CLOSED 均不放行)");
     sendJson(c, "{\"ok\":false,\"err\":\"not_allowed\"}");
     return;
   }
