@@ -129,18 +129,32 @@ async function onPushNotifyChange() {
   uni.showToast({ title: '需在系统设置中允许通知后再开启', icon: 'none' });
 }
 
+/** 哭声提醒请求进行中：禁用开关防并发（旧失败回滚盖掉新状态） */
+const cryAlertSaving = ref(false);
+/** 请求序号：仅最新一次请求允许回滚，防旧请求迟到失败误回滚 */
+let cryAlertSeq = 0;
+
 /**
  * 哭声提醒（设备级总闸，仅所有者可见，设计规范 v1.1.38）：
  * 开关切服务端 /api/baby/settings（失败回滚 + toast），同时同步本地偏好
  * （设备详情页监测设置卡同读一份）。不受「推送通知」关闭联动置灰。
  */
 function onCryAlertChange() {
+  if (cryAlertSaving.value)
+    return;
   const next = settings.value.cryAlert;
+  const seq = ++cryAlertSeq;
+  cryAlertSaving.value = true;
   persistSettings();
   updateDeviceSettings({ cryAlertEnabled: next }).catch((e) => {
+    if (seq !== cryAlertSeq)
+      return;
     settings.value.cryAlert = !next;
     persistSettings();
     uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  }).finally(() => {
+    if (seq === cryAlertSeq)
+      cryAlertSaving.value = false;
   });
 }
 
@@ -463,10 +477,11 @@ onBeforeUnmount(() => {
               <text class="row-title text-main block">哭声提醒</text>
               <text class="row-desc text-secondary block">关闭后设备检测到哭闹不再通知任何人</text>
             </view>
-            <AppSwitch v-model="settings.cryAlert" @change="onCryAlertChange" />
+            <AppSwitch v-model="settings.cryAlert" :disabled="cryAlertSaving" @change="onCryAlertChange" />
           </view>
-          <!-- 离线警告推送：推送通知关闭时整行置灰（开关禁用，不改存储原值） -->
-          <view class="row" :class="{ 'row--disabled': !pushNotifySwitch }">
+          <!-- 离线警告推送：推送通知关闭时置灰（开关禁用，不改存储原值）。
+               置灰只作用文案区：整行 opacity 会与开关禁用态自带的 0.5 叠乘成 0.225 过暗 -->
+          <view class="row" :class="{ 'row--dim-body': !pushNotifySwitch }">
             <view class="row-body flex-1">
               <text class="row-title text-main block">离线警告推送</text>
               <text class="row-desc text-secondary block">关闭后不再接收设备离线提醒</text>
@@ -582,8 +597,10 @@ page {
   padding: 0 rpx(12);
   background-color: $color-amber-soft;
 
-  // 琥珀圆 + 白色竖线/圆点感叹号（纯 CSS，同 27 页 off 态白横线的实现口径）
+  // 琥珀圆 + 白色竖线/圆点感叹号（纯 CSS，同 27 页 off 态白横线的实现口径）；
+  // gap 让竖线与圆点分离，无间距会粘连成一条竖线
   &__badge {
+    gap: rpx(2);
     width: rpx(14);
     height: rpx(14);
     background-color: $color-amber;
@@ -631,9 +648,14 @@ page {
     justify-content: center;
   }
 
-  // 置灰行（D-01 已配对的「添加新设备」/ 推送通知关闭时的「离线警告推送」）：
-  // 仅降透明度，不裁剪触控外的内容
+  // 置灰行（D-01 已配对的「添加新设备」）：仅降透明度，不裁剪触控外的内容
   &--disabled {
+    opacity: 0.45;
+  }
+
+  // 含禁用开关的置灰行（推送通知关闭时的「离线警告推送」）：透明度只作用于
+  // 文案区，开关自身的 switch--disabled(0.5) 独立生效——两者叠乘会过暗
+  &--dim-body .row-body {
     opacity: 0.45;
   }
 }
