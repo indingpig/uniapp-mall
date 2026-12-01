@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { MonitorSettings } from '@/utils/monitorSettings';
 import { onShow } from '@dcloudio/uni-app';
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import { getIcon } from '@/utils/icons';
 import {
   isIgnoringBatteryOptimizations,
@@ -30,18 +30,53 @@ const batteryWhitelisted = ref(true);
 /** 前台服务实时状态：onShow / 开关切换后重查 */
 const keepAliveRunning = ref(false);
 
+/** 启动过渡态（审查修复）：开启/重启服务到重查落定之间按乐观运行态展示，
+ *  否则 keepAlive 已翻 true 而 keepAliveRunning 还没重查的 300ms 里会被
+ *  误算成 interrupted——状态卡闪琥珀告警 + 底部弹出「重新开启守护」CTA */
+const guardPending = ref(false);
+
+/** 重查定时器句柄：重复切换先清旧的，卸载时兜底清理 */
+let guardRecheckTimer: ReturnType<typeof setTimeout> | null = null;
+
 /** 三态：off（用户未开启）/ running / interrupted（开启但服务被系统清理） */
 const guardState = computed<'off' | 'running' | 'interrupted'>(() => {
   if (!settings.value.keepAlive)
     return 'off';
+  if (guardPending.value)
+    return 'running';
   return keepAliveRunning.value ? 'running' : 'interrupted';
 });
 
+/** 延迟重查服务真实运行态并结束过渡态（每次触发前清掉未决的旧定时器） */
+function scheduleRunningRecheck(onSettled?: () => void) {
+  if (guardRecheckTimer)
+    clearTimeout(guardRecheckTimer);
+  guardRecheckTimer = setTimeout(() => {
+    guardRecheckTimer = null;
+    keepAliveRunning.value = isKeepAliveRunning();
+    guardPending.value = false;
+    onSettled?.();
+  }, 300);
+}
+
+/** 立即落定：清掉未决定时器与过渡态（onShow 重查 / 卸载清理共用） */
+function cancelRunningRecheck() {
+  if (guardRecheckTimer) {
+    clearTimeout(guardRecheckTimer);
+    guardRecheckTimer = null;
+  }
+  guardPending.value = false;
+}
+
 function refreshAll() {
+  // 回页即以真实状态落定，作废未决的乐观过渡（防止过期乐观态掩盖真实中断）
+  cancelRunningRecheck();
   settings.value = loadMonitorSettings();
   batteryWhitelisted.value = isIgnoringBatteryOptimizations();
   keepAliveRunning.value = isKeepAliveRunning();
 }
+
+onBeforeUnmount(cancelRunningRecheck);
 
 onShow(refreshAll);
 
@@ -49,35 +84,36 @@ onShow(refreshAll);
 /*  操作                                                                */
 /* ------------------------------------------------------------------ */
 
-/** 后台保活开关：启停前台服务 + 持久化，切完立即重查运行态（右值即时翻转） */
+/** 后台保活开关：启停前台服务 + 持久化，乐观置位 + 过渡态防误报，重查后落定 */
 function onKeepAliveChange() {
   persistMonitorSettings(settings.value);
   if (settings.value.keepAlive) {
     startKeepAlive();
-    setTimeout(() => {
-      keepAliveRunning.value = isKeepAliveRunning();
-    }, 300);
+    keepAliveRunning.value = true;
+    guardPending.value = true;
+    scheduleRunningRecheck();
   }
   else {
     stopKeepAlive();
-    setTimeout(() => {
-      keepAliveRunning.value = isKeepAliveRunning();
-    }, 300);
+    keepAliveRunning.value = false;
+    // 关闭时三态必为 off，无 interrupted 误报风险，直接落定即可
+    cancelRunningRecheck();
   }
 }
 
-/** 中断态主 CTA「重新开启守护」：拉起服务 → 短延迟重查 → Toast 反馈 */
+/** 中断态主 CTA「重新开启守护」：拉起服务 → 乐观运行态 → 重查落定 → Toast 反馈 */
 function onRestartGuard() {
   settings.value.keepAlive = true;
   persistMonitorSettings(settings.value);
   startKeepAlive();
-  setTimeout(() => {
-    keepAliveRunning.value = isKeepAliveRunning();
+  keepAliveRunning.value = true;
+  guardPending.value = true;
+  scheduleRunningRecheck(() => {
     uni.showToast({
       title: keepAliveRunning.value ? '守护已重新开启' : '已发起守护，请留意通知栏状态',
       icon: 'none',
     });
-  }, 300);
+  });
 }
 
 /** 电池优化白名单行：发起系统确认框（已豁免时系统无弹窗），onShow 回来后重查 */
@@ -141,7 +177,7 @@ function goBack() {
           <!-- off 态：库内无 minus 图标，白横线用纯 CSS 绘制（v1.1.38 ④） -->
           <view v-else class="status-circle__bar" />
         </view>
-        <view class="status-body flex flex-col ml-3 min-w-0">
+        <view class="status-body flex flex-col ml-3 min-w-0 gap-1">
           <text
             class="status-title font-semibold block"
             :class="{
@@ -152,7 +188,7 @@ function goBack() {
           >
             {{ guardState === 'running' ? '守护运行中' : (guardState === 'interrupted' ? '守护已中断' : '守护已关闭') }}
           </text>
-          <text class="status-desc text-secondary block mt-1">
+          <text class="status-desc text-secondary block">
             {{ guardState === 'running'
               ? '锁屏后仍能收到哭声提醒，无需保持应用在前台'
               : (guardState === 'interrupted'
@@ -290,8 +326,10 @@ page {
     height: rpx(32);
   }
 
-  // 中断态：琥珀实心圆 + 白色竖线/圆点感叹号（纯 CSS，同 05 提示条徽章口径）
+  // 中断态：琥珀实心圆 + 白色竖线/圆点感叹号（纯 CSS，同 05 提示条徽章口径）；
+  // gap 让竖线与圆点分离，无间距会粘连成一条竖线
   &__exclaim {
+    gap: rpx(3);
     width: rpx(32);
     height: rpx(32);
     background-color: $color-amber;
