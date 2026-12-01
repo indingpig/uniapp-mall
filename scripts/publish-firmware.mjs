@@ -82,17 +82,24 @@ console.log(`[1/4] 编译生产固件 (baby_cry_detector_prod, FW_VERSION=${args
 const OVERRIDE_FILE = join(ROOT, 'platformio_override_publish.ini');
 const pio = findPio();
 writeFileSync(OVERRIDE_FILE, `[firmware]\nversion = ${args.version}\n`);
-const build = spawnSync(pio, ['run', '-e', 'baby_cry_detector_prod'], {
-  cwd: ROOT, stdio: 'inherit',
-});
-const buildFailed = build.status !== 0;
+let buildOk = false;
 try {
-  existsSync(OVERRIDE_FILE) && rmSync(OVERRIDE_FILE);
-} catch {
-  // 清理失败无害（gitignored）
+  const build = spawnSync(pio, ['run', '-e', 'baby_cry_detector_prod'], {
+    cwd: ROOT, stdio: 'inherit',
+  });
+  buildOk = build.status === 0;
+  if (!buildOk) {
+    console.error('❌ 固件编译失败');
+  }
+} finally {
+  // 审查 P1: 编译成败都要清掉发布覆盖文件, 不给下次本地构建留脏注入
+  try {
+    rmSync(OVERRIDE_FILE, { force: true });
+  } catch {
+    // 清理失败无害（已 gitignore）
+  }
 }
-if (buildFailed) {
-  console.error('❌ 固件编译失败');
+if (!buildOk) {
   process.exit(1);
 }
 const binPath = join(ROOT, '.pio/build/baby_cry_detector_prod/firmware.bin');
@@ -152,7 +159,10 @@ if (!OTA_SSH_HOST || !OTA_REMOTE_DIR) {
   process.exit(1);
 }
 const scpDest = `${OTA_SSH_USER ? `${OTA_SSH_USER}@` : ''}${OTA_SSH_HOST}`;
-const sshPortArgs = OTA_SSH_PORT ? ['-P', OTA_SSH_PORT] : [];
+// 端口参数大小写有别 (审查 P1): ssh 用小写 -p, scp 用大写 -P——此前混用导致
+// 自定义端口的发布目标连接失败
+const sshPortArgs = OTA_SSH_PORT ? ['-p', OTA_SSH_PORT] : [];
+const scpPortArgs = OTA_SSH_PORT ? ['-P', OTA_SSH_PORT] : [];
 const remotePath = (name) => `${OTA_REMOTE_DIR}/${name}`;
 
 function run(cmd, cmdArgs, label) {
@@ -168,11 +178,11 @@ function run(cmd, cmdArgs, label) {
 
 console.log('[4/4] 原子上传（先 tmp 后 mv，设备永读不到半成品）...');
 run('ssh', [...sshPortArgs, scpDest, `mkdir -p '${OTA_REMOTE_DIR}'`], 'ssh mkdir -p');
-run('scp', [...sshPortArgs, binTmp, `${scpDest}:${remotePath(`${manifest.file}.tmp`)}`], 'scp 固件.tmp');
+run('scp', [...scpPortArgs, binTmp, `${scpDest}:${remotePath(`${manifest.file}.tmp`)}`], 'scp 固件.tmp');
 run('ssh', [...sshPortArgs, scpDest, `mv '${remotePath(`${manifest.file}.tmp`)}' '${remotePath(manifest.file)}'`], 'ssh mv 固件');
-run('scp', [...sshPortArgs, manifestTmp, `${scpDest}:${remotePath('manifest.json.tmp')}`], 'scp manifest.tmp');
+run('scp', [...scpPortArgs, manifestTmp, `${scpDest}:${remotePath('manifest.json.tmp')}`], 'scp manifest.tmp');
 run('ssh', [...sshPortArgs, scpDest, `mv '${remotePath('manifest.json.tmp')}' '${remotePath('manifest.json')}'`], 'ssh mv manifest');
-// 服务端以专用用户跑 Node 时需要可读（RackNerd 布局: User=babycry）
+// 服务端以专用（非 root）用户跑 Node 时需要可读，按实际部署布局调整用户名
 run('ssh', [...sshPortArgs, scpDest, `chown -R babycry:babycry '${OTA_REMOTE_DIR}' 2>/dev/null; true`], 'ssh chown (尽力)');
 
 console.log('');

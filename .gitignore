@@ -24,7 +24,7 @@ dist
 .pio/
 # 各开发机的本地平台路径覆盖（platformio.ini 经 extra_configs 通配引入,
 # 不存在也不报错; 示例见 platformio_override.ini.example）
-platformio_override.ini
+platformio_override*.ini
 /uniapp/dist/
 # pioarduino(3.x 平台) 会把 .ino 预处理产物丢进源码目录, 勿提交（且文件名会
 # 撞 build_src_filter 的 +<xxx.ino*> 模式）
