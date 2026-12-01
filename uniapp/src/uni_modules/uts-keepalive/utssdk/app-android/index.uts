@@ -89,7 +89,11 @@ class KeepAliveService extends Service implements Runnable {
     h.postDelayed(this, CHECK_INTERVAL_MS);
   }
 
-  override onStartCommand(intent : Intent, flags : Int, startId : Int) : Int {
+  // intent 必须声明可空：START_STICKY 重建时系统投递 null intent，非空声明会被
+  // Kotlin 参数判空 intrinsic 判崩（2026-11-24 logcat 实证：进程被杀后系统调度
+  // 重启，onStartCommand 连续 NPE「parameter intent is null」，拉活路径失效）。
+  // 本方法不依赖 intent 内容（重建只恢复常驻通知），判空仅防崩溃，勿改回非空。
+  override onStartCommand(intent : Intent | null, flags : Int, startId : Int) : Int {
     // START_STICKY：极端场景进程被回收后系统尽量重建服务。重建只恢复常驻通知，
     // JS 运行时不会自动恢复——心跳随之失效，通知会在 90s 后自行改写成
     // 「监护已中断」，用户点通知回到 App 时 onLaunch 重新拉起全链路。
