@@ -134,17 +134,31 @@ function onSettingChange() {
   persistMonitorSettings(settings.value);
 }
 
+/** 哭声提醒请求进行中：禁用开关防并发（旧失败回滚盖掉新状态） */
+const cryAlertSaving = ref(false);
+/** 请求序号：仅最新一次请求允许回滚，防旧请求迟到失败误回滚 */
+let cryAlertSeq = 0;
+
 /**
  * 哭声提醒（设备级总闸，v1.1.38）：与 05 设置页同一服务端真值——
  * 拨动即调 /api/baby/settings，失败回滚 + toast；本地偏好同步落盘
  */
 function onCryAlertChange() {
+  if (cryAlertSaving.value)
+    return;
   const next = settings.value.cryAlert;
+  const seq = ++cryAlertSeq;
+  cryAlertSaving.value = true;
   persistMonitorSettings(settings.value);
   updateDeviceSettings({ cryAlertEnabled: next }).catch((e) => {
+    if (seq !== cryAlertSeq)
+      return;
     settings.value.cryAlert = !next;
     persistMonitorSettings(settings.value);
     uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  }).finally(() => {
+    if (seq === cryAlertSeq)
+      cryAlertSaving.value = false;
   });
 }
 
@@ -356,7 +370,7 @@ function onLeaveTap() {
         <view class="row">
           <text class="row-title text-main">哭声提醒</text>
           <view class="flex-1" />
-          <AppSwitch v-model="settings.cryAlert" @change="onCryAlertChange" />
+          <AppSwitch v-model="settings.cryAlert" :disabled="cryAlertSaving" @change="onCryAlertChange" />
         </view>
         <view class="row">
           <text class="row-title text-main">状态变化提醒</text>
