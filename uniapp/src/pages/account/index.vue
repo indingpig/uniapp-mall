@@ -78,9 +78,18 @@ function refreshOverview() {
       if (data.phoneMasked && owner && !owner.phoneMasked) {
         updateLocalOwnerPhone(data.phoneMasked);
       }
+      // 多端称呼同步（审查修复）：另一台设备改过称呼 → 本机缓存与页面跟进
+      if (data.ownerName && data.ownerName !== accountName.value) {
+        accountName.value = data.ownerName;
+        updateLocalOwnerName(data.ownerName);
+      }
     }
     else if (data.self) {
       joinedAt.value = data.self.joinedAt;
+      if (data.self.name && data.self.name !== accountName.value) {
+        accountName.value = data.self.name;
+        updateLocalMemberName(data.self.name);
+      }
     }
   }).catch(() => {
     // 拉取失败保持本地值（页面数据本就来自本地缓存兜底）
@@ -142,6 +151,8 @@ function pickQuickName(qn: string) {
 
 /** 保存称呼：去空白校验非空 ≤12；无变化直接关；有变化调接口 → 同步本地 → 刷新 */
 function submitNameDialog() {
+  if (nameDialog.submitting)
+    return;
   const name = nameDialog.name.trim();
   if (!name) {
     nameDialog.error = '请输入称呼';
@@ -152,15 +163,16 @@ function submitNameDialog() {
     return;
   }
   nameDialog.submitting = true;
-  updateProfileName(name).then(() => {
-    // 本地缓存同步（响应式）：设置页账号行 / 成员列表由各自页面 onShow 刷新
+  updateProfileName(name).then((res) => {
+    // 以服务端返回的称呼为准（sanitizeName 收敛 ≤12 字后的真值）回写页面与本地缓存
+    const finalName = res?.name || name;
     if (isOwner.value) {
-      updateLocalOwnerName(name);
+      updateLocalOwnerName(finalName);
     }
     else {
-      updateLocalMemberName(name);
+      updateLocalMemberName(finalName);
     }
-    accountName.value = name;
+    accountName.value = finalName;
     nameDialog.submitting = false;
     nameDialog.visible = false;
     uni.showToast({ title: '称呼已更新', icon: 'none' });
@@ -268,9 +280,9 @@ function goFamilyShare() {
           <view class="identity__avatar rounded-full flex items-center justify-center shrink-0">
             <text class="identity__initial block">{{ avatarInitial(accountName || '家') }}</text>
           </view>
-          <view class="identity__main flex flex-col ml-3 min-w-0">
+          <view class="identity__main flex flex-col ml-3 min-w-0 gap-1">
             <text class="identity__name text-main font-bold block">{{ accountName || (isOwner ? '所有者' : '家庭成员') }}</text>
-            <view class="identity__badge rounded-pill mt-1 self-start">
+            <view class="identity__badge rounded-pill self-start">
               <text class="identity__badge-text block">{{ roleBadgeText }}</text>
             </view>
           </view>
@@ -361,10 +373,11 @@ function goFamilyShare() {
           />
         </view>
         <view class="dialog__actions">
-          <AppButton variant="secondary" size="quick" :disabled="pwdDialog.submitting" @tap="closePwdDialog">
+          <!-- flex-1 打在组件宿主上：mp-weixin 自定义组件宿主层吃不到 :deep，需直接挂类 -->
+          <AppButton class="flex-1" variant="secondary" size="quick" :disabled="pwdDialog.submitting" @tap="closePwdDialog">
             取消
           </AppButton>
-          <AppButton size="quick" :disabled="pwdDialog.submitting" @tap="submitPwdDialog">
+          <AppButton class="flex-1" size="quick" :disabled="pwdDialog.submitting" @tap="submitPwdDialog">
             {{ pwdDialog.submitting ? '保存中…' : '保存' }}
           </AppButton>
         </view>
@@ -403,10 +416,10 @@ function goFamilyShare() {
           </view>
         </view>
         <view class="dialog__actions">
-          <AppButton variant="secondary" size="quick" :disabled="nameDialog.submitting" @tap="closeNameDialog">
+          <AppButton class="flex-1" variant="secondary" size="quick" :disabled="nameDialog.submitting" @tap="closeNameDialog">
             取消
           </AppButton>
-          <AppButton size="quick" :disabled="nameDialog.submitting" @tap="submitNameDialog">
+          <AppButton class="flex-1" size="quick" :disabled="nameDialog.submitting" @tap="submitNameDialog">
             {{ nameDialog.submitting ? '保存中…' : '保存' }}
           </AppButton>
         </view>
@@ -600,10 +613,8 @@ page {
     gap: rpx(10);
     width: 100%;
     margin-top: rpx(20);
-
-    :deep(.app-btn) {
-      flex: 1;
-    }
+    // 双按钮等宽由各 AppButton 上的 flex-1 原子类承担（mp-weixin 宿主层
+    // 吃不到 :deep(.app-btn)，scoped 穿透在自定义组件上不可靠）
   }
 }
 
