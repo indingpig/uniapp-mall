@@ -103,6 +103,8 @@ describe('OTA otaStore 单元 · manifest 校验与版本比对', () => {
     assert.equal(m.notes, '支持远程 OTA 升级');
   });
 
+  // 语义（2026-12-01 修订）：校验失败一律安全降级为 null「视为未部署固件」
+  // 而非上抛——发版半成品绝不能带瘫 /device 等只读接口；负缓存防警告刷屏
   const badCases = [
     ['version 非语义化版本', { version: '1.0', file: 'baby_cry_detector-1.1.0.bin', sha256: 'a'.repeat(64) }],
     ['file 路径穿越 ..', { version: '1.1.1', file: '../evil.bin', sha256: 'a'.repeat(64) }],
@@ -114,34 +116,24 @@ describe('OTA otaStore 单元 · manifest 校验与版本比对', () => {
   for (const [name, patch] of badCases) {
     it(`manifest 校验拒绝：${name}`, () => {
       writeCase(badCases.findIndex(([n]) => n === name) + 7, patch);
-      assert.throws(
-        () => otaStore.getManifest(),
-        (err) => err.code === 'OTA_MANIFEST_INVALID',
-        `expected OTA_MANIFEST_INVALID for ${name}`,
-      );
+      assert.equal(otaStore.getManifest(), null, `expect null for ${name}`);
     });
   }
 
-  it('size 与磁盘文件不一致 → 拦截（发版半成品）', () => {
+  it('size 与磁盘文件不一致 → 安全降级 null（发版半成品）', () => {
     const bin = Buffer.alloc(4096, 0xcd);
     writeFileSync(join(unitDir, 'mismatch-1.1.1.bin'), bin);
     writeFileSync(join(unitDir, 'manifest.json'), JSON.stringify({
       version: '1.1.1', file: 'mismatch-1.1.1.bin', size: bin.length + 1, sha256: 'a'.repeat(64),
     }));
-    assert.throws(
-      () => otaStore.getManifest(),
-      (err) => err.code === 'OTA_MANIFEST_INVALID',
-    );
+    assert.equal(otaStore.getManifest(), null);
   });
 
-  it('manifest.json 指向不存在的 bin → 报错（发版脚本半成品被拦截）', () => {
+  it('manifest.json 指向不存在的 bin → 安全降级 null（发版脚本半成品）', () => {
     writeFileSync(join(unitDir, 'manifest.json'), JSON.stringify({
       version: '1.1.2', file: 'ghost-1.1.2.bin', size: 100, sha256: 'a'.repeat(64),
     }));
-    assert.throws(
-      () => otaStore.getManifest(),
-      (err) => err.code === 'ENOENT' || err.code === 'OTA_MANIFEST_INVALID',
-    );
+    assert.equal(otaStore.getManifest(), null);
   });
 
   it('getAvailableUpdate：空/非法版本不误报，仅更高版本返回清单', () => {

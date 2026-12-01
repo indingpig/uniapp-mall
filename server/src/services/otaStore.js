@@ -71,7 +71,14 @@ function validateManifestFields(raw) {
 /**
  * 读取当前固件清单。以 manifest.json + .bin 的 mtime 做缓存键：
  * 发布脚本 scp 原子 mv 后 mtime 变化即自动刷新，发版无需重启 Node。
- * @returns {object|null} 无 manifest（未发过版）时返回 null
+ *
+ * 校验失败（字段非法/文件缺失/大小不符）一律**安全降级为 null 并 console.warn
+ * 暴露原因**——绝不上抛：2026-12-01 篡改验收实测，发版半成品若让 getManifest
+ * 抛错，/device 等只读接口会跟着 500，App 设备页直接瘫掉。「无可用固件」
+ * 才是读取路径的安全姿态；下载路由对 null 同样 404，不会流出坏镜像。
+ * 负缓存按 cacheKey 记住校验失败，防无效 manifest 反复刷警告日志。
+ *
+ * @returns {object|null} 未发过版或 manifest 无效时返回 null
  */
 export function getManifest() {
   const manifestPath = join(FIRMWARE_DIR, 'manifest.json');
@@ -88,22 +95,29 @@ export function getManifest() {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new ApiError(500, 'manifest.json 不是合法 JSON', 'OTA_MANIFEST_INVALID');
+    console.warn('[OtaStore] manifest.json 不是合法 JSON，视为未部署固件');
+    manifestCache = null;
+    return null;
   }
   const cacheKey = `${manifestStat.mtimeMs}:${manifestStat.size}`;
   if (manifestCache && manifestCache.cacheKey === cacheKey) {
-    return manifestCache.manifest;
+    return manifestCache.manifest;   // 命中（含校验失败的负缓存）
   }
-  const fields = validateManifestFields(parsed);
-  // .bin 的 stat 每次重读：防止 manifest 未变但 bin 被换（虽然发版脚本会一起换）；
-  // size 与磁盘实际不一致在此兜底拦截（发版半成品）
-  const binStat = statSync(join(FIRMWARE_DIR, fields.file));
-  if (binStat.size !== fields.size) {
-    throw new ApiError(500, 'manifest.size 与磁盘文件实际大小不一致', 'OTA_MANIFEST_INVALID');
+  try {
+    const fields = validateManifestFields(parsed);
+    // .bin 的 stat 每次重读：防止 manifest 未变但 bin 被换（虽然发版脚本会一起换）；
+    // size 与磁盘实际不一致在此兜底拦截（发版半成品）
+    const binStat = statSync(join(FIRMWARE_DIR, fields.file));
+    if (binStat.size !== fields.size) {
+      throw new ApiError(500, 'manifest.size 与磁盘文件实际大小不一致', 'OTA_MANIFEST_INVALID');
+    }
+    manifestCache = { cacheKey, manifest: fields };
+    return fields;
+  } catch (err) {
+    console.warn(`[OtaStore] manifest 无效（视为未部署固件）: ${err.message}`);
+    manifestCache = { cacheKey, manifest: null };
+    return null;
   }
-  const manifest = fields;
-  manifestCache = { manifest, cacheKey };
-  return manifest;
 }
 
 /* ---------------- 语义化版本比对 ---------------- */
