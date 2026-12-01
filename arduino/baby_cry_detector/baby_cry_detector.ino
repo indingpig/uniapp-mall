@@ -497,15 +497,23 @@ void loop() {
   }
   if (otaIsRunning()) {
     // 升级任务独占期: 主循环让路（成功路径以 restart 结尾不再回来）。
-    // 红线: loopTask 仍在 TWDT 名册上, early-return 必须先喂狗——原喂狗点
+    // 红线 1: loopTask 仍在 TWDT 名册上, early-return 必须先喂狗——原喂狗点
     // 在 loop() 末尾, 跳过即饿死 (2026-12-01 真机 TWDT panic, 下载 71% 处复位)
     esp_task_wdt_reset();
+    // 红线 2 (审查 P1): 让出 CPU 给同优先级的 otaTask——不 delay 会 100%
+    // 空转抢核, 拖慢下载/刷写
+    delay(50);
     return;
   }
   if (s_otaBleDisabled) {
     s_otaBleDisabled = false;
-    bleProvisionSetEnabled(true);    // 仅失败路径会走到这里（成功已 restart）
-    // 推理由 onServerLinkState(true)/30s 重试按既有路径自动恢复, 零人工介入
+    // 安全红线 (审查 P0): bleProvisionSetEnabled(true) 内部会切 BLE_PROV_OPEN
+    // 免令牌窗且无超时回收——已配网设备 OTA 失败后若无条件重开, 会永久暴露
+    // 免令牌配网面。仅出厂态恢复出厂窗; 已配网态保持关闭, 重配网走既有
+    // BOOT 3s 手势。推理由 onServerLinkState(true)/30s 重试自动恢复
+    if (isFactoryState()) {
+      bleProvisionSetEnabled(true);
+    }
   }
 
   // WiFi 连接状态机轮询

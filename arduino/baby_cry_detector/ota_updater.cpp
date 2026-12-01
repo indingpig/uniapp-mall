@@ -142,9 +142,10 @@ void otaRunPending() {
   s_pending = false;   // one-shot 交棒给任务
   s_taskRunning = true;
   if (xTaskCreate(&otaTaskEntry, "otaTask", 16 * 1024, nullptr, 1, nullptr) != pdPASS) {
-    // 任务栈分配失败 (内部堆吃紧): 放弃本次, 恢复常态
+    // 任务栈分配失败 (内部堆吃紧): otaFail 立即上报, 不等服务端 15s 超时
     s_taskRunning = false;
     Serial.println("[OTA] ERR: 任务创建失败 (内存不足), 任务作废");
+    otaFail("task_create_failed");
     return;
   }
   Serial.println("[OTA] 升级任务已拉起 (16KB 栈)");
@@ -160,8 +161,10 @@ static void otaExecute() {
   }
   if (collectServerIsClientActive()) {
     // 采集会话占着音频环形缓冲与 TLS 无关的堆, 硬抢会撕碎升级期内存预算;
-    // OTA 只由 owner 触发, 与采集并发属异常使用, 直接放弃本次任务
+    // OTA 只由 owner 触发, 与采集并发属异常使用。otaFail 立即上报, 不等服务
+    // 端 15s 超时误报成 device_no_response
     Serial.println("[OTA] ERR: 局域网采集会话进行中, 任务作废");
+    otaFail("collect_busy");
     return;
   }
   Serial.printf("[OTA] 开始升级 → %s (%u bytes), free=%u max=%u\n",
@@ -209,7 +212,8 @@ static void otaExecute() {
   Serial.printf("[OTA] 下载: %s\n", url.c_str());
 
   /* --- 建连 (与 server_link 同一套 TLS 口径, 严禁 setInsecure) --- */
-  const bool useTls = base.startsWith("wss://");
+  // 判 httpBase 而非 base: 兼容 wss:// 与配网直接写 https:// 两种口径
+  const bool useTls = httpBase.startsWith("https://");
   WiFiClient* client = nullptr;
   if (useTls) {
     s_otaTlsClient.setCACert(TLS_ROOT_CA_BUNDLE);   // 只存指针, 字面量 Flash 常驻
@@ -230,7 +234,9 @@ static void otaExecute() {
   http.addHeader("Authorization", "Bearer " + token);
   http.addHeader("Accept-Encoding", "identity");   // 防 gzip: Content-Length 必须是原始字节数
   http.addHeader("Connection", "close");
+  esp_task_wdt_reset();   // GET 含 TCP+TLS 握手, 前后各喂一次防 TWDT 误杀
   const int httpCode = http.GET();
+  esp_task_wdt_reset();
   if (httpCode != HTTP_CODE_OK) {
     Serial.printf("[OTA] ERR: HTTP %d\n", httpCode);
     http.end();
@@ -246,21 +252,25 @@ static void otaExecute() {
     return;
   }
 
-  /* --- begin 写备用槽 + SHA-256 上下文 --- */
-  if (!Update.begin(s_size, U_FLASH)) {
-    Serial.printf("[OTA] ERR: Update.begin 失败 (%s)\n", Update.errorString());
-    http.end();
-    otaFail("update_begin");
-    return;
-  }
+  /* --- 软件 SHA-256 自检: 安全门前置, 必须在 Update.begin 之前 ---
+   * (审查 P0: 自检失败路径未调 Update.abort() 会泄露 OTA 句柄) */
   if (!sha256Selftest()) {
-    // 哈希坏了 = 安全门失效, 宁可不升级也不能带病刷写
     Serial.println("[OTA] ERR: 软件 SHA-256 自检失败, 任务作废");
     http.end();
     otaFail("sha256_selftest");
     return;
   }
   s_otaSha.begin();
+
+  /* --- begin 写备用槽 --- */
+  esp_task_wdt_reset();
+  if (!Update.begin(s_size, U_FLASH)) {
+    Serial.printf("[OTA] ERR: Update.begin 失败 (%s)\n", Update.errorString());
+    http.end();
+    otaFail("update_begin");
+    return;
+  }
+  esp_task_wdt_reset();
 
   WiFiClient* stream = http.getStreamPtr();
   uint8_t* buf = s_otaBuf;   // 文件静态缓冲 (防栈溢出, 见文件头注释)
@@ -277,7 +287,12 @@ static void otaExecute() {
     esp_task_wdt_reset();   // 4KB 块节奏喂 TWDT (30s 看门狗, 慢网也不误杀)
     const int avail = stream->available();
     if (avail > 0) {
-      const int n = stream->read(buf, (int)sizeof(buf) < avail ? (int)sizeof(buf) : avail);
+      // 红线 (审查 P0): buf 是指针, sizeof(buf)==4 曾致 4 字节碎读碎写;
+      // 用静态数组的真容量, 且与剩余字节取小, 防读超把缓冲外当流尾
+      const int want = (int)sizeof(s_otaBuf) < avail ? (int)sizeof(s_otaBuf) : avail;
+      const size_t remain = s_size - written;
+      const int cap = (size_t)want < remain ? (int)want : (int)remain;
+      const int n = stream->read(buf, cap);
       if (n <= 0) {
         failed = true;
         failErr = "read_error";
@@ -314,7 +329,6 @@ static void otaExecute() {
     }
   }
 
-  bool ok = false;
   if (failed) {
     Serial.printf("[OTA] ERR: 下载/刷写失败 (%s) @ %u/%u\n", failErr, (unsigned)written, (unsigned)s_size);
     // (软件实现无资源需释放)

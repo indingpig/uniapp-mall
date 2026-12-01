@@ -557,6 +557,18 @@ void serverLinkQueueOtaError(const char* err) {
   if (err == nullptr) return;
   strlcpy(s_otaErr, err, sizeof(s_otaErr));
   s_otaErrPending = true;
+  // 连接在位时立即补报（升级前置检查失败的场景: WS 尚未挂起, 也不会触发
+  // 重连——只入队的话服务端要干等 15s 超时误报 device_no_response）;
+  // 连接不在位（下载中挂起）则等 resume 后的重连再发
+  if (s_connected) {
+    char otaMsg[96];
+    snprintf(otaMsg, sizeof(otaMsg),
+             "{\"type\":\"otaStatus\",\"ok\":false,\"error\":\"%s\"}", s_otaErr);
+    if (wsSendText(otaMsg)) {
+      s_otaErrPending = false;
+      Serial.printf("[ServerLink] OTA 失败码已补报: %s\n", s_otaErr);
+    }
+  }
 }
 
 void serverLinkLoop() {

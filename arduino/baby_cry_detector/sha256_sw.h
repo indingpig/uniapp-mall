@@ -88,7 +88,9 @@ struct Sha256Sw {
 
   void finish(uint8_t out[32]) {
     const size_t keep = dataLen;
-    uint8_t pad[72];
+    // 必须 128: dataLen ∈ [56,63] 时补齐跨两个块 (keep+1+8 ≤ 72 不够, 会越界
+    // 写 56 字节栈内存 —— 2026-12-01 代码审查 P0)
+    uint8_t pad[128];
     memcpy(pad, data, keep);
     pad[keep] = 0x80;
     size_t padded = keep + 1;
@@ -122,11 +124,22 @@ struct Sha256Sw {
 inline bool sha256Selftest() {
   Sha256Sw h;
   uint8_t out[32];
+  // 向量 1 (FIPS 180-4): "abc" 单块
   h.calc((const uint8_t*)"abc", 3, out);
-  static const uint8_t EXPECT[32] = {
+  static const uint8_t EXPECT1[32] = {
     0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde,
     0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
     0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
   };
-  return memcmp(out, EXPECT, 32) == 0;
+  if (memcmp(out, EXPECT1, 32) != 0) return false;
+  // 向量 2 (FIPS 180-4): 56 字节输入, 补齐跨两个 64B 块 —— 正是 pad 容量
+  // 回归项 (审查 P0: pad 曾只有 72B, 该向量会越界写栈)
+  const uint8_t IN2[] = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+  h.calc(IN2, 56, out);
+  static const uint8_t EXPECT2[32] = {
+    0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93,
+    0x0c, 0x3e, 0x60, 0x39, 0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67,
+    0xf6, 0xec, 0xed, 0xd4, 0x19, 0xdb, 0x06, 0xc1,
+  };
+  return memcmp(out, EXPECT2, 32) == 0;
 }
