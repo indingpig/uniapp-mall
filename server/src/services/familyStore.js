@@ -154,8 +154,9 @@ class FamilyStore {
 
   /** 所有者自助改密码（设计规范 v1.1.38 §5.9 / 弹框 31）。
    *  旧密不匹配 → 403 AUTH_FAILED（绝不用 401，防止触发客户端全局清身份）；
+   *  **先校验旧密码、通过后才对 newPassword 执行 hashFn**（旧密错误不浪费 scrypt）；
    *  成功后**保留当前设备会话 currentToken、吊销其余全部**（改密踢其他设备） */
-  changeOwnerPassword(currentToken, oldPassword, newPasswordHash, verifyFn) {
+  changeOwnerPassword(currentToken, oldPassword, newPassword, hashFn, verifyFn) {
     const { owner } = this.registry;
     if (!hasAccount(owner)) {
       throw new FamilyError(404, '所有者账号不存在');
@@ -163,7 +164,7 @@ class FamilyStore {
     if (!verifyFn(oldPassword, owner.passwordHash)) {
       throw new FamilyError(403, '当前密码不正确', 'AUTH_FAILED');
     }
-    owner.passwordHash = newPasswordHash;
+    owner.passwordHash = hashFn(newPassword);
     if (Array.isArray(owner.tokens)) {
       owner.tokens = owner.tokens.filter(t => t.token === currentToken);
     }

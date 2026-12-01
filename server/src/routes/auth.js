@@ -156,7 +156,8 @@ export function createAuthRoutes(familyStore, {
     if (oldPassword === newPassword) {
       throw new ApiError(400, '新密码不能与当前密码相同');
     }
-    familyStore.changeOwnerPassword(token, oldPassword, hashPassword(newPassword), verifyPassword);
+    // 先验旧密码再哈希新密码（store 内先 verify 后 hashFn）：旧密错误不浪费一次 scrypt
+    familyStore.changeOwnerPassword(token, oldPassword, newPassword, hashPassword, verifyPassword);
     // 已建立的 WS 连接不随 token 吊销自动断开，主动踢断其他设备的连接
     closeOtherOwnerConnections?.(token);
     console.log('[Auth] 所有者修改密码成功，已保留当前会话并吊销其他设备');
