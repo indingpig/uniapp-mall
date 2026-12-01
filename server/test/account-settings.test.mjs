@@ -10,6 +10,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import {
   AUTH_SECRET,
   OWNER_PASSWORD,
@@ -379,5 +380,66 @@ describe('改密踢 WS 连接 · v1.1.38 审查修复', () => {
       conn.ws.close();
     }
     connB.ws.terminate();
+  });
+});
+
+/* ================================================================== */
+/*  pushCry 设备级哭声总闸（v1.1.38 审查修复补充）：cryAlertEnabled ===    */
+/*  false 时必须跳过 ntfy 推送。单元级验证：进程内 stub 全局 fetch 计数。  */
+/*  notify.js 模块加载时读 env，须先置 env 再动态 import；familyStore 的  */
+/*  DATA_FILE 同在模块加载时定格，FAMILY_DATA_FILE 指到临时目录，          */
+/*  不读写开发者本地 data/family.json。                                   */
+/* ================================================================== */
+
+describe('pushCry 设备级哭声总闸 · v1.1.38 审查修复', () => {
+  let pushCry;
+  let familyStore;
+  let realFetch;
+  let fetchCalls;
+  /** 进程内 familyStore 单例专用的临时数据目录 */
+  let tmpDir;
+
+  before(async () => {
+    tmpDir = makeDataDir('babycry-notify-');
+    // env 必须先于动态 import：两个模块的文件路径/开关都在加载时定格
+    process.env.FAMILY_DATA_FILE = join(tmpDir, 'family.json');
+    process.env.NTFY_ENABLED = 'true';
+    process.env.NTFY_TOPIC = 'babycry-test-topic';
+    ({ pushCry } = await import('../src/services/notify.js'));
+    ({ familyStore } = await import('../src/services/familyStore.js'));
+    realFetch = globalThis.fetch;
+  });
+
+  after(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.NTFY_ENABLED;
+    delete process.env.NTFY_TOPIC;
+    delete process.env.FAMILY_DATA_FILE;
+    removeDataDir(tmpDir);
+  });
+
+  function stubFetch() {
+    fetchCalls = [];
+    globalThis.fetch = (...args) => {
+      fetchCalls.push(args);
+      return Promise.resolve({ ok: true });
+    };
+  }
+
+  it('cryAlertEnabled === false 时 pushCry 跳过推送（不发起 ntfy 请求）', async () => {
+    stubFetch();
+    familyStore.updateDeviceSettings({ cryAlertEnabled: false });
+    pushCry();
+    // sendNtfy 是 fire-and-forget，让微任务与 setTimeout(0) 跑完再断言
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(fetchCalls.length, 0, '总闸关闭时不得发起 ntfy 请求');
+  });
+
+  it('cryAlertEnabled === true 时 pushCry 正常发起推送（对照组，证明确因总闸跳过）', async () => {
+    stubFetch();
+    familyStore.updateDeviceSettings({ cryAlertEnabled: true });
+    pushCry();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(fetchCalls.length, 1, '总闸开启时应发起一次 ntfy 请求');
   });
 });
