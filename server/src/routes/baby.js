@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { ok, ApiError } from '../services/errors.js';
 import { requireFamilyToken } from '../services/auth.js';
+import { getAvailableUpdate, getOtaState, isBusy as otaIsBusy, markTriggered } from '../services/otaStore.js';
 
 export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}) {
   const router = Router();
@@ -46,17 +47,27 @@ export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}
     });
   });
 
-  /** 获取设备信息 (含 deviceInfo 遥测的 SSID/IP/RSSI 真数据, 2026-11-30) */
+  /** 获取设备信息 (含 deviceInfo 遥测的 SSID/IP/RSSI 真数据, 2026-11-30；
+   *  OTA 阶段 1 追加 fwVersion/firmwareUpdate/otaState——固件更新条数据源) */
   router.get('/device', (_req, res) => {
     const isOnline = detector.status !== 'offline';
     const meta = typeof wsBridge.getDeviceMeta === 'function' ? wsBridge.getDeviceMeta() : null;
     const hasMeta = isOnline && meta && (meta.ssid || meta.ip || meta.rssi !== null);
+    const fwVersion = (isOnline && meta?.fwVersion) || '';
+    // 仅「在线 && 设备已上报版本 && 存在更高版本」时给更新对象：
+    // 旧固件不上报 fwVersion → 不误报升级条（方案 §3.2 约束）
+    const update = isOnline && fwVersion ? getAvailableUpdate(fwVersion) : null;
     ok(res, {
       name: 'ESP32 婴儿监护器',
       connectionText: isOnline ? '已连接 · 正常' : '未连接',
       signalStrength: hasMeta && meta.rssi !== null ? rssiToBars(meta.rssi) : (isOnline ? 4 : 0),
       isOnline,
       ...(hasMeta ? { ssid: meta.ssid, ip: meta.ip, rssi: meta.rssi } : {}),
+      ...(fwVersion ? { fwVersion } : {}),
+      firmwareUpdate: update
+        ? { version: update.version, notes: update.notes, size: update.size }
+        : null,
+      otaState: getOtaState(),
     });
   });
 
@@ -98,6 +109,35 @@ export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}
       );
     }
     ok(res, { sent: true, windowSec: 300 });
+  });
+
+  /** OTA 远程升级触发（方案 §3.2，阶段 1）。仅所有者；校验链：
+   *  设备 WS 在线 → 存在更高版本 → 当前非升级中 → 经 WS 直发 ota_update
+   *  （携带 version/size/sha256，不经 App 可透传的白名单）。
+   *  在线判据用 isEsp32Connected 而非 detector.status：后者有开机 15s 假在线窗 */
+  router.post('/ota/trigger', ownerGuard, (_req, res) => {
+    const deviceOnline = typeof wsBridge.isEsp32Connected === 'function'
+      ? wsBridge.isEsp32Connected()
+      : false;
+    if (!deviceOnline) {
+      throw new ApiError(503, '设备当前离线，无法升级', 'DEVICE_OFFLINE');
+    }
+    const fwVersion = wsBridge.getDeviceMeta?.().fwVersion || '';
+    const update = getAvailableUpdate(fwVersion);
+    if (!update) {
+      // 未部署固件 / 设备未上报版本 / 已是最新版本，同一业务码
+      throw new ApiError(404, '当前没有可用的固件更新', 'NO_FIRMWARE_UPDATE');
+    }
+    if (otaIsBusy()) {
+      throw new ApiError(409, '固件升级正在进行中，请稍候', 'OTA_IN_PROGRESS');
+    }
+    const sent = typeof wsBridge.sendOtaCommandToEsp32 === 'function'
+      && wsBridge.sendOtaCommandToEsp32({ version: update.version, size: update.size, sha256: update.sha256 });
+    if (!sent) {
+      throw new ApiError(503, '设备当前离线，无法升级', 'DEVICE_OFFLINE');
+    }
+    markTriggered(update);
+    ok(res, { accepted: true, version: update.version, size: update.size });
   });
 
   return router;

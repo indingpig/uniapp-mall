@@ -15,9 +15,12 @@ import {
   getDeviceMeta,
   closeOtherOwnerConnections,
   closeConnectionsByToken,
+  sendOtaCommandToEsp32,
+  isEsp32Connected,
 } from './ws/handler.js';
 import { logNotifyConfig } from './services/notify.js';
 import { createBabyRoutes } from './routes/baby.js';
+import { createOtaRoutes } from './routes/ota.js';
 import { createHistoryRoutes } from './routes/history.js';
 import { createStatsRoutes } from './routes/stats.js';
 import { createFamilyRoutes } from './routes/family.js';
@@ -65,7 +68,12 @@ app.use('/api/baby', familyGuard, createBabyRoutes(detector, dataStore, familySt
   sendCommandToEsp32,
   getDeviceMeta,
   notifyDeviceSettingsChanged,
+  sendOtaCommandToEsp32,
+  isEsp32Connected,
 }));
+// OTA 固件下载：独立设备令牌鉴权（内部自校验），刻意不走 familyGuard——
+// 板子拿不到家人 token，家人 token 也拿不到固件（方案 §3.2）
+app.use('/api/ota', createOtaRoutes());
 app.use('/api/history', familyGuard, createHistoryRoutes(dataStore));
 app.use('/api/stats', familyGuard, createStatsRoutes());
 // family 路由内部自带更细的角色校验（owner/member 分支），此处只挡匿名

@@ -6,18 +6,21 @@ import {
   extractDeviceTokenFromRequest,
   verifyDeviceToken,
 } from '../services/auth.js';
+import * as otaStore from '../services/otaStore.js';
 
 const clients = new Set();
 let esp32Client = null;           // 设备连接 (单设备)
 let deviceListening = false;      // 设备真实监听状态 (listenState 回执驱动)
 let lastInference = null;         // { label, ts } 设备最新识别结果, 附到 audio 上喂 detector
 
-// 设备指令白名单 (2026-11-30): cmd 透传前校验，拒绝任意指令注入设备
+// 设备指令白名单 (2026-11-30): cmd 透传前校验，拒绝任意指令注入设备。
+// 红线：ota_update 绝不入此白名单——升级只认 /api/baby/ota/trigger（owner +
+// 版本/哈希校验后由 sendOtaCommandToEsp32 直发），防 App 侧绕过校验注入假参数
 const ALLOWED_DEVICE_CMDS = new Set(['listen_on', 'listen_off', 'open_provision']);
 
 // 设备网络元数据 (deviceInfo 建连上报): App 设备详情页 SSID/IP/RSSI 的真数据源。
 // 单设备系统，模块级单份即可；设备断开即清，离线后 App 回退占位显示
-let deviceMeta = { ssid: '', ip: '', rssi: null, updatedAt: 0 };
+let deviceMeta = { ssid: '', ip: '', rssi: null, fwVersion: '', updatedAt: 0 };
 
 // 模型 label 的有效期: 推理 1s 一窗, 取 1.5s 覆盖两次 audio 间隔
 const LABEL_FRESH_MS = 1500;
@@ -151,13 +154,15 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     console.log(`[WS] ${clientType} connected (total: ${clients.size})`);
 
     // 新客户端连接后发送当前状态 (含监听状态, 避免晚入的 App 显示过期开关；
-    // 设备级哭声提醒总闸一并下发, App 端本地偏好据此对齐服务端真值, v1.1.38)
+    // 设备级哭声提醒总闸一并下发, App 端本地偏好据此对齐服务端真值, v1.1.38；
+    // OTA 阶段 1 附带当前升级状态——正在升级时新打开的 App 立即可见进度)
     ws.send(JSON.stringify({
       type: 'init',
       status: detector.status,
       durationSec: detector.getDurationSec(),
       listening: deviceListening,
       cryAlertEnabled: familyStore?.getDeviceSettings?.().cryAlertEnabled !== false,
+      otaState: otaStore.getOtaState(),
     }));
 
     ws.on('message', (raw) => {
@@ -215,7 +220,17 @@ export function createWSServer(server, detector, dataStore, familyStore) {
           const rssi = typeof msg.rssi === 'number' && Number.isFinite(msg.rssi)
             ? Math.round(msg.rssi)
             : null;
-          deviceMeta = { ssid, ip, rssi, updatedAt: Date.now() };
+          const fwVersion = typeof msg.fwVersion === 'string' ? msg.fwVersion.slice(0, 24) : '';
+          deviceMeta = { ssid, ip, rssi, fwVersion, updatedAt: Date.now() };
+          // OTA 阶段 1: 升级中设备以目标版本重连 → 状态机收敛 done
+          if (fwVersion) otaStore.onDeviceConnected(fwVersion);
+          console.log(`[WS] deviceInfo updated (fw ${fwVersion || 'unknown'})`);
+          return;
+        }
+
+        if (msg.type === 'otaStatus' && clientType === 'esp32') {
+          // OTA 阶段 2: 设备刷写失败自恢复后上报 { ok:false, error }
+          otaStore.onDeviceOtaStatus(msg);
           return;
         }
 
@@ -252,7 +267,7 @@ export function createWSServer(server, detector, dataStore, familyStore) {
         esp32Client = null;
         deviceListening = false;
         lastInference = null;
-        deviceMeta = { ssid: '', ip: '', rssi: null, updatedAt: 0 };
+        deviceMeta = { ssid: '', ip: '', rssi: null, fwVersion: '', updatedAt: 0 };
       }
       // 监听是设备端持久偏好, App 离开不改变设备状态（旧逻辑在此向设备发 listen_off）
       console.log(`[WS] ${clientType} disconnected (total: ${clients.size})`);
@@ -324,6 +339,13 @@ export function getOnlineCount() {
   return clients.size;
 }
 
+/** 设备 WS 是否在线（OTA 触发等「必须可达设备」的判据）。
+ *  不用 detector.status——后者有开机 15s 假在线窗口（无数据 15s 才判离线），
+ *  而 OTA 指令只能经 WS 下发，以连接为准才不会对着空气发指令 */
+export function isEsp32Connected() {
+  return !!(esp32Client && esp32Client.readyState === esp32Client.OPEN);
+}
+
 /** 供 REST 接口向在线设备下发控制指令（仅白名单内）；返回是否发送成功 */
 export function sendCommandToEsp32(cmd) {
   if (!ALLOWED_DEVICE_CMDS.has(cmd)) return false;
@@ -348,6 +370,29 @@ export function notifyFamilyChanged(payload) {
  *  在线 App 端据此即时同步本地偏好，后台本地通知门控（maybeNotifyCry）立即生效 */
 export function notifyDeviceSettingsChanged(payload) {
   broadcastToApps({ type: 'deviceSettings', ...payload });
+}
+
+/** OTA 进度广播（阶段 1）：otaStore 状态机每次对外发布经此推给在线 App */
+export function notifyOtaProgress(payload) {
+  broadcastToApps({ type: 'otaProgress', ...payload });
+}
+
+// 注入进度广播回调（otaStore 不反向 import handler，避免循环依赖）。
+// broadcastToApps 用模块级 clients，本文件加载完成前不会被调用（有升级才有帧）
+otaStore.setProgressNotifier((payload) => notifyOtaProgress(payload));
+
+/**
+ * OTA 升级指令直发（阶段 1，仅 /api/baby/ota/trigger 经版本/哈希校验后调用）。
+ * 刻意不走 ALLOWED_DEVICE_CMDS 白名单透传：那条路是 App 可用的，而 ota_update
+ * 携带 version/size/sha256，必须只由服务端校验后的 trigger 路径下发。
+ * @returns {boolean} 设备在线且已发送
+ */
+export function sendOtaCommandToEsp32({ version, size, sha256 }) {
+  if (esp32Client && esp32Client.readyState === esp32Client.OPEN) {
+    esp32Client.send(JSON.stringify({ type: 'cmd', cmd: 'ota_update', version, size, sha256 }));
+    return true;
+  }
+  return false;
 }
 
 /* 会话吊销踢断（v1.1.38 审查修复）：只吊销 familyStore 里的 token 管不住已建立的
