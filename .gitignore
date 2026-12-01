@@ -64,3 +64,8 @@ uniapp/disign/.workbuddy/
 
 # HBuilderX 编译临时文件
 uniapp/_tmp_*
+
+# OTA 固件产物与清单（publish-firmware.mjs 产出，部署物料勿提交）
+server/firmware/
+# OTA 发布目标配置（真实 VPS 地址/用户，占位模板见 .ota-publish.env.example）
+.ota-publish.env
