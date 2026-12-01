@@ -51,35 +51,50 @@ export function createOtaRoutes() {
     });
 
     let sent = 0;
-    let completed = false;
+    let settled = false;
     const stream = createReadStream(filePath);
+
+    const release = () => {
+      downloadInFlight = false;
+    };
+    // 客户端中途断开（设备侧失败自恢复路径）或读流错误 → 立即收敛 failed +
+    // 主动销毁读流（断开后可能长期不 EOF，防句柄悬挂），不等 15s 看门狗；
+    // 设备重连后会经 otaStatus 补报真实原因
+    const settleAbort = () => {
+      if (settled) return;
+      settled = true;
+      markDownloadAborted();
+      stream.destroy();
+      release();
+    };
+    // res 'finish' = 数据已全部冲刷到 OS —— 此刻才进 rebooting。此前挂在
+    // stream 'end'（刚读入用户态缓冲）会提前置 rebooting，与设备侧实际收流
+    // 进度脱节（审查 P2）
+    const settleSuccess = () => {
+      if (settled) return;
+      settled = true;
+      if (sent === manifest.size) {
+        markRebooting();   // 流完整送达 → 状态机进 rebooting（App 看到 100% → 重启中）
+      } else {
+        markDownloadAborted();
+      }
+      release();
+    };
 
     stream.on('data', (chunk) => {
       sent += chunk.length;
       updateDownloadProgress(sent, manifest.size);
     });
-
-    stream.on('end', () => {
-      completed = true;
-      if (sent === manifest.size) {
-        markRebooting();   // 流完整发出 → 状态机进 rebooting（App 看到 100% → 重启中）
+    stream.on('error', settleAbort);
+    res.on('finish', settleSuccess);
+    res.on('close', () => {
+      // close 在 finish 之后也会触发（正常完成路径），仅在未落定时收敛中断
+      if (!settled) {
+        settleAbort();
+      } else {
+        release();
       }
     });
-
-    // 客户端中途断开（设备侧失败自恢复路径）或读流错误 → 立即收敛 failed，
-    // 不等 15s 看门狗；设备重连后会经 otaStatus 补报真实原因
-    const settle = () => {
-      if (completed) return;
-      completed = true;
-      markDownloadAborted();
-    };
-    stream.on('error', settle);
-    res.on('close', settle);
-    const release = () => {
-      downloadInFlight = false;
-    };
-    stream.on('close', release);
-    res.on('finish', release);
 
     stream.pipe(res);
   });
