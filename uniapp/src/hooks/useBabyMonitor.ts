@@ -43,8 +43,8 @@ interface WsMessage {
   listening?: boolean;
   // init / deviceSettings 消息：设备级哭声提醒总闸（v1.1.38，服务端真值）
   cryAlertEnabled?: boolean;
-  // familyChanged 消息 (成员加入/移除/解散广播)
-  action?: 'added' | 'removed' | 'dissolved';
+  // familyChanged 消息 (成员加入/移除/解散/改称呼广播，与 server family.js 对齐)
+  action?: 'added' | 'removed' | 'dissolved' | 'renamed';
   memberId?: string;
   // error 消息 (成员发设备指令被拒等)
   message?: string;
