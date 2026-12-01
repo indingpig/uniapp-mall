@@ -423,8 +423,10 @@ onBeforeUnmount(() => {
         <text class="section__title block mb-2">设备管理</text>
         <view class="group bg-card rounded-lg">
           <view class="row" @tap="onDeviceRowTap">
-            <image class="row-icon" :src="getIcon('device', hasPairedDevice ? 'primaryDeep' : 'muted')" mode="aspectFit" />
-            <view class="row-body flex-1">
+            <view class="chip rounded-full flex items-center justify-center shrink-0" :class="hasPairedDevice ? 'chip--green' : 'chip--gray'">
+              <image class="chip__icon" :src="getIcon('device', hasPairedDevice ? 'primaryDeep' : 'muted')" mode="aspectFit" />
+            </view>
+            <view class="row-body flex-1 ml-3">
               <text class="row-title text-main">{{ hasPairedDevice ? device.name : '未配对设备' }}</text>
               <text class="row-desc text-secondary block">{{ hasPairedDevice ? `USB 供电 · ${device.connectionText}` : '配对后可在这里查看设备状态' }}</text>
             </view>
@@ -561,7 +563,7 @@ page {
 .page {
   @include page-layout;
   box-sizing: border-box;
-  padding: 1.25rem; // 基础页边距（设计稿屏幕左右边距 20px）
+  padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0; // 状态栏避让移入吸顶 .page-header 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
 }
 
@@ -658,12 +660,6 @@ page {
   &--dim-body .row-body {
     opacity: 0.45;
   }
-}
-
-.row-icon {
-  width: 40rpx;
-  height: 40rpx;
-  margin-right: 20rpx;
 }
 
 .row-body {

@@ -195,6 +195,10 @@ function goRegister() {
 <style scoped lang="scss">
 .page {
   @include page-layout;
+  position: relative;
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding-bottom: calc(rpx(28) + env(safe-area-inset-bottom));
 }
 
 /* 返回键（v1.1.29：x16、状态栏下方 y56、40×40 热区 + 24px ic-chevron-left） */
@@ -212,13 +216,13 @@ function goRegister() {
   }
 }
 
-/* 品牌区（设计板 22 v1.1.29：图标 top182 / 名称 top264；状态栏避让由 page-layout
-   承担，这里不再叠加 var(--status-bar-height)，修复双重避让） */
+/* 品牌区（设计板 22 v1.1.39 方案 A：外晕 top130 / 名称 top212 / 卡 y252；状态栏避让由
+   page-layout 承担，这里不再叠加 var(--status-bar-height)，修复双重避让） */
 .brand {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: rpx(138);
+  padding-top: rpx(86);
 }
 
 .brand__halo {
@@ -255,7 +259,7 @@ function goRegister() {
   color: $color-text-secondary;
 }
 
-/* 白卡（设计板 22：卡顶 304 / h378，同页各状态共用同一外框） */
+/* 白卡（设计板 22 方案 A：卡顶 252 / h378，同页各状态共用同一外框） */
 .card {
   margin: rpx(23) rpx(20) 0;
   padding: rpx(20) rpx(24);

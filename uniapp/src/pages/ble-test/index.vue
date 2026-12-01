@@ -28,7 +28,8 @@ let txUuid = '';
 let rxUuid = '';
 
 function addLog(msg: string) {
-  log.value.push(`[${new Date().toLocaleTimeString()}] ${msg}`);
+  // HH:mm:ss：与采集页日志口径一致，避免冗长时区后缀
+  log.value.push(`[${new Date().toTimeString().slice(0, 8)}] ${msg}`);
 }
 
 function strToHex(str: string): string {
@@ -181,7 +182,7 @@ onBeforeUnmount(doDisconnect);
   <view class="page min-h-full bg-page p-3 px-4 flex flex-col gap-3">
     <!-- 顶部导航行:全局 navigationStyle=custom,自绘返回按钮 -->
     <view class="nav-row flex items-center">
-      <view class="nav-row__back rounded-full flex items-center justify-center" @tap="goBack">
+      <view class="nav-row__back flex items-center justify-center" @tap="goBack">
         <image class="nav-row__icon" :src="getIcon('chevron-left', 'ink')" mode="aspectFit" />
       </view>
       <text class="nav-row__title font-bold text-main">BLE 串口测试</text>
@@ -224,6 +225,7 @@ onBeforeUnmount(doDisconnect);
     <view class="card card--log bg-card rounded-md p-3 flex-1 flex flex-col">
       <text class="label block text-secondary">串口日志</text>
       <scroll-view class="log-box flex-1 rounded-sm" scroll-y>
+        <text v-if="log.length === 0" class="log-line log-line--placeholder block">等待连接设备，连接后将在此显示收发日志…</text>
         <text
           v-for="(item, i) in log"
           :key="i"
@@ -242,8 +244,10 @@ onBeforeUnmount(doDisconnect);
 // box-sizing 必须 border-box:uni-h5 的 view 默认 content-box,
 // height:100% + 页面 padding 会恰好高出两个内边距、底部贴边
 .page {
-  height: 100%;
+  // 显式 100vh：不依赖未声明的 page{height:100%}；底部安全区避让手势条
+  height: 100vh;
   box-sizing: border-box;
+  padding-bottom: calc(28rpx + env(safe-area-inset-bottom));
 }
 
 .nav-row {
@@ -253,10 +257,10 @@ onBeforeUnmount(doDisconnect);
   // 必须用 uni-app 内置变量 --status-bar-height（App=真实高度，H5=0，微信小程序=25px）
   padding-top: calc(var(--status-bar-height) + 8rpx);
 
+  // 透明热区返回键：与账号管理/后台守护/设备详情等二级页统一（无圆底）
   &__back {
-    width: 64rpx;
-    height: 64rpx;
-    background-color: $color-card-soft;
+    width: 56rpx;
+    height: 56rpx;
   }
 
   &__icon {
@@ -322,6 +326,13 @@ onBeforeUnmount(doDisconnect);
   color: $color-dev-terminal-ink;
   line-height: 1.8;
   white-space: pre-wrap; // 长十六进制串换行,不横向撑破日志框
-  word-break: break-all;
+  // 不用 break-all：英文词不被拦腰折断，长十六进制串仍可换行
+  word-break: normal;
+  overflow-wrap: anywhere;
+
+  // 空日志占位：弱对比提示文案，避免大片纯黑砖块感
+  &--placeholder {
+    color: rgba($color-dev-terminal-ink, 0.45);
+  }
 }
 </style>

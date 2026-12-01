@@ -439,7 +439,7 @@ page {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  padding: 1.25rem;
+  padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0; // 状态栏避让移入吸顶 navbar 自身
   min-height: 100vh;
   background-color: $color-bg;
@@ -663,6 +663,9 @@ page {
   height: rpx(34);
   padding: 0 rpx(16);
   background-color: $color-input-disabled;
+  // 常态占位透明描边：选中态加 1px 描边时不产生 2px 尺寸抖动（同 home/index.vue）
+  box-sizing: border-box;
+  border: 1px solid transparent;
 
   &--active {
     background-color: $color-primary-soft;

@@ -98,7 +98,8 @@ const stopPending = ref(false);
 let stopGuardTimer: ReturnType<typeof setTimeout> | null = null;
 
 function addLog(msg: string) {
-  log.value.push(`[${new Date().toLocaleTimeString()}] ${msg}`);
+  // HH:mm:ss：toLocaleTimeString 在部分机型带上午/下午标记，单行可读性差
+  log.value.push(`[${new Date().toTimeString().slice(0, 8)}] ${msg}`);
   if (log.value.length > 100)
     log.value.shift();
 }
@@ -746,7 +747,7 @@ onBeforeUnmount(() => {
   <view class="page min-h-full bg-page p-3 px-4 flex flex-col gap-3">
     <!-- 顶部导航行:全局 navigationStyle=custom,自绘返回按钮 -->
     <view class="nav-row flex items-center">
-      <view class="nav-row__back rounded-full flex items-center justify-center" @tap="goBack">
+      <view class="nav-row__back flex items-center justify-center" @tap="goBack">
         <image class="nav-row__icon" :src="getIcon('chevron-left', 'ink')" mode="aspectFit" />
       </view>
       <text class="nav-row__title font-bold text-main">哭声数据采集</text>
@@ -761,20 +762,12 @@ onBeforeUnmount(() => {
           placeholder="http://babycry.local 或 IP"
           @blur="persistBaseUrl"
         >
-        <button
-          class="btn btn--secondary font-semibold border-none flex items-center justify-center shrink-0"
-          :disabled="scanningBoard"
-          @tap="scanBoardIp()"
-        >
+        <AppButton class="shrink-0" variant="secondary" size="inline" :disabled="scanningBoard" @tap="scanBoardIp()">
           {{ scanningBoard ? '扫描中' : '扫描' }}
-        </button>
-        <button
-          class="btn font-semibold border-none flex items-center justify-center shrink-0"
-          :class="connected ? 'btn--secondary' : 'btn--primary'"
-          @tap="doConnect()"
-        >
+        </AppButton>
+        <AppButton class="shrink-0" size="inline" :variant="connected ? 'secondary' : 'primary'" @tap="doConnect()">
           {{ connected ? '断开' : '连接' }}
-        </button>
+        </AppButton>
       </view>
       <view class="flex items-center justify-between mt-2">
         <text class="status-text" :class="statusOk ? 'text-primary' : 'text-secondary'">
@@ -814,29 +807,34 @@ onBeforeUnmount(() => {
           confirm-type="done"
           @confirm="addCategory"
         >
-        <button class="btn btn--secondary btn--sm font-semibold border-none flex items-center justify-center shrink-0" @tap="addCategory">
+        <AppButton class="shrink-0" variant="secondary" size="inline" @tap="addCategory">
           添加
-        </button>
+        </AppButton>
       </view>
     </view>
 
     <!-- 录音控制 -->
     <view class="card bg-card rounded-md p-3">
       <view class="flex items-center gap-3">
-        <button
-          class="btn btn--rec-start font-semibold border-none flex-1 flex items-center justify-center"
-          :disabled="recording || !connected"
+        <!-- view 自定义按钮：摆脱原生 button[disabled] 框架灰白底污染；禁用态显式降透明度 -->
+        <view
+          class="btn btn--rec-start flex-1 flex items-center justify-center"
+          :class="{ 'btn--disabled': recording || !connected }"
+          role="button"
+          :aria-disabled="recording || !connected"
           @tap="startRec"
         >
           ● 开始录音
-        </button>
-        <button
-          class="btn btn--rec-stop font-semibold border-none flex-1 flex items-center justify-center"
-          :disabled="!recording"
+        </view>
+        <view
+          class="btn btn--rec-stop flex-1 flex items-center justify-center"
+          :class="{ 'btn--disabled': !recording }"
+          role="button"
+          :aria-disabled="!recording"
           @tap="stopRec"
         >
           ■ 停止并保存
-        </button>
+        </view>
       </view>
       <text v-if="recording" class="hint block mt-2 text-secondary">
         录音中… {{ recSecs }}s（按「停止并保存」结束）
@@ -874,7 +872,10 @@ onBeforeUnmount(() => {
 // box-sizing 必须 border-box:uni-h5 的 view 默认 content-box
 .page {
   height: 100%;
+  min-height: 100vh;
   box-sizing: border-box;
+  // 覆盖模板 p-3 的底距：日志卡不再贴死屏幕下沿（scoped 特异度高于原子类，同属性勿重复依赖原子类）
+  padding-bottom: calc(28rpx + env(safe-area-inset-bottom));
 }
 
 .nav-row {
@@ -884,10 +885,10 @@ onBeforeUnmount(() => {
   // 必须用 uni-app 内置变量 --status-bar-height（App=真实高度，H5=0，微信小程序=25px）
   padding-top: calc(var(--status-bar-height) + 8rpx);
 
+  // 透明热区返回键：与账号管理/后台守护/设备详情等二级页统一（无圆底）
   &__back {
-    width: 64rpx;
-    height: 64rpx;
-    background-color: $color-card-soft;
+    width: 56rpx;
+    height: 56rpx;
   }
 
   &__icon {
@@ -923,19 +924,19 @@ onBeforeUnmount(() => {
   font-size: 26rpx;
 }
 
+/* 录音按钮（view 自定义形态；扫描/连接/添加已改用共享组件 AppButton） */
 .btn {
-  margin: 0; // uni-h5 button 默认水平 auto 居中,会顶乱 flex 行布局
   height: 72rpx;
   padding: 0 28rpx;
   border-radius: 36rpx;
   font-size: 26rpx;
+  font-weight: 600; // 原 <button> 的 font-semibold 原子类在替换为 view 时丢失，补回
 
-  &--primary { background-color: $color-primary; color: $color-white; }
-  &--secondary { background-color: $color-bg; color: $color-text-primary; }
-  &--sm { height: 60rpx; padding: 0 24rpx; font-size: 24rpx; }
   &--rec-start { background-color: $color-coral; color: $color-white; }
   &--rec-stop { background-color: $color-primary; color: $color-white; }
-  &[disabled] { opacity: 0.4; }
+
+  // 禁用态：保留轮廓可辨（原生 button[disabled] 的灰白底 + 0.4 透明度曾近乎隐身）
+  &--disabled { opacity: 0.45; }
 }
 
 .bar-track {
@@ -1011,6 +1012,8 @@ onBeforeUnmount(() => {
   color: $color-dev-terminal-ink;
   line-height: 1.8;
   white-space: pre-wrap;
-  word-break: break-all;
+  // 不用 break-all：英文词（BLE 等）不被拦腰折断，长 URL/十六进制串仍可换行
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 </style>

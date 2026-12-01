@@ -213,20 +213,24 @@ const sleepText = computed(() => fmtDuration(sleepMs.value));
           <text class="timeline__title text-main font-semibold">时间线</text>
           <text class="timeline__meta text-secondary">共 {{ eventCount }} 条 · 倒序</text>
         </view>
-        <scroll-view v-if="rows.length > 0" scroll-y class="timeline__list">
-          <view class="flex flex-col px-8 pb-4 pt-2">
-            <view v-for="r in rows" :key="r.key" class="tl-row flex items-start gap-3">
-              <text class="tl-row__time text-muted shrink-0">{{ r.timeText }}</text>
-              <view class="tl-row__chip rounded-full flex items-center justify-center shrink-0" :style="{ background: r.chipBg }">
-                <image class="tl-row__icon" :src="getIcon(r.icon, r.color)" mode="aspectFit" />
-              </view>
-              <view class="flex-1 min-w-0">
-                <text class="tl-row__title text-main block">{{ r.title }}</text>
-                <text class="tl-row__sub text-secondary block">{{ r.detail }}</text>
+        <view v-if="rows.length > 0" class="timeline__scroll-wrap">
+          <scroll-view scroll-y class="timeline__list">
+            <view class="flex flex-col px-8 pb-4 pt-2">
+              <view v-for="r in rows" :key="r.key" class="tl-row flex items-start gap-3">
+                <text class="tl-row__time text-muted shrink-0">{{ r.timeText }}</text>
+                <view class="tl-row__chip rounded-full flex items-center justify-center shrink-0" :style="{ background: r.chipBg }">
+                  <image class="tl-row__icon" :src="getIcon(r.icon, r.color)" mode="aspectFit" />
+                </view>
+                <view class="flex-1 min-w-0">
+                  <text class="tl-row__title text-main block">{{ r.title }}</text>
+                  <text class="tl-row__sub text-secondary block">{{ r.detail }}</text>
+                </view>
               </view>
             </view>
-          </view>
-        </scroll-view>
+          </scroll-view>
+          <!-- 底部柔和淡出：滚动高度非行高整数倍时，最后一行不再生硬腰斩直怼脚注 -->
+          <view class="timeline__fade" />
+        </view>
         <view v-else class="timeline__empty flex flex-col items-center py-8 gap-2">
           <image class="timeline__empty-icon" :src="getIcon('clock-empty', 'empty')" mode="aspectFit" />
           <text class="text-secondary">当天暂无事件记录</text>
@@ -250,13 +254,13 @@ page {
   box-sizing: border-box;
   // 固定视口骨架：外层不滚动，滚动收敛到时间线卡内（scroll-view）
   height: 100vh;
-  padding: 1.25rem;
+  padding: rpx(20);
   padding-top: var(--status-bar-height);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background-color: $color-bg;
-  padding-bottom: 160rpx;
+  padding-bottom: calc(160rpx + env(safe-area-inset-bottom)); // 悬浮 TabBar + 手势条一致呼吸距
 }
 
 .navbar {
@@ -347,11 +351,31 @@ page {
     font-size: 25rpx;
   }
 
+  // 滚动区外层：scroll-view 的定位父级，底部供淡出遮罩锚定
+  &__scroll-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
   &__list {
     // uni-h5 的 view 默认 content-box，scroll-view 作为 flex 子项需显式收缩
     flex: 1;
     min-height: 0;
     box-sizing: border-box;
+  }
+
+  // 淡出遮罩：透明 → 卡片底色，柔化裁切边缘；pointer-events 不挡滚动
+  &__fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 28rpx;
+    pointer-events: none;
+    background: linear-gradient(to bottom, rgba(255, 255, 255, 0), $color-card);
   }
 
   &__empty {
@@ -365,8 +389,10 @@ page {
   }
 
   &__foot {
+    margin-top: 8rpx;
+    padding-top: 16rpx;
+    border-top: 1px solid $color-divider; // 顶部分割线：脚注与滚动区视觉分离
     font-size: 21rpx;
-    padding-top: 12rpx;
   }
 }
 

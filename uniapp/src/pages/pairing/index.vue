@@ -527,7 +527,7 @@ onBeforeUnmount(() => {
 <template>
   <view class="page">
     <!-- ========= 导航栏 ========= -->
-    <view class="navbar sticky-top flex items-center">
+    <view class="navbar sticky-top flex items-center" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : undefined">
       <view class="navbar__back flex items-center justify-center" @tap="goBack">
         <image class="navbar__back-icon" :src="getIcon('chevron-left', 'ink')" mode="aspectFit" />
       </view>
@@ -547,7 +547,7 @@ onBeforeUnmount(() => {
       </template>
     </view>
 
-    <view class="main" :style="{ paddingTop: `${capsuleTopGap}px` }">
+    <view class="main">
       <!-- ========= 蓝牙权限被拒引导态（设计稿 21）：开启后 onShow 复核自动解除 ========= -->
       <template v-if="phase === 'permission-denied'">
         <view class="guide-hero flex flex-col items-center">
@@ -708,7 +708,7 @@ onBeforeUnmount(() => {
                   :key="b"
                   class="signal-bars__bar rounded-sm"
                   :class="{ 'signal-bars__bar--lit': b <= signalLevel(dev.RSSI) }"
-                  :style="{ height: `${4 + b * 3}px` }"
+                  :style="{ height: `${(4 + b * 3) * 2}rpx` }"
                 />
               </view>
               <view
@@ -964,7 +964,7 @@ page {
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
-  padding: 1.25rem; // 基础页边距（设计稿屏幕左右边距 20px）
+  padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0; // 状态栏避让移入吸顶 navbar 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
   min-height: 100vh;
   background-color: $color-bg;
@@ -1125,10 +1125,10 @@ page {
 
 .timeout-slash {
   position: absolute;
-  width: 3px;
+  width: 6rpx;
   height: 60%;
   background-color: $color-danger;
-  border-radius: 2px;
+  border-radius: 4rpx;
   transform: rotate(45deg);
 }
 

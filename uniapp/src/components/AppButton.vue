@@ -8,7 +8,8 @@
  * - danger 危险文本：红字、无底（退出登录）
  * - dangerOutline 危险描边：白底描边 + 红字（规范 5.5 设备详情页「解除配对」，
  *   高度沿用 quick 档 h48，5.5 标注的 h46 归一到组件档位）
- * 尺寸：cta = h50（页面主 CTA）；quick = h48（快捷操作对 1:1）；small = 104×34（扫描/停止扫描）。
+ * 尺寸：cta = h50（页面主 CTA）；quick = h48（快捷操作对 1:1）；small = 104×34（扫描/停止扫描）；
+ * inline = h36 自适应内容宽（行内紧凑档，与输入框同行的扫描/连接/添加等，避免固定宽挤扁输入框）。
  * disabled：#EDE6D8 底 + #A39B8C 文字（12.1 快捷操作禁用变体），不可点。
  * 按压反馈 opacity 0.8 / 80ms（规范 13.1 P2）。
  *
@@ -22,7 +23,7 @@ import { computed } from 'vue';
 
 interface Props {
   variant?: 'primary' | 'secondary' | 'danger' | 'danger-outline';
-  size?: 'cta' | 'quick' | 'small';
+  size?: 'cta' | 'quick' | 'small' | 'inline';
   disabled?: boolean;
 }
 
@@ -84,6 +85,15 @@ const hoverClass = computed(() => (props.disabled ? 'none' : 'app-btn--hover'));
   width: rpx(104);
   height: rpx(34);
   border-radius: rpx(17);
+  font-size: rpx(13);
+}
+
+/* 行内紧凑档：覆盖基础 .app-btn 的 width:100%，按内容自适应（输入行内不挤扁左侧输入框） */
+.app-btn--inline {
+  width: auto;
+  height: rpx(36);
+  padding: 0 rpx(14);
+  border-radius: rpx(18);
   font-size: rpx(13);
 }
 

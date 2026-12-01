@@ -972,10 +972,10 @@ onBeforeUnmount(() => {
           >
         </view>
         <view class="join-dialog__actions">
-          <AppButton variant="secondary" size="quick" :disabled="nameDialog.submitting" @tap="closeNameDialog">
+          <AppButton class="flex-1" variant="secondary" size="quick" :disabled="nameDialog.submitting" @tap="closeNameDialog">
             取消
           </AppButton>
-          <AppButton size="quick" :disabled="nameDialog.submitting" @tap="submitNameDialog">
+          <AppButton class="flex-1" size="quick" :disabled="nameDialog.submitting" @tap="submitNameDialog">
             <view v-if="nameDialog.submitting" class="dialog-spinner" />
             <text>{{ nameDialog.submitting ? '加入中…' : '确认加入' }}</text>
           </AppButton>
@@ -1053,10 +1053,10 @@ onBeforeUnmount(() => {
         </view>
 
         <view class="join-dialog__actions">
-          <AppButton variant="secondary" size="quick" :disabled="manualDialog.submitting" @tap="closeManualDialog">
+          <AppButton class="flex-1" variant="secondary" size="quick" :disabled="manualDialog.submitting" @tap="closeManualDialog">
             取消
           </AppButton>
-          <AppButton size="quick" :disabled="manualDialog.submitting" @tap="submitManualJoin">
+          <AppButton class="flex-1" size="quick" :disabled="manualDialog.submitting" @tap="submitManualJoin">
             <view v-if="manualDialog.submitting" class="dialog-spinner" />
             <text>{{ manualDialog.submitting ? '加入中…' : '加入家庭' }}</text>
           </AppButton>
@@ -1082,7 +1082,7 @@ page {
 .page {
   @include page-layout;
   box-sizing: border-box;
-  padding: 1.25rem; // 基础页边距（设计稿屏幕左右边距 20px）
+  padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0; // 状态栏避让移入吸顶 .header 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
 }
 
@@ -1109,7 +1109,8 @@ page {
 /*  未登录首屏（设计板 24，设计规范 v1.1.29 §5.7）                        */
 /* ------------------------------------------------------------------ */
 .guest-header {
-  padding: calc(var(--status-bar-height) + 12rpx) 0 0;
+  // 顶部呼吸距与已登录 .header 对齐（+22rpx）
+  padding: calc(var(--status-bar-height) + 22rpx) 0 0;
 
   &__greeting {
     font-size: 46rpx; // 23px
@@ -1647,10 +1648,7 @@ page {
     gap: rpx(10);
     width: 100%;
     margin-top: rpx(20);
-
-    :deep(.app-btn) {
-      flex: 1;
-    }
+    // 双按钮等宽由模板 AppButton 显式 flex-1 提供（:deep 穿透在小程序端不可靠）
   }
 }
 
@@ -1672,6 +1670,9 @@ page {
   height: rpx(34);
   padding: 0 rpx(16);
   background-color: $color-input-disabled;
+  // 常态占位透明描边：选中态加 1px 描边时不产生 2px 尺寸抖动
+  box-sizing: border-box;
+  border: 1px solid transparent;
 
   &--active {
     background-color: $color-primary-soft;

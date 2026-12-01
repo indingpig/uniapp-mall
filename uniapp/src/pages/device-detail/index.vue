@@ -502,7 +502,7 @@ function onLeaveTap() {
           <text class="row-value row-value--ssid" :class="device.ssid ? 'text-main' : 'text-muted'">{{ device.ssid || '--' }}</text>
           <!-- owner 专属「更换 Wi-Fi」入口（场景 C 在线一键换网）；成员只读（P-02） -->
           <template v-if="!isMember">
-            <text class="row-value text-primary font-medium shrink-0">更换</text>
+            <text class="row-value row-value--action text-primary font-medium shrink-0">更换</text>
             <image class="row-chevron shrink-0" :src="getIcon('chevron-right', 'primary')" mode="aspectFit" />
           </template>
         </view>
@@ -577,10 +577,10 @@ function onLeaveTap() {
           <text class="wifi-modal__hint text-muted block">继续按满 10 秒红灯会恢复出厂，请勿长按</text>
         </view>
         <view class="wifi-modal__actions">
-          <AppButton variant="secondary" size="quick" @tap="closeWifiModal">
+          <AppButton class="flex-1" variant="secondary" size="quick" @tap="closeWifiModal">
             取消
           </AppButton>
-          <AppButton size="quick" @tap="goWifiScan">
+          <AppButton class="flex-1" size="quick" @tap="goWifiScan">
             前往扫描
           </AppButton>
         </view>
@@ -647,8 +647,9 @@ page {
   box-sizing: border-box;
   display: flex; // 纵向 flex + 内容区 flex-1，让底部危险操作贴页底（设计稿 17）
   flex-direction: column;
-  padding: 1.25rem; // 基础页边距（设计稿屏幕左右边距 20px）
+  padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0; // 状态栏避让移入吸顶 navbar 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
+  padding-bottom: calc(rpx(24) + env(safe-area-inset-bottom)); // 底部说明文字避让全面屏手势条
   min-height: 100vh;
   background-color: $color-bg;
 }
@@ -713,6 +714,15 @@ page {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* WiFi 行「更换」入口：与 SSID 之间留出间距（list-row 默认零 gap，避免粘连） */
+.row-value--action {
+  margin-left: 16rpx;
+}
+
+.info-row .row-chevron {
+  margin-left: 4rpx;
 }
 
 /* ------------------------------------------------------------------ */
@@ -915,7 +925,7 @@ page {
 .firmware-bar {
   gap: 12rpx;
   padding: 22rpx 24rpx;
-  border-radius: 12rpx;
+  border-radius: rpx(12); // r12（注释口径 12px，勿写成 12rpx=6px）
   background-color: $color-amber-soft;
 
   &__icon {

@@ -68,7 +68,7 @@ function goHome() {
         <AppButton size="cta" @tap="goHome">
           进入首页
         </AppButton>
-        <text class="bottom__hint text-secondary block">如需退出，可在「设置 › 分享给家人」中操作</text>
+        <text class="bottom__hint text-secondary block">如需退出，可在「设置」页底部操作</text>
       </view>
     </view>
   </view>
@@ -85,8 +85,9 @@ page {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  padding: 1.25rem;
-  padding-top: calc(var(--status-bar-height) + 1.25rem);
+  padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
+  padding-top: calc(var(--status-bar-height) + rpx(20));
+  padding-bottom: calc(40rpx + env(safe-area-inset-bottom)); // CTA 避让全面屏手势条
   min-height: 100vh;
   background-color: $color-bg;
 }
@@ -96,7 +97,9 @@ page {
 /* ------------------------------------------------------------------ */
 
 .hero {
-  margin-top: 15vh; // 板④头图位于屏幕上三分之一处
+  // 板④头图位于屏幕上三分之一处；clamp 限制上距区间，中小屏不顶超一屏
+  //（超出 100vh 时 .bottom 的 margin-top:auto 坍缩为 0，按钮粘住权限卡）
+  margin-top: clamp(48rpx, 10vh, 180rpx);
 
   &__circle {
     width: 240rpx;
@@ -183,6 +186,7 @@ page {
 
 .bottom {
   margin-top: auto; // 吸收剩余空间贴底
+  padding-top: 40rpx; // margin-top 坍缩为 0 时（内容超一屏）仍保底呼吸距
   width: 100%;
 
   &__hint {

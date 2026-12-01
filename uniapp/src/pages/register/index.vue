@@ -79,7 +79,7 @@ function validate(): boolean {
   errors.password = password.value.length >= 8 && password.value.length <= 20 && /[a-z]/i.test(password.value) && /\d/.test(password.value)
     ? ''
     : '密码需 8–20 位，含字母和数字';
-  errors.confirm = confirm.value === password.value ? '' : '两次输入的密码不一致';
+  errors.confirm = !confirm.value ? '请再次输入密码' : (confirm.value === password.value ? '' : '两次输入的密码不一致');
   return !errors.name && !errors.phone && !errors.setupCode && !errors.password && !errors.confirm;
 }
 
@@ -267,6 +267,10 @@ function goLogin() {
 <style scoped lang="scss">
 .page {
   @include page-layout;
+  position: relative;
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding-bottom: calc(rpx(28) + env(safe-area-inset-bottom));
 }
 
 /* 返回键（v1.1.29：x16、状态栏下方 y56、40×40 热区 + 24px ic-chevron-left） */
@@ -438,6 +442,7 @@ function goLogin() {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
   height: 100%;
 }
 

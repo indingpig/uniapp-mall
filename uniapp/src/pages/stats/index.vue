@@ -560,7 +560,7 @@ const neutralRatio = computed(() =>
         <view class="flex items-center justify-between">
           <text class="card__title text-main font-semibold">哭闹次数</text>
           <view v-if="period === 'week' && cryTotal > 0" class="trend-badge trend-badge--amber rounded-pill">
-            <text class="trend-badge__text text-amber-ink">{{ cryTotal }} 次</text>
+            <text class="trend-badge__text">{{ cryTotal }} 次</text>
           </view>
           <view v-else-if="trendCry" class="trend-badge rounded-pill" :class="{ 'trend-badge--rose': trendCry === 'up' }">
             <text class="trend-badge__text">{{ cryBadgeText }}</text>
@@ -674,7 +674,7 @@ page {
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
-  padding: 1.25rem;
+  padding: rpx(20);
   padding-top: 0; // 状态栏避让移入吸顶 navbar 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
   min-height: 100vh;
   background-color: $color-bg;
@@ -737,6 +737,11 @@ page {
 
   &--amber {
     background-color: $color-amber-soft;
+
+    // scoped 内显式覆写字色：勿依赖模板原子类（会被本组件 scoped 基础色压过）
+    .trend-badge__text {
+      color: $color-amber-ink;
+    }
   }
 
   &--rose {
@@ -881,12 +886,7 @@ page {
   }
 }
 
-/* ---------- 首次空态（设计稿 13：完整结构同首页空态） ---------- */
-.page-title {
-  padding: 16rpx 4rpx 0;
-  font-size: 56rpx;
-}
-
+/* ---------- 首次空态（设计稿 13：完整结构同首页空态；.page-title 见上方统一定义） ---------- */
 .empty {
   // 空态统一自 state.scss（与历史页同形状）
   @include empty-state;
@@ -942,6 +942,7 @@ page {
 
 /* ---------- 部分数据态（L-04③，设计稿 11-部分数据） ---------- */
 .partial-banner {
+  margin-top: 24rpx; // 与分段控件拉开呼吸距（原先零间距贴死，而横幅下方卡片是 mt-6，上下失衡）
   gap: 12rpx;
   padding: 20rpx 24rpx;
   background-color: $color-amber-soft;
@@ -958,7 +959,13 @@ page {
   }
 }
 
+/* 横幅存在时首卡上距收紧（48rpx→32rpx），保持垂直节奏 */
+.partial-banner + .card {
+  margin-top: 32rpx;
+}
+
 .bars__offline {
+  margin-bottom: 10rpx; // 与柱底呼吸感对齐，不再紧贴下方星期标签
   width: 40rpx;
   height: 40rpx;
 }

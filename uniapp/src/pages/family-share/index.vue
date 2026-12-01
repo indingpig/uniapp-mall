@@ -472,7 +472,6 @@ function goBack() {
           <text v-if="joinCode" class="qr-card__code text-muted block">手动输入加入码 {{ joinCode.code }}</text>
         </view>
         <AppButton size="cta" class="qr-cta" @tap="onShareQrTap">
-          <image class="qr-cta__icon" :src="getIcon('scan', 'white')" mode="aspectFit" />
           分享二维码
         </AppButton>
       </view>
@@ -539,7 +538,7 @@ page {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  padding: 1.25rem;
+  padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0;
   min-height: 100vh;
   background-color: $color-bg;
@@ -701,11 +700,6 @@ page {
 
 .qr-cta {
   margin-top: 24rpx;
-
-  &__icon {
-    width: 32rpx;
-    height: 32rpx;
-  }
 }
 
 /* ------------------------------------------------------------------ */

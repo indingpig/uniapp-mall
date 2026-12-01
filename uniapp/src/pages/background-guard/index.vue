@@ -261,7 +261,7 @@ page {
   box-sizing: border-box;
   display: flex; // 纵向 flex + 内容区 flex-1，让中断态 CTA 贴页底（同设备详情页结构）
   flex-direction: column;
-  padding: 1.25rem;
+  padding: rpx(20);
   padding-top: 0; // 状态栏避让移入吸顶 navbar 自身
   min-height: 100vh;
   background-color: $color-bg;
@@ -431,7 +431,7 @@ page {
 
 .notes {
   padding: 24rpx;
-  background-color: $color-input-disabled;
+  background-color: $color-card-soft; // 与页面底色拉开可辨识色差（原 $color-input-disabled 与 $color-bg 几乎同色，真机隐身）
 
   &__line {
     font-size: 22rpx; // 11px

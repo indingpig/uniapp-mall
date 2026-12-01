@@ -2,7 +2,7 @@
 /**
  * 登录/注册输入块（设计规范 v1.1.29 §5.6，设计板 22/23）
  *
- * 关键规则——固定 82 节距 = 58 输入框 + 4 间距 + 20 错误槽：
+ * 关键规则——固定 82 节距 = 58 输入框 + 24 槽（含上下留白）：
  * 错误文案只占预留槽，校验前后高度一致、输入不跳；无内容时槽位留空不压缩。
  * 错误态：#F8E3DE 底 + #D96A5B 描边 + 标签转红 + 槽内 13px ic-error + 12px 红字，
  * 就地展示不弹 toast。提交中整表禁用：#F5EFE6 底 + #A39B8C 文字（设计板 22-提交中）。
@@ -200,17 +200,22 @@ function onConfirm(e: { detail: { value: string } }) {
   height: rpx(18);
 }
 
-// 固定槽位：58 框 + 4 间距 + 20 槽 = 82 节距，任何状态下不伸缩
+// 固定槽位：58 框 + 24 槽(含上下留白) = 82 节距，任何状态下不伸缩；
+// 报错行贴上沿（padding-top 4 + padding-bottom 6），远离下一输入框、贴近所属框
 .field__slot {
-  height: rpx(20);
-  margin-top: rpx(4);
+  box-sizing: border-box;
+  height: rpx(24);
+  padding-top: rpx(4);
+  padding-bottom: rpx(6);
+  display: flex;
+  align-items: flex-start;
 }
 
 .field__error {
   display: flex;
   align-items: center;
   gap: rpx(5);
-  height: 100%;
+  line-height: rpx(14);
 }
 
 .field__error__icon {
