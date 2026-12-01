@@ -32,7 +32,13 @@ import { ApiError, ok } from '../services/errors.js';
 /** 未注册账号的等耗时假哈希：登录未命中时也跑一次 scrypt，抹平「账号是否存在」的时序差 */
 const DUMMY_HASH = hashPassword('timing-parity-dummy-not-a-credential');
 
-export function createAuthRoutes(familyStore, { getHasDevice, notifyFamilyChanged } = {}) {
+export function createAuthRoutes(familyStore, {
+  getHasDevice,
+  notifyFamilyChanged,
+  /** 会话吊销后踢断已建立 WS 连接（ws/handler.js 注入，v1.1.38 审查修复） */
+  closeOtherOwnerConnections,
+  closeConnectionsByToken,
+} = {}) {
   const router = Router();
 
   router.post('/register', authLimiters.phoneIp, authLimiters.ip, (req, res) => {
@@ -125,6 +131,8 @@ export function createAuthRoutes(familyStore, { getHasDevice, notifyFamilyChange
     else {
       familyStore.logoutOwner(token);
     }
+    // 会话已吊销，主动断开本 token 的 WS 连接（否则被踢设备仍能收广播/下发 cmd）
+    closeConnectionsByToken?.(token);
     ok(res, null);
   });
 
@@ -149,6 +157,8 @@ export function createAuthRoutes(familyStore, { getHasDevice, notifyFamilyChange
       throw new ApiError(400, '新密码不能与当前密码相同');
     }
     familyStore.changeOwnerPassword(token, oldPassword, hashPassword(newPassword), verifyPassword);
+    // 已建立的 WS 连接不随 token 吊销自动断开，主动踢断其他设备的连接
+    closeOtherOwnerConnections?.(token);
     console.log('[Auth] 所有者修改密码成功，已保留当前会话并吊销其他设备');
     ok(res, null);
   });

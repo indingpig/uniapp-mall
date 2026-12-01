@@ -13,6 +13,8 @@ import {
   notifyDeviceSettingsChanged,
   sendCommandToEsp32,
   getDeviceMeta,
+  closeOtherOwnerConnections,
+  closeConnectionsByToken,
 } from './ws/handler.js';
 import { logNotifyConfig } from './services/notify.js';
 import { createBabyRoutes } from './routes/baby.js';
@@ -69,7 +71,12 @@ app.use('/api/stats', familyGuard, createStatsRoutes());
 // family 路由内部自带更细的角色校验（owner/member 分支），此处只挡匿名
 app.use('/api/family', createFamilyRoutes(familyStore, notifyFamilyChanged));
 // 所有者账号（白名单注册/登录/登出）：开放接口，内部挂双层限流
-app.use('/api/auth', createAuthRoutes(familyStore, { getHasDevice, notifyFamilyChanged }));
+app.use('/api/auth', createAuthRoutes(familyStore, {
+  getHasDevice,
+  notifyFamilyChanged,
+  closeOtherOwnerConnections,
+  closeConnectionsByToken,
+}));
 
 // ===== 错误契约（方案-接口状态码与业务码设计.md）=====
 // 未知 /api/* 一律 JSON 404（旧默认是 HTML 的 "Cannot GET /x"，还会在

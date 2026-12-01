@@ -59,6 +59,8 @@ export function createWSServer(server, detector, dataStore, familyStore) {
 
     const clientType = req.url.includes('esp32') ? 'esp32' : 'app';
     let familyRole = null;
+    /** app 客户端的家庭 token（仅作内存标记用于按会话踢断，绝不打印/落盘） */
+    let authToken = null;
 
     if (AUTH_MODE === 'off') {
       // 过渡模式：仅当显式配置 AUTH_MODE=off 时放行，用于固件未升级的空窗期
@@ -76,14 +78,13 @@ export function createWSServer(server, detector, dataStore, familyStore) {
       familyRole = 'device';
     } else {
       // app：必须持有 familyStore 签发的有效 token
-      let token = null;
       try {
-        token = url.searchParams.get('ftoken');
+        authToken = url.searchParams.get('ftoken');
       } catch {
-        token = null;
+        authToken = null;
       }
       try {
-        familyRole = familyStore.auth(token).role;
+        familyRole = familyStore.auth(authToken).role;
       } catch {
         // 无 token / token 失效 → 握手期拒绝。App 侧需引导用户先配对认领或扫码加入。
         denyHandshake(
@@ -96,7 +97,7 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, req, familyRole);
+      wss.emit('connection', ws, req, familyRole, authToken);
     });
   });
 
@@ -125,7 +126,7 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     dataStore.addEvent('noise', timestamp);
   });
 
-  wss.on('connection', (ws, req, familyRole) => {
+  wss.on('connection', (ws, req, familyRole, authToken) => {
     const clientType = req.url?.includes('esp32') ? 'esp32' : 'app';
 
     // ===== 鉴权已上移到 server 'upgrade' 事件（握手期拒绝）=====
@@ -134,6 +135,10 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     // AUTH_MODE=off 时 familyRole = 'device' | 'guest'，其余为 familyStore 角色。
 
     clients.add(ws);
+    // 会话内存标记（v1.1.38 审查修复）：改密/登出吊销 familyStore 里的 token 后，
+    // 据此把已建立的连接一并踢断。仅存本进程内存，绝不打印到日志或落盘
+    ws.authToken = clientType === 'app' ? authToken : null;
+    ws.authRole = familyRole;
     // 心跳存活标记：ws 库协议层自动回 pong（ESP32 固件 server_link.cpp 手写了
     // ping→pong 回执），清扫循环据此识别死连接
     ws.isAlive = true;
@@ -343,4 +348,38 @@ export function notifyFamilyChanged(payload) {
  *  在线 App 端据此即时同步本地偏好，后台本地通知门控（maybeNotifyCry）立即生效 */
 export function notifyDeviceSettingsChanged(payload) {
   broadcastToApps({ type: 'deviceSettings', ...payload });
+}
+
+/* 会话吊销踢断（v1.1.38 审查修复）：只吊销 familyStore 里的 token 管不住已建立的
+ * WS 连接——被踢设备仍能继续收实时广播、向 ESP32 下发 cmd。4001 为自定义
+ * 「会话已吊销」，App 端 onClose 后走既有重连链，下次握手被 upgrade 期 401 拒绝 */
+const WS_REVOKED_CODE = 4001;
+const WS_REVOKED_REASON = 'Session revoked';
+
+function closeWithRevoked(ws) {
+  try {
+    ws.close(WS_REVOKED_CODE, WS_REVOKED_REASON);
+  } catch {
+    // 连接已在关闭流程中：忽略
+  }
+}
+
+/** 改密成功后踢断其他设备的 owner WS 连接（保留当前 currentToken 的连接）。
+ *  只匹配 owner 角色：改密不吊销成员 token，成员连接不受影响 */
+export function closeOtherOwnerConnections(currentToken) {
+  for (const ws of clients) {
+    if (ws.authRole === 'owner' && ws.authToken && ws.authToken !== currentToken) {
+      closeWithRevoked(ws);
+    }
+  }
+}
+
+/** 登出 / 成员退出共享后踢断被吊销 token 对应的 WS 连接 */
+export function closeConnectionsByToken(token) {
+  if (!token) return;
+  for (const ws of clients) {
+    if (ws.authToken && ws.authToken === token) {
+      closeWithRevoked(ws);
+    }
+  }
 }

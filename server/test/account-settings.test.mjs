@@ -285,3 +285,99 @@ describe('账号设置契约 · v1.1.38（改密 / 改称呼 / 设备级设置�
     assert.equal(ds.cryAlertEnabled, true);
   });
 });
+
+/* ================================================================== */
+/*  改密踢 WS 连接（v1.1.38 审查修复补充）：只吊销 token 管不住已建立的    */
+/*  WS 连接，服务端必须主动断开，否则被踢设备仍能收广播、向设备下发 cmd。  */
+/*  独立 server 实例：改密会再翻一次密码，不污染上方主流程的密码状态。     */
+/* ================================================================== */
+
+describe('改密踢 WS 连接 · v1.1.38 审查修复', () => {
+  let server;
+  let dataDir;
+  let port;
+  /** 设备 A（发起改密，WS 连接保留） */
+  let tokenA;
+  /** 设备 B（改密后 owner WS 被服务端踢断） */
+  let tokenB;
+  /** 成员连接：改密不吊销成员 token，用于守护「只踢 owner」的边界 */
+  let memberToken;
+
+  before(async () => {
+    dataDir = makeDataDir('babycry-ws-kick-');
+    port = randomPort();
+    server = await startServer({
+      port,
+      dataDir,
+      env: {
+        OWNER_PHONE_WHITELIST: OWNER_PHONE,
+        OWNER_SETUP_CODE,
+        AUTH_SECRET,
+      },
+    });
+    tokenA = (await registerOwner(server.base, { name: '爸爸' })).token;
+    const login = await jsonPost(server.base, '/api/auth/login', {
+      phone: OWNER_PHONE, password: OWNER_PASSWORD,
+    });
+    tokenB = login.body.data.token;
+    const jc = await jsonPost(server.base, '/api/family/join-code', {}, authed(tokenA));
+    const join = await jsonPost(server.base, '/api/family/join', {
+      code: jc.body.data.code, name: '奶奶',
+    });
+    memberToken = join.body.data.token;
+  });
+
+  after(() => {
+    server.close();
+    removeDataDir(dataDir);
+  });
+
+  /** 开一条 app WS 并返回 open/close 兑现器 */
+  function openWs(token) {
+    return import('ws').then(({ default: WebSocket }) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?ftoken=${token}`);
+      const opened = new Promise(resolve => ws.once('open', resolve));
+      const closed = new Promise(resolve =>
+        ws.once('close', (code, reason) => resolve({ code, reason: reason.toString() })));
+      return { ws, opened, closed };
+    });
+  }
+
+  it('设备 A 改密后：设备 B 的 owner WS 被 4001 主动断开，A 与成员连接保持存活', async () => {
+    const connA = await openWs(tokenA);
+    const connB = await openWs(tokenB);
+    const connM = await openWs(memberToken);
+    await Promise.all([connA.opened, connB.opened, connM.opened]);
+
+    const r = await jsonPost(server.base, '/api/auth/change-password', {
+      oldPassword: OWNER_PASSWORD, newPassword: 'WsKick321a',
+    }, authed(tokenA));
+    assert.equal(r.status, 200);
+
+    // 设备 B：被服务端主动关闭（4001 / Session revoked），而非等心跳清扫
+    const closedB = await Promise.race([
+      connB.closed,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('device B ws not closed in 3s')), 3000)),
+    ]);
+    assert.equal(closedB.code, 4001);
+    assert.equal(closedB.reason, 'Session revoked');
+
+    // 设备 A 与成员连接：仍存活，应用层 ping → pong 往返即证
+    for (const conn of [connA, connM]) {
+      assert.equal(conn.ws.readyState, conn.ws.OPEN, 'connection should stay open');
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('pong timeout')), 3000);
+        // 用 on 而非 once：建连 init 帧可能晚于本监听注册到达，先吃掉一帧不认输
+        conn.ws.on('message', (raw) => {
+          if (JSON.parse(raw.toString()).type === 'pong') {
+            clearTimeout(timer);
+            resolve(undefined);
+          }
+        });
+        conn.ws.send(JSON.stringify({ type: 'ping' }));
+      });
+      conn.ws.close();
+    }
+    connB.ws.terminate();
+  });
+});
