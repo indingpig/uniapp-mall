@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import type { DeviceData } from '@/api/baby';
+import type { DeviceData, OtaStateData } from '@/api/baby';
 import type { MonitorSettings } from '@/utils/monitorSettings';
-import { onShow } from '@dcloudio/uni-app';
-import { computed, ref } from 'vue';
-import { fetchDevice, fetchDeviceSettings, fetchStatsSummary, openDeviceProvision, updateDeviceSettings } from '@/api/baby';
+import { onHide, onShow } from '@dcloudio/uni-app';
+import { computed, onBeforeUnmount, reactive, ref } from 'vue';
+import { fetchDevice, fetchDeviceSettings, fetchStatsSummary, openDeviceProvision, triggerFirmwareOta, updateDeviceSettings } from '@/api/baby';
 import { dissolveFamily, removeFamilyMember } from '@/api/family';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
@@ -125,9 +125,133 @@ function loadLocalRecords() {
 
 const settings = ref<MonitorSettings>(loadMonitorSettings());
 
-/** 固件更新信息（规范 5.5 固件更新条）：OTA/版本比对（todo-产品 P1-5）落地前
- *  恒为 null → 琥珀条整条隐藏；有数据时渲染「发现新版本 v{x}，建议更新」 */
-const firmwareUpdate = ref<{ version: string } | null>(null);
+/* ------------------------------------------------------------------ */
+/*  OTA 固件升级（方案-OTA远程固件升级施工计划.md 阶段 3）                */
+/*  进度以 1.5s 轮询 /device 的 otaState 为准（切页回来无缝续接），      */
+/*  WS otaProgress 广播不做跨页事件总线，实现更简单稳定                  */
+/* ------------------------------------------------------------------ */
+
+const ota = reactive({
+  confirming: false, // 确认框（目标版本/说明/勿断电提示）
+  running: false, // 进度弹框
+  state: 'idle' as OtaStateData['state'],
+  percent: 0,
+  error: null as string | null,
+  version: '',
+  notes: '',
+  triggering: false, // 触发请求防重入
+});
+let otaPollTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 琥珀更新条（仅所有者显示，成员视角隐藏）：绑定 /device 返回的可用更新 */
+const firmwareUpdate = computed(() => (!isMember.value ? device.value.firmwareUpdate ?? null : null));
+
+/** 服务端失败码 → 用户可读文案 */
+const otaErrorText = computed(() => {
+  const map: Record<string, string> = {
+    device_no_response: '设备未响应升级指令',
+    reboot_timeout: '设备重启后未回连，请检查设备电源与网络',
+    download_aborted: '固件下载中断',
+    sha256_mismatch: '固件校验失败，设备已拒绝刷写并恢复监护',
+    content_length_mismatch: '固件下载校验失败',
+    device_reported_failure: '设备报告升级失败',
+    sha256_selftest: '设备哈希模块自检失败',
+  };
+  if (!ota.error)
+    return '升级失败，请稍后重试';
+  return map[ota.error] ?? `升级失败（${ota.error}）`;
+});
+
+const otaPhaseText = computed(() => {
+  switch (ota.state) {
+    case 'triggered':
+      return '指令已下发，等待设备响应…';
+    case 'downloading':
+      return `下载固件中 ${ota.percent}%`;
+    case 'rebooting':
+      return '校验通过，设备重启中…';
+    case 'done':
+      return '升级成功';
+    case 'failed':
+      return otaErrorText.value;
+    default:
+      return '准备中…';
+  }
+});
+
+const otaBusy = computed(() => ota.state === 'triggered' || ota.state === 'downloading' || ota.state === 'rebooting');
+
+function stopOtaPoll() {
+  if (otaPollTimer) {
+    clearInterval(otaPollTimer);
+    otaPollTimer = null;
+  }
+}
+
+function startOtaPoll() {
+  stopOtaPoll();
+  otaPollTimer = setInterval(() => {
+    fetchDevice().then((d) => {
+      const s = d.otaState;
+      if (!s)
+        return;
+      ota.state = s.state;
+      ota.percent = s.percent;
+      ota.error = s.error;
+      if (s.state === 'done') {
+        stopOtaPoll();
+        uni.showToast({ title: `已升级到 v${s.targetVersion || ota.version}`, icon: 'none' });
+        loadDevice(); // 刷新固件版本行
+        setTimeout(() => {
+          ota.running = false;
+        }, 900);
+      }
+      else if (s.state === 'failed') {
+        stopOtaPoll();
+      }
+    }).catch(() => {
+      // 断网期间轮询失败：升级本身继续，等下一轮
+    });
+  }, 1500);
+}
+
+function onFirmwareBarTap() {
+  if (!firmwareUpdate.value || ota.triggering)
+    return;
+  ota.version = firmwareUpdate.value.version;
+  ota.notes = firmwareUpdate.value.notes ?? '';
+  ota.confirming = true;
+}
+
+function onOtaConfirm() {
+  if (ota.triggering)
+    return;
+  ota.triggering = true;
+  triggerFirmwareOta().then(() => {
+    ota.triggering = false;
+    ota.confirming = false;
+    ota.running = true;
+    ota.state = 'triggered';
+    ota.percent = 0;
+    ota.error = null;
+    startOtaPoll();
+  }).catch((e) => {
+    ota.triggering = false;
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  });
+}
+
+/** 失败后的重试 = 重新触发，状态交由新一轮轮询覆盖 */
+function onOtaRetry() {
+  onOtaConfirm();
+}
+
+/** 进度框仅在失败/成功落定后允许关闭；进行中点遮罩不响应（升级继续） */
+function onOtaRunningMaskTap() {
+  if (otaBusy.value)
+    return;
+  ota.running = false;
+}
 
 /** 普通偏好行：仅落本地（与设置页共用一份 monitorSettings） */
 function onSettingChange() {
@@ -181,6 +305,10 @@ onShow(() => {
     syncCryAlertFromServer();
   }
 });
+
+// 离页/卸载停轮询：升级本身在设备与服务端继续，回页 loadDevice 即见最新态
+onHide(stopOtaPoll);
+onBeforeUnmount(stopOtaPoll);
 
 /* ------------------------------------------------------------------ */
 /*  导航与操作                                                          */
@@ -345,11 +473,17 @@ function onLeaveTap() {
           <view class="flex-1" />
           <text class="row-value" :class="device.rssi != null ? 'text-main' : 'text-muted'">{{ device.rssi != null ? `${device.rssi} dBm` : '--' }}</text>
         </view>
+        <!-- 固件版本（OTA 阶段 1 起设备上报；旧固件显示 --） -->
+        <view class="info-row">
+          <text class="row-label text-secondary">固件版本</text>
+          <view class="flex-1" />
+          <text class="row-value" :class="device.fwVersion ? 'text-main' : 'text-muted'">{{ device.fwVersion ? `v${device.fwVersion}` : '--' }}</text>
+        </view>
       </view>
 
-      <!-- 固件更新条（规范 5.5 琥珀条，ic-download 16px）：OTA/版本比对（todo-产品
-           P1-5）落地前恒无版本数据，v-if 整条隐藏 —— 结构按设计稿先行实现 -->
-      <view v-if="firmwareUpdate" class="firmware-bar flex items-center">
+      <!-- 固件更新条（规范 5.5 琥珀条）：绑定 /device 可用更新真值，
+           仅所有者显示（成员 computed 恒 null），点击进入升级确认 -->
+      <view v-if="firmwareUpdate" class="firmware-bar flex items-center" @tap="onFirmwareBarTap">
         <image class="firmware-bar__icon" :src="getIcon('download', 'amberInk')" mode="aspectFit" />
         <text class="firmware-bar__text block">发现新版本 v{{ firmwareUpdate.version }}，建议更新</text>
         <view class="flex-1" />
@@ -405,6 +539,53 @@ function onLeaveTap() {
           </AppButton>
           <AppButton size="quick" @tap="goWifiScan">
             前往扫描
+          </AppButton>
+        </view>
+      </view>
+    </view>
+
+    <!-- ========= OTA 升级确认框（阶段 3，基底同 25 号换网弹框） ========= -->
+    <view v-if="ota.confirming" class="mask" @tap="ota.confirming = false">
+      <view class="wifi-modal" @tap.stop>
+        <text class="wifi-modal__title text-main block">固件更新</text>
+        <text class="wifi-modal__subtitle text-secondary block">发现新版本 v{{ ota.version }}</text>
+        <view class="ota-notes">
+          <text v-if="ota.notes" class="ota-notes__line text-main block">{{ ota.notes }}</text>
+          <text class="ota-notes__line text-main block">升级约需 1 分钟，期间设备会重启并短暂离线，请勿断电</text>
+        </view>
+        <view class="wifi-modal__actions">
+          <AppButton class="flex-1" variant="secondary" size="quick" :disabled="ota.triggering" @tap="ota.confirming = false">
+            取消
+          </AppButton>
+          <AppButton class="flex-1" size="quick" :disabled="ota.triggering" @tap="onOtaConfirm">
+            {{ ota.triggering ? '下发中…' : '开始升级' }}
+          </AppButton>
+        </view>
+      </view>
+    </view>
+
+    <!-- ========= OTA 进度框（1.5s 轮询 /device 驱动；进行中点遮罩不响应） ========= -->
+    <view v-if="ota.running" class="mask" @tap="onOtaRunningMaskTap">
+      <view class="wifi-modal" @tap.stop>
+        <text class="wifi-modal__title text-main block">正在升级固件</text>
+        <text class="wifi-modal__subtitle text-secondary block">目标版本 v{{ ota.version }}，请勿给设备断电</text>
+        <view class="ota-progress">
+          <view class="ota-progress__bar">
+            <view class="ota-progress__fill" :style="{ width: `${ota.percent}%` }" />
+          </view>
+          <text
+            class="ota-progress__text block"
+            :class="ota.state === 'failed' ? 'ota-progress__text--fail' : (ota.state === 'done' ? 'ota-progress__text--ok' : 'text-secondary')"
+          >
+            {{ otaPhaseText }}
+          </text>
+        </view>
+        <view v-if="ota.state === 'failed'" class="wifi-modal__actions">
+          <AppButton class="flex-1" variant="secondary" size="quick" @tap="ota.running = false">
+            关闭
+          </AppButton>
+          <AppButton class="flex-1" size="quick" @tap="onOtaRetry">
+            重试
           </AppButton>
         </view>
       </view>
@@ -552,6 +733,55 @@ page {
     gap: rpx(10);
     width: 100%;
     margin-top: rpx(24);
+  }
+}
+
+/* OTA 弹框附加件（基底沿用 .wifi-modal） */
+.ota-notes {
+  align-self: stretch;
+  margin-top: rpx(20);
+
+  &__line {
+    font-size: rpx(13);
+    line-height: rpx(22);
+
+    + .ota-notes__line {
+      margin-top: rpx(8);
+    }
+  }
+}
+
+.ota-progress {
+  align-self: stretch;
+  margin-top: rpx(24);
+
+  // 进度条：浅灰轨道 + 主绿填充（颜色一律 token，禁硬编码 hex）
+  &__bar {
+    overflow: hidden;
+    height: rpx(10);
+    background-color: $color-input-disabled;
+    border-radius: rpx(5);
+  }
+
+  &__fill {
+    height: 100%;
+    background-color: $color-primary;
+    border-radius: rpx(5);
+    transition: width 300ms ease;
+  }
+
+  &__text {
+    margin-top: rpx(12);
+    font-size: rpx(13);
+    text-align: center;
+
+    &--ok {
+      color: $color-primary-deep;
+    }
+
+    &--fail {
+      color: $color-danger;
+    }
   }
 }
 

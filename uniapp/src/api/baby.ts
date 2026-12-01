@@ -16,6 +16,22 @@ export interface VolumeData {
   timestamp: number;
 }
 
+/** OTA 升级运行态（方案-OTA远程固件升级施工计划.md §3.2，阶段 1） */
+export interface OtaStateData {
+  state: 'idle' | 'triggered' | 'downloading' | 'rebooting' | 'done' | 'failed';
+  targetVersion: string | null;
+  percent: number;
+  error: string | null;
+  updatedAt: number;
+}
+
+/** 可用固件更新（仅「在线 && 设备已上报版本 && 存在更高版本」时非 null） */
+export interface FirmwareUpdateData {
+  version: string;
+  notes?: string;
+  size?: number;
+}
+
 export interface DeviceData {
   name: string;
   connectionText: string;
@@ -25,6 +41,12 @@ export interface DeviceData {
   ssid?: string;
   ip?: string;
   rssi?: number;
+  /** 设备固件版本（OTA 阶段 1 起上报；旧固件缺失） */
+  fwVersion?: string;
+  /** 可用固件更新（在线且有更高版本时非 null） */
+  firmwareUpdate?: FirmwareUpdateData | null;
+  /** OTA 升级运行态 */
+  otaState?: OtaStateData;
 }
 
 export function fetchBabyStatus(): Promise<BabyStatusData> {
@@ -45,6 +67,15 @@ export function fetchDevice(): Promise<DeviceData> {
  */
 export function openDeviceProvision(): Promise<{ sent: boolean; windowSec: number }> {
   return http.post<{ sent: boolean; windowSec: number }>('/api/baby/device/open-provision').then(res => res.data);
+}
+
+/**
+ * 触发 OTA 远程固件升级（仅 owner，方案 §3.2）。
+ * 服务端校验链失败的业务码：503 DEVICE_OFFLINE / 404 NO_FIRMWARE_UPDATE /
+ * 409 OTA_IN_PROGRESS，由调用方映射提示
+ */
+export function triggerFirmwareOta(): Promise<{ accepted: boolean; version: string; size: number }> {
+  return http.post<{ accepted: boolean; version: string; size: number }>('/api/baby/ota/trigger').then(res => res.data);
 }
 
 /** 设备级设置（设计规范 v1.1.38：05 页「哭声提醒」设备总闸，仅 owner 可写） */

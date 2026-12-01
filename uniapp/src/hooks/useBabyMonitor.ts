@@ -28,7 +28,7 @@ const STALE_OFFLINE_MS = 15_000;
 const WATCHDOG_INTERVAL = 5_000;
 
 interface WsMessage {
-  type: 'init' | 'statusChange' | 'volume' | 'inference' | 'listenState' | 'familyChanged' | 'deviceSettings' | 'error';
+  type: 'init' | 'statusChange' | 'volume' | 'inference' | 'listenState' | 'familyChanged' | 'deviceSettings' | 'error' | 'otaProgress';
   status?: string;
   durationSec?: number;
   rms?: number;
@@ -48,6 +48,19 @@ interface WsMessage {
   memberId?: string;
   // error 消息 (成员发设备指令被拒等)
   message?: string;
+  // init 帧: 当前 OTA 升级运行态（OTA 阶段 1，升级中打开的 App 立即可见）
+  otaState?: {
+    state: 'idle' | 'triggered' | 'downloading' | 'rebooting' | 'done' | 'failed';
+    targetVersion: string | null;
+    percent: number;
+    error: string | null;
+    updatedAt: number;
+  };
+  // otaProgress 消息 (服务端流式下发固件时节流广播，OTA 阶段 1)。
+  // 页面侧进度以 1.5s 轮询 /device 为准（切页回来无缝续接，不强依赖本广播）
+  percent?: number;
+  version?: string;
+  error?: string;
 }
 
 export function useBabyMonitor() {
