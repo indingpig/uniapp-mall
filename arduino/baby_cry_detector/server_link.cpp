@@ -422,9 +422,10 @@ static void sendListenState() {
 // 后端转发到 App 设备详情页 (改进点 8 遥测)。SSID 来自设备自己的 NVS,
 // 非敏感凭据本体, 但仍按日志规范走 JSON 转义防注入
 static void sendDeviceInfo() {
-  // 最坏情形: 32 字节 SSID 中引号/反斜杠全转义翻倍 (64) + IP/RSSI/外壳 ≈ 130,
-  // msg[220] < wsSendMasked 缓冲 256, 安全
-  char msg[220];
+  // 最坏情形: 32 字节 SSID 中引号/反斜杠全转义翻倍 (64) + IP/RSSI/外壳 ≈ 150
+  // (OTA 阶段 1 起 appends "fwVersion":"x.y.z" ≈ 22), msg[240] < wsSendMasked
+  // 缓冲 256, 安全
+  char msg[240];
   String ssid = wifiGetCurrentSSID();
   String esc;
   esc.reserve(ssid.length() + 4);
@@ -442,8 +443,8 @@ static void sendDeviceInfo() {
     }
   }
   snprintf(msg, sizeof(msg),
-           "{\"type\":\"deviceInfo\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d}",
-           esc.c_str(), wifiGetIP().c_str(), (int)wifiGetRSSI());
+           "{\"type\":\"deviceInfo\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"fwVersion\":\"%s\"}",
+           esc.c_str(), wifiGetIP().c_str(), (int)wifiGetRSSI(), FW_VERSION);
   wsSendText(msg);
 }
 

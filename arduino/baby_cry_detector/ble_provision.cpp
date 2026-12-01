@@ -624,7 +624,7 @@ void bleProvisionRefreshDeviceInfo() {
   String ip = wifiGetIP();
   bool hasWifi = (ip.length() > 0 && ip != "0.0.0.0");
   String info = "{\"name\":\"" + s_deviceName + "\","
-                "\"version\":\"1.0\","
+                "\"version\":\"" FW_VERSION "\","
                 "\"ip\":\"" + ip + "\","
                 "\"has_wifi\":" + (hasWifi ? "true" : "false") + "}";
   s_charDevInfo->setValue(info.c_str());
