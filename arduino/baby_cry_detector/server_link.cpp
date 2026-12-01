@@ -11,6 +11,7 @@
 
 #include "audio_pipeline.h"
 #include "config.h"
+#include "ota_updater.h"
 #include "tls_roots.h"
 #include "wifi_connect.h"
 
@@ -39,8 +40,11 @@ static WiFiClient*       s_conn = nullptr;
 static bool     s_tlsCertSet = false;   // 根证书只在首次 wss 会话前配置一次
 
 static uint32_t s_lastAttempt = 0;
-static uint32_t s_backoffMs = SERVER_BACKOFF_MIN_MS;   // 指数退避: 3→6→12→24→30s
+static uint32_t s_backoffMs = SERVER_BACKOFF_MIN_MS;   // 指数退避: 3→6→12→24→30s 封顶
 static bool s_authRejected = false;   // 握手期 401 锁定: true 时停止重连（serverLinkStart 复位）
+static bool s_suspendedForOta = false;  // OTA 升级中挂起: 断开且不重连（ota_updater 专用, 阶段 2）
+static char s_otaErr[32] = { 0 };       // 待补报的 OTA 失败码（重连成功后发一帧 otaStatus）
+static bool s_otaErrPending = false;
 static uint32_t s_lastAudioSend = 0;
 static uint32_t s_lastPingMs = 0;    // 上次 WS 心跳 ping
 static uint32_t s_lastRxMs = 0;      // 上次收到服务端任何字节 (死链检测用)
@@ -154,6 +158,22 @@ static bool handleFrame(uint8_t opcode, const uint8_t* payload, size_t len) {
     memcpy(text, payload, len);
     text[len] = '\0';
     String cmd = extractJsonString(text, "cmd");
+    if (cmd == "ota_update") {
+      // OTA 阶段 2: ota_update 携带 version/size/sha256, 直接交 ota_updater
+      // 校验置任务（不进通用 cmd 回调——那条路没有参数通道，且升级指令不该
+      // 与监听开关同权）。loop 异步执行, 此处绝不阻塞刷写
+      String ver = extractJsonString(text, "version");
+      String sha = extractJsonString(text, "sha256");
+      size_t size = 0;
+      const char* sp = strstr(text, "\"size\"");
+      if (sp != nullptr) {
+        sp = strchr(sp + 6, ':');
+        if (sp != nullptr) size = (size_t)strtoul(sp + 1, nullptr, 10);
+      }
+      Serial.printf("[ServerLink] cmd: ota_update → %s (%u bytes)\n", ver.c_str(), (unsigned)size);
+      otaRequestUpdate(ver.c_str(), size, sha.c_str());
+      return true;
+    }
     if (cmd.length() > 0 && s_cmdCb) {
       Serial.printf("[ServerLink] cmd: %s\n", cmd.c_str());
       s_cmdCb(cmd.c_str());
@@ -519,8 +539,29 @@ bool serverLinkAuthRejected() {
   return s_authRejected;
 }
 
+void serverLinkSuspendForOta() {
+  s_suspendedForOta = true;
+  disconnect();   // 主动断开 (释放 TLS 内部堆); loop 短路保证不重连不收发
+  Serial.println("[ServerLink] OTA 挂起: WS 已断开, 暂停重连 (单 TLS 会话内存预算)");
+}
+
+void serverLinkResumeAfterOta() {
+  if (!s_suspendedForOta) return;
+  s_suspendedForOta = false;
+  s_lastAttempt = 0;   // 清退避, loop 下轮立即重连
+  s_backoffMs = SERVER_BACKOFF_MIN_MS;
+  Serial.println("[ServerLink] OTA 恢复: 解除挂起, 立即重连");
+}
+
+void serverLinkQueueOtaError(const char* err) {
+  if (err == nullptr) return;
+  strlcpy(s_otaErr, err, sizeof(s_otaErr));
+  s_otaErrPending = true;
+}
+
 void serverLinkLoop() {
   if (!s_started) return;
+  if (s_suspendedForOta) return;   // OTA 升级中: 完全短路 (断开态, 不重连不收发)
   if (s_authRejected) return;   // 令牌被拒: 停止重连, 等重新配网或重启
 
   /* WiFi 断网感知: 断网时立即收敛连接状态, 不空撞 DNS (DNS 解析在断网卡上
@@ -552,6 +593,16 @@ void serverLinkLoop() {
         s_backoffMs = SERVER_BACKOFF_MIN_MS;          // 成功复位退避
         if (s_listening) sendListenState();           // 重连补发监听状态
         sendDeviceInfo();                             // 建连上报 SSID/IP/RSSI 遥测
+        if (s_otaErrPending) {
+          // OTA 刷写失败后的补报（阶段 2）: 失败码已由 serverLinkQueueOtaError
+          // 入队, 此刻连接已恢复, 发完即清（只报一次）
+          s_otaErrPending = false;
+          char otaMsg[96];
+          snprintf(otaMsg, sizeof(otaMsg),
+                   "{\"type\":\"otaStatus\",\"ok\":false,\"error\":\"%s\"}", s_otaErr);
+          wsSendText(otaMsg);
+          Serial.printf("[ServerLink] OTA 失败码已补报: %s\n", s_otaErr);
+        }
       } else {
         s_backoffMs = s_backoffMs * 2 >= SERVER_BACKOFF_MAX_MS
                           ? SERVER_BACKOFF_MAX_MS

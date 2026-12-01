@@ -43,6 +43,7 @@
 #include "wifi_connect.h"
 #include "audio_pipeline.h"
 #include "baby_infer.h"
+#include "ota_updater.h"
 #include "server_link.h"
 #include "collect_server.h"
 #include "led.h"
@@ -351,6 +352,9 @@ void onServerLinkState(bool connected) {
   bleProvisionUpdateStatus(connected ? BLE_STATUS_SERVER_CONNECTED
                                      : BLE_STATUS_WIFI_CONNECTED);
   if (connected) {
+    // OTA 阶段 2 (幂等): 新固件首次健康确认 (取消回滚标记) + 运行分区/版本
+    // 打印 —— wss 建连成功即视为 WiFi/TLS/主链路全活, 此刻锁槽才安全
+    otaConfirmBootIfPending();
     // 远程开的窗 (s_windowFromRemote) 在尚未提交新配置前不关:
     // 旧 WS 闪断重连会再触发本回调, 无条件关窗会把刚开的窗误杀
     if (!s_windowFromRemote || s_provisionSubmitted) {
@@ -476,6 +480,34 @@ void setup() {
 }
 
 void loop() {
+  // OTA 待执行任务（阶段 2）: 优先级最高 —— 升级要停推理/停 BLE 释放内存,
+  // 先把子系统逐一收掉再拉起专用 16KB 栈任务（HTTPClient→TLS 握手栈深
+  // loopTask 扛不住, 真机 Stack canary 崩过一次; 任务内部断 WS→下载→刷写→
+  // 校验→翻槽重启, 失败则恢复 WS 并补报 otaStatus）
+  static bool s_otaBleDisabled = false;
+  if (otaHasPending() && !otaIsRunning()) {
+    Serial.println("[OTA] loop 检测到升级任务, 开始收子系统");
+    stopListening();                 // 停 EI 推理与监听态上报
+    if (s_windowActive) {
+      closeProvisionWindow();        // 关配网窗 + 停广播（若开着）
+    }
+    bleProvisionSetEnabled(false);   // 停 BLE, 释放蓝牙栈内存
+    s_otaBleDisabled = true;
+    otaRunPending();                 // 非阻塞: 拉起 16KB 栈任务
+  }
+  if (otaIsRunning()) {
+    // 升级任务独占期: 主循环让路（成功路径以 restart 结尾不再回来）。
+    // 红线: loopTask 仍在 TWDT 名册上, early-return 必须先喂狗——原喂狗点
+    // 在 loop() 末尾, 跳过即饿死 (2026-12-01 真机 TWDT panic, 下载 71% 处复位)
+    esp_task_wdt_reset();
+    return;
+  }
+  if (s_otaBleDisabled) {
+    s_otaBleDisabled = false;
+    bleProvisionSetEnabled(true);    // 仅失败路径会走到这里（成功已 restart）
+    // 推理由 onServerLinkState(true)/30s 重试按既有路径自动恢复, 零人工介入
+  }
+
   // WiFi 连接状态机轮询
   wifiLoop();
 

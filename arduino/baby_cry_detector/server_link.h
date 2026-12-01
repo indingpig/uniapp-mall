@@ -40,3 +40,16 @@ bool serverLinkIsConnected();
 /* 设备令牌被 server 握手期拒绝 (HTTP 401) 时为 true: 重连循环已停止,
  * 恢复途径 = 重新配网 (WiFi 重连会重跑 serverLinkStart 并复位) 或重启 */
 bool serverLinkAuthRejected();
+
+/* ==== OTA 支持 (阶段 2, 见 ota_updater.h) ==== */
+
+/* 升级前挂起: 主动断开现有连接 (释放静态 WiFiClientSecure 的 TLS 内部堆),
+ * 并暂停 serverLinkLoop 的重连/收发——单 TLS 会话内存预算的另一半 */
+void serverLinkSuspendForOta();
+
+/* 升级失败后恢复: 解除挂起, 清退避立即重连; 连上后按既有路径恢复推理 */
+void serverLinkResumeAfterOta();
+
+/* OTA 失败码入队 (≤31 字符 snake_case): 重连成功后自动补发
+ * {"type":"otaStatus","ok":false,"error":"<err>"} 一帧 */
+void serverLinkQueueOtaError(const char* err);
