@@ -40,6 +40,9 @@ const isOnline = computed(() => device.value.isOnline);
 function loadDevice() {
   fetchDevice().then((d) => {
     device.value = d;
+    // 切页/切后台回来：otaState 续接进度（审查 P1——此前只停轮询不续接,
+    // 进度框因 otaBusy 卡死点遮罩也关不掉）
+    applyOtaState(d.otaState);
   }).catch(() => {});
 }
 
@@ -188,27 +191,60 @@ function stopOtaPoll() {
   }
 }
 
+/**
+ * OTA 运行态统一入口（审查 P1）：loadDevice 与轮询共用。
+ * - 进行中（含切页/切后台回来的续接）：同步状态并确保弹框与轮询在跑
+ * - 落定且弹框开着：停轮询并按既有逻辑 toast / 留给失败态重试按钮
+ * - 成员视角不接管（更新条与进度弹框都仅所有者可见）
+ */
+function applyOtaState(s?: OtaStateData | null) {
+  if (!s || isMember.value)
+    return;
+  if (s.state === 'triggered' || s.state === 'downloading' || s.state === 'rebooting') {
+    ota.state = s.state;
+    ota.percent = s.percent;
+    ota.error = s.error;
+    if (s.targetVersion)
+      ota.version = s.targetVersion;
+    ota.running = true;
+    if (!otaPollTimer)
+      startOtaPoll();
+    return;
+  }
+  // idle: 服务端已复位（如设备重启后状态归零），直接收起弹框不再轮询
+  if (s.state === 'idle') {
+    stopOtaPoll();
+    ota.running = false;
+    ota.state = 'idle';
+    return;
+  }
+  // 已落定：只在本弹框开着时收尾（历史 done/failed 不打扰新会话）
+  if (!ota.running)
+    return;
+  // done 幂等闸（审查）：device.value 已由本次 fetchDevice 刷新，绝不能再回调
+  // loadDevice——否则 loadDevice→applyOtaState(done) 会递归循环刷爆 toast
+  const alreadyDone = ota.state === 'done';
+  if (alreadyDone)
+    return;
+  ota.state = s.state;
+  ota.percent = s.percent;
+  ota.error = s.error;
+  stopOtaPoll();
+  if (s.state === 'done') {
+    uni.showToast({ title: `已升级到 v${s.targetVersion || ota.version}`, icon: 'none' });
+    setTimeout(() => {
+      ota.running = false;
+    }, 900);
+  }
+  // failed: 弹框展示失败文案与重试按钮（轮询已停）
+}
+
 function startOtaPoll() {
   stopOtaPoll();
   otaPollTimer = setInterval(() => {
     fetchDevice().then((d) => {
-      const s = d.otaState;
-      if (!s)
-        return;
-      ota.state = s.state;
-      ota.percent = s.percent;
-      ota.error = s.error;
-      if (s.state === 'done') {
-        stopOtaPoll();
-        uni.showToast({ title: `已升级到 v${s.targetVersion || ota.version}`, icon: 'none' });
-        loadDevice(); // 刷新固件版本行
-        setTimeout(() => {
-          ota.running = false;
-        }, 900);
-      }
-      else if (s.state === 'failed') {
-        stopOtaPoll();
-      }
+      device.value = d;
+      applyOtaState(d.otaState);
     }).catch(() => {
       // 断网期间轮询失败：升级本身继续，等下一轮
     });
@@ -244,6 +280,13 @@ function onOtaConfirm() {
 /** 失败后的重试 = 重新触发，状态交由新一轮轮询覆盖 */
 function onOtaRetry() {
   onOtaConfirm();
+}
+
+/** 确认框遮罩: 下发中禁止误关（审查 P1） */
+function closeOtaConfirm() {
+  if (ota.triggering)
+    return;
+  ota.confirming = false;
 }
 
 /** 进度框仅在失败/成功落定后允许关闭；进行中点遮罩不响应（升级继续） */
@@ -545,7 +588,7 @@ function onLeaveTap() {
     </view>
 
     <!-- ========= OTA 升级确认框（阶段 3，基底同 25 号换网弹框） ========= -->
-    <view v-if="ota.confirming" class="mask" @tap="ota.confirming = false">
+    <view v-if="ota.confirming" class="mask" @tap="closeOtaConfirm">
       <view class="wifi-modal" @tap.stop>
         <text class="wifi-modal__title text-main block">固件更新</text>
         <text class="wifi-modal__subtitle text-secondary block">发现新版本 v{{ ota.version }}</text>
@@ -584,8 +627,8 @@ function onLeaveTap() {
           <AppButton class="flex-1" variant="secondary" size="quick" @tap="ota.running = false">
             关闭
           </AppButton>
-          <AppButton class="flex-1" size="quick" @tap="onOtaRetry">
-            重试
+          <AppButton class="flex-1" size="quick" :disabled="ota.triggering" @tap="onOtaRetry">
+            {{ ota.triggering ? '重试中…' : '重试' }}
           </AppButton>
         </view>
       </view>
