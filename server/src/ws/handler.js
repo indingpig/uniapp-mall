@@ -157,6 +157,10 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     // 据此把已建立的连接一并踢断。仅存本进程内存，绝不打印到日志或落盘
     ws.authToken = clientType === 'app' ? authToken : null;
     ws.authRole = familyRole;
+    // 原生壳告警精简通道（方案 §2.1）：?mode=alert 的连接只收低频状态/设置帧，
+    // 高频波形帧（volume/inference/listenState）对其跳过——壳侧只负责秒级告警，
+    // 不渲染波形，省流量省电。req.url 在 upgrade 阶段已成功解析过，此处不会抛
+    ws.alertOnly = new URL(req.url, 'http://localhost').searchParams.get('mode') === 'alert';
     // 心跳存活标记：ws 库协议层自动回 pong（ESP32 固件 server_link.cpp 手写了
     // ping→pong 回执），清扫循环据此识别死连接
     ws.isAlive = true;
@@ -203,14 +207,14 @@ export function createWSServer(server, detector, dataStore, familyStore) {
           detector.feed(msg.rms, msg.peak, label);
           dataStore.addRecord(msg.rms, msg.peak, detector.status);
 
-          // 广播音量数据给所有 app 客户端
+          // 广播音量数据给所有 app 客户端（告警壳连接跳过，见 ws.alertOnly）
           broadcastToApps({
             type: 'volume',
             rms: msg.rms,
             peak: msg.peak,
             status: detector.status,
             durationSec: detector.getDurationSec(),
-          });
+          }, { skipAlert: true });
           return;
         }
 
@@ -222,14 +226,14 @@ export function createWSServer(server, detector, dataStore, familyStore) {
             label: msg.label,
             score: msg.score,
             rms: msg.rms,
-          });
+          }, { skipAlert: true });
           return;
         }
 
         if (msg.type === 'listenState' && clientType === 'esp32') {
           // 设备监听状态回执: { type:'listenState', listening }
           deviceListening = !!msg.listening;
-          broadcastToApps({ type: 'listenState', listening: deviceListening });
+          broadcastToApps({ type: 'listenState', listening: deviceListening }, { skipAlert: true });
           return;
         }
 
@@ -336,11 +340,13 @@ function broadcast(data) {
   }
 }
 
-/* 只发给 App 客户端 (设备不需要 volume/inference 回声) */
-function broadcastToApps(data) {
+/* 只发给 App 客户端 (设备不需要 volume/inference 回声)。
+ * skipAlert: true = 高频波形帧，对 mode=alert 壳连接跳过（方案 §2.1）；
+ * 低频状态/设置帧（statusChange/deviceSettings/familyChanged）不传，壳必收 */
+function broadcastToApps(data, { skipAlert = false } = {}) {
   const json = JSON.stringify(data);
   for (const ws of clients) {
-    if (ws.readyState === ws.OPEN && ws !== esp32Client) {
+    if (ws.readyState === ws.OPEN && ws !== esp32Client && !(skipAlert && ws.alertOnly)) {
       ws.send(json);
     }
   }
@@ -374,7 +380,8 @@ export function getDebugClients() {
   for (const ws of clients) {
     list.push({
       id: ws.clientId,
-      clientType: ws === esp32Client ? 'esp32' : 'app',
+      // mode=alert 壳连接单独标记，调试台「在线客户端」表一眼确认原生壳是否在线
+      clientType: ws === esp32Client ? 'esp32' : (ws.alertOnly ? 'app-shell' : 'app'),
       role: ws.authRole,
       connectedAt: ws.connectedAt,
       isAlive: ws.isAlive,
@@ -383,16 +390,16 @@ export function getDebugClients() {
   return list;
 }
 
-/** 调试引擎心跳帧广播（只发 App 客户端，结构与真实 volume 帧一致） */
+/** 调试引擎心跳帧广播（只发 App 客户端，结构与真实 volume 帧一致；壳连接跳过） */
 export function broadcastDebugVolume(frame) {
-  broadcastToApps({ type: 'volume', ...frame });
+  broadcastToApps({ type: 'volume', ...frame }, { skipAlert: true });
 }
 
 /** 调试监听态广播：同步模块级真值（晚入 App 的 init 才不会拿到过期开关），
- *  设备真实 listenState 回执到达时自动覆盖回真值 */
+ *  设备真实 listenState 回执到达时自动覆盖回真值（壳连接跳过） */
 export function broadcastDebugListenState(listening) {
   deviceListening = !!listening;
-  broadcastToApps({ type: 'listenState', listening: deviceListening });
+  broadcastToApps({ type: 'listenState', listening: deviceListening }, { skipAlert: true });
 }
 
 /** 当前监听态（调试台快照用） */
@@ -426,9 +433,10 @@ export function notifyDeviceSettingsChanged(payload) {
   broadcastToApps({ type: 'deviceSettings', ...payload });
 }
 
-/** OTA 进度广播（阶段 1）：otaStore 状态机每次对外发布经此推给在线 App */
+/** OTA 进度广播（阶段 1）：otaStore 状态机每次对外发布经此推给在线 App
+ *  （纯 UI 帧，告警壳连接不需要，跳过） */
 export function notifyOtaProgress(payload) {
-  broadcastToApps({ type: 'otaProgress', ...payload });
+  broadcastToApps({ type: 'otaProgress', ...payload }, { skipAlert: true });
 }
 
 // 注入进度广播回调（otaStore 不反向 import handler，避免循环依赖）。
