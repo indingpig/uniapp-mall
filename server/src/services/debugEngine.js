@@ -234,6 +234,11 @@ export function forceCry(opts = {}) {
   };
 
   if (delaySec > 0) {
+    // 先释放旧接管再挂延时定时器：否则上一轮锁的到期自动恢复回调会在延时窗内
+    // clearTimers() 连带取消本定时哭声（实证：立即哭声后马上点「延迟 5s 测锁屏」，
+    // 旧锁 2s 到期回调把 5s 定时静默吞掉，锁屏场景永远等不到触发）。
+    // 换锁语义 = 结束当前一切模拟，干净等完延时窗再开哭
+    if (override) releaseOverride({ restore: true });
     addTimer(setTimeout(fire, delaySec * 1000));
     recordDebugEvent('cry', `已定时 ${delaySec}s 后模拟哭声`);
     return { seq: seq + 1, scheduled: true, delaySec };
