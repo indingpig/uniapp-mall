@@ -18,6 +18,7 @@ import { authErrorOf, loginByPassword } from '@/api/auth';
 import { CACHE_KEY } from '@/constants/cache';
 import { applyOwnerAuth } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
+import { ensureKeepAliveSynced } from '@/utils/keepalive';
 import { storage } from '@/utils/storage';
 
 const PHONE_RE = /^1[3-9]\d{9}$/;
@@ -72,6 +73,8 @@ async function onSubmit() {
     // 记住手机号（仅号码，绝不存密码）→ 写 Owner 身份（多端登录补配对占位）→ 回首页
     storage.set(CACHE_KEY.LAST_LOGIN_PHONE, cleanPhone(phone.value));
     applyOwnerAuth(data);
+    // 壳轮询配置立即对齐（token 刚落盘，登录不重跑 App onLaunch）
+    ensureKeepAliveSynced();
     uni.showToast({ title: '登录成功', icon: 'success' });
     setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
   }

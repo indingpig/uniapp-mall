@@ -4,7 +4,7 @@ import { fetchBabyStatus, fetchDevice, fetchVolume } from '@/api/baby';
 import { STATUS_META, toCardState } from '@/constants/babyStatus';
 import { colors } from '@/constants/colors';
 import { clearFamilyIdentity, getFamilyMember, getFamilyOwner, getFamilyRole } from '@/utils/family';
-import { pingKeepAlive } from '@/utils/keepalive';
+import { pingKeepAlive, syncKeepAliveConfig } from '@/utils/keepalive';
 import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
 import { maybeNotifyCry } from '@/utils/notify';
 import { resolveServerUrl } from '@/utils/server';
@@ -165,6 +165,8 @@ export function useBabyMonitor() {
       return;
     clearFamilyIdentity();
     clearPairingRecords();
+    // 凭据已清空，立即把壳轮询配置同步为空（被移除/解散后壳不再带旧 token 轮询）
+    syncKeepAliveConfig();
     closeWs();
     stopPolling();
     uni.showToast({ title: '已退出该设备的共享', icon: 'none' });

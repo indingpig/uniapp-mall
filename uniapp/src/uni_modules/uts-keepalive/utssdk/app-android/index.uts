@@ -20,7 +20,21 @@
  * 前台服务可能被 START_STICKY 重建、而 JS 运行时并没有恢复，此时通知栏仍写着
  * 「后台监护已开启」，实际 WS 已断、哭声通知永远不会发。故：
  * - JS 侧 useBabyMonitor 在 WS 连接期间定期调 heartbeat() 写时间戳；
- * - 本服务每 30s 查一次，超过 90s 没心跳就把常驻通知改写为「监护已中断」。
+ * - 本服务每 30s 查一次，超 90s 无心跳 → 常驻通知进入「兜底/中断」态（见下）。
+ *
+ * 壳轮询兜底（2026-12-02 方案-壳轮询哭声提醒.md）——堵「重启/杀进程后到用户
+ * 打开 App 之间」的哭声提醒真空窗口：
+ * - JS start() 时把 serverUrl / familyToken / pushNotify 写入 SharedPreferences，
+ *   重启后 BootReceiver 拉起的壳能读到（token 无 TTL，仅吊销失效）；
+ * - 心跳过期（JS 死或 WS 断）且凭据齐备时，壳用 okhttp 原生轮询
+ *   GET {serverUrl}/api/baby/status（30s 粒度，单飞防重入）；
+ * - status=crying 且设备级总闸 cryAlertEnabled 开 且本机 push_notify 开，且
+ *   非 crying→crying 上升沿时，发高优先级告警通知（channel baby_cry_alert）；
+ *   离开 crying / 总闸关 / JS 恢复时 cancel；
+ * - 401/403（凭据被吊销）→ 停轮询，常驻通知如实切「监护已中断」，等 JS 恢复
+ *   后由 start()/updateConfig() 带新凭据自动解除。
+ * 常驻通知三态：active（实时监护中）/ fallback（兜底监护中）/ interrupted（已中断），
+ * 让用户一眼分辨「实时」「30s 兜底」「失效」三种实际状况。
  *
  * service/receiver 声明在插件的 AndroidManifest.xml（云打包合并），类名固定为
  * uts.sdk.modules.utsKeepalive.*（uni_modules 插件 ID 转驼峰规则），Intent 用
@@ -44,34 +58,176 @@ import Handler from 'android.os.Handler';
 import Looper from 'android.os.Looper';
 import BroadcastReceiver from 'android.content.BroadcastReceiver';
 import System from 'java.lang.System';
+/* 壳轮询：okhttp 为基座内置重打包库（dc.squareup.* 命名空间），不得进 config.json
+   （AGENTS.md 铁律：云端 bundleKotlin 的 classpath 只含基座自带 dc.*，原生 okhttp3.*
+   会 Unresolved reference——2026-11-24 六连败根因）。org.json 为 Android 框架自带。 */
+import OkHttpClient from 'dc.squareup.okhttp3.OkHttpClient';
+import Request from 'dc.squareup.okhttp3.Request';
+import Response from 'dc.squareup.okhttp3.Response';
+import TimeUnit from 'java.util.concurrent.TimeUnit';
+import JSONObject from 'org.json.JSONObject';
+import AtomicBoolean from 'java.util.concurrent.atomic.AtomicBoolean';
 
 const NOTIFICATION_ID : Int = 1001;
 const CHANNEL_ID = 'baby_keepalive';
 const CHANNEL_NAME = '后台保活';
 const NOTIFY_TITLE = '宝宝监护器运行中';
 const NOTIFY_TEXT = '后台监护已开启，锁屏也能收到哭声提醒';
-/* 心跳超时后的诚实文案：宁可说「中断了」，不能让用户以为还在监护 */
+
+/* 常驻通知三态（state 字符串与 buildPersistentNotification 对应） */
+const STATE_ACTIVE = 'active';
+const STATE_FALLBACK = 'fallback';
+const STATE_FALLBACK_OFF = 'fallback_off';
+const STATE_INTERRUPTED = 'interrupted';
+const NOTIFY_TITLE_FALLBACK = '后台兜底监护中';
+const NOTIFY_TEXT_FALLBACK_ON = 'App 未运行，已切换 30 秒轮询接收哭声提醒，点开恢复实时连接';
+const NOTIFY_TEXT_FALLBACK_OFF = 'App 未运行，本机已关闭推送通知，点开恢复实时连接';
+/* 心跳超时且无法兜底时的诚实文案：宁可说「中断了」，不能让用户以为还在监护 */
 const NOTIFY_TITLE_STALE = '监护已中断';
-const NOTIFY_TEXT_STALE = '与设备失联或 App 被系统回收，点开恢复监护';
+const NOTIFY_TEXT_STALE = '登录凭据失效或未登录，点开恢复监护';
+
+/* 哭声告警通知：与常驻通知严格分离（独立 channel/ID/重要级） */
+const ALERT_NOTIFICATION_ID : Int = 1002;
+const ALERT_CHANNEL_ID = 'baby_cry_alert';
+const ALERT_CHANNEL_NAME = '哭声提醒';
+const ALERT_TITLE = '宝宝哭了';
+const ALERT_TEXT_FRESH = '检测到哭声，点开看看宝宝的状态';
 
 /* SharedPreferences：跨进程存活，Service 被 START_STICKY 重建后仍能读到上一份心跳 */
 const PREFS_NAME = 'baby_keepalive';
 const KEY_LAST_BEAT = 'last_beat';
 const KEY_ENABLED = 'enabled';
+/* 壳轮询配置（JS start()/updateConfig() 写入，BootReceiver 拉起的壳读取） */
+const KEY_SERVER_URL = 'server_url';
+const KEY_FAMILY_TOKEN = 'family_token';
+const KEY_PUSH_NOTIFY = 'push_notify';
 
 /* 检查间隔要明显小于超时窗口，给排障留余量 */
 const CHECK_INTERVAL_MS : Long = 30000;
 const BEAT_TIMEOUT_MS : Long = 90000;
 const ZERO_LONG : Long = 0;
+/* 壳轮询超时（秒）：OkHttp Builder 显式设置，弱网下最多挂 ~16s（< 30s 周期） */
+const POLL_TIMEOUT_SECONDS : Int = 8;
 
 /* 服务运行标记（同进程内 service 与本模块共享）；服务被系统强杀后不会自动回落 */
 let running : boolean = false;
 
+/* 壳轮询状态（模块级而非 Service 实例字段：Service 已运行时 start()/updateConfig()
+   提前 return，实例字段将无法被复位——2026-12-02 方案 v2 决策） */
+let prevCrying = new AtomicBoolean(false);
+let pollInFlight = new AtomicBoolean(false);
+let pollDisabled = new AtomicBoolean(false);
+let httpClient : OkHttpClient | null = null;
+
+/** OkHttp 客户端（单例；显式超时防弱网挂死拖住 pollInFlight） */
+function ensureHttpClient() : OkHttpClient | null {
+  const existing = httpClient;
+  if (existing != null) {
+    return existing;
+  }
+  try {
+    const builder = new OkHttpClient.Builder();
+    builder.connectTimeout(POLL_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS);
+    builder.readTimeout(POLL_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS);
+    const client = builder.build();
+    httpClient = client;
+    return client;
+  }
+  catch (e) {
+    console.log('[keepalive] OkHttp 初始化失败:', e);
+    return null;
+  }
+}
+
+/** 点击通知回 App（不传 extras，仅恢复前台）；requestCode 区分常驻/告警两条 PendingIntent */
+function buildContentIntent(ctx : Context, requestCode : Int) : PendingIntent {
+  const launchIntent = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+  let pendingFlags : Int = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
+  if (requestCode == 1) {
+    pendingFlags = pendingFlags | PendingIntent.FLAG_UPDATE_CURRENT;
+  }
+  return PendingIntent.getActivity(ctx, requestCode, launchIntent, pendingFlags);
+}
+
+/** 两条通知渠道（常驻 MIN 静默 + 告警 HIGH 响铃横幅），创建幂等 */
+function ensureNotificationChannels(ctx : Context) {
+  if (Build.VERSION.SDK_INT >= 26) {
+    const manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
+    const keepChannel = new NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_MIN);
+    keepChannel.setShowBadge(false);
+    manager.createNotificationChannel(keepChannel);
+    const alertChannel = new NotificationChannel(ALERT_CHANNEL_ID, ALERT_CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH);
+    manager.createNotificationChannel(alertChannel);
+  }
+}
+
+/**
+ * 常驻通知（ID 1001）三态构建：
+ * - active：实时监护中（JS 心跳正常，WS 通道在工作）
+ * - fallback：壳 30s 轮询兜底中（凭据齐备、未失效），文案随本机 push_notify 分岔
+ * - interrupted：无法兜底（无凭据 / 凭据被吊销 401/403），如实告知需要回到 App
+ */
+function buildPersistentNotification(ctx : Context, state : string, pushNotify : boolean) : Notification {
+  let title = NOTIFY_TITLE;
+  let text = NOTIFY_TEXT;
+  if (state == STATE_FALLBACK) {
+    title = NOTIFY_TITLE_FALLBACK;
+    text = pushNotify ? NOTIFY_TEXT_FALLBACK_ON : NOTIFY_TEXT_FALLBACK_OFF;
+  }
+  else if (state == STATE_INTERRUPTED) {
+    title = NOTIFY_TITLE_STALE;
+    text = NOTIFY_TEXT_STALE;
+  }
+
+  let builder : Notification.Builder;
+  if (Build.VERSION.SDK_INT >= 26) {
+    builder = new Notification.Builder(ctx, CHANNEL_ID);
+  }
+  else {
+    builder = new Notification.Builder(ctx);
+  }
+  builder.setContentTitle(title);
+  builder.setContentText(text);
+  builder.setSmallIcon(ctx.getApplicationInfo().icon);
+  builder.setContentIntent(buildContentIntent(ctx, 0));
+  builder.setOngoing(true);
+  return builder.build();
+}
+
+/**
+ * 哭声告警通知（ID 1002）：HIGH 级响铃横幅，点开回 App，离开 crying 即 cancel。
+ * durationSec >= 60 时文案带上持续时长（刚哭起时避免「已持续 0 分钟」的生硬文案）。
+ */
+function buildAlertNotification(ctx : Context, durationSec : Int) : Notification {
+  const minutes = durationSec / 60;
+  let text = ALERT_TEXT_FRESH;
+  if (minutes >= 1) {
+    text = `宝宝哭了（已持续 ${minutes} 分钟）`;
+  }
+
+  let builder : Notification.Builder;
+  if (Build.VERSION.SDK_INT >= 26) {
+    builder = new Notification.Builder(ctx, ALERT_CHANNEL_ID);
+  }
+  else {
+    builder = new Notification.Builder(ctx);
+    /* API < 26 无 channel，用 deprecated priority/defaults 补高优先级行为 */
+    builder.setPriority(Notification.PRIORITY_HIGH);
+    builder.setDefaults(Notification.DEFAULT_ALL);
+  }
+  builder.setContentTitle(ALERT_TITLE);
+  builder.setContentText(text);
+  builder.setSmallIcon(ctx.getApplicationInfo().icon);
+  builder.setContentIntent(buildContentIntent(ctx, 1));
+  builder.setAutoCancel(true);
+  return builder.build();
+}
+
 class KeepAliveService extends Service implements Runnable {
   private wakeLock : WakeLock | null = null;
   private handler : Handler | null = null;
-  /** 当前通知是否已切到「中断」态，避免每轮都 notify 造成无谓刷新 */
-  private stale : boolean = false;
+  /** 当前常驻通知所处的三态，变更时才 notify（避免每轮无谓刷新） */
+  private persistentState : string = '';
 
   constructor() {
     super();
@@ -79,8 +235,9 @@ class KeepAliveService extends Service implements Runnable {
 
   override onCreate() {
     super.onCreate();
-    this.stale = false;
-    this.startForegroundWithNotification(false);
+    this.persistentState = STATE_ACTIVE;
+    ensureNotificationChannels(this);
+    this.startForegroundWithNotification(STATE_ACTIVE);
     this.acquireWakeLock();
     running = true;
     /* 主线程 Looper 已就绪（Service 生命周期回调都在主线程），可安全 postDelayed */
@@ -95,8 +252,7 @@ class KeepAliveService extends Service implements Runnable {
   // 本方法不依赖 intent 内容（重建只恢复常驻通知），判空仅防崩溃，勿改回非空。
   override onStartCommand(intent : Intent | null, flags : Int, startId : Int) : Int {
     // START_STICKY：极端场景进程被回收后系统尽量重建服务。重建只恢复常驻通知，
-    // JS 运行时不会自动恢复——心跳随之失效，通知会在 90s 后自行改写成
-    // 「监护已中断」，用户点通知回到 App 时 onLaunch 重新拉起全链路。
+    // JS 运行时不会自动恢复——心跳随之失效，30s 后体检会把通知切到兜底/中断态。
     return Service.START_STICKY;
   }
 
@@ -110,17 +266,37 @@ class KeepAliveService extends Service implements Runnable {
       h.removeCallbacks(this);
       this.handler = null;
     }
+    /* 清理在途轮询与残留告警，防止服务销毁后通知栏遗尸。
+       pollInFlight 不在此复位：统一由轮询线程自身的 finally 复位——这里手动
+       复位会让「销毁后晚归的旧线程」误清新实例刚发出的请求标记（审核项 1.2）；
+       改为取消在途请求（旧线程醒后发现 running=false 自然收手）。 */
+    try {
+      const manager = this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
+      manager.cancel(ALERT_NOTIFICATION_ID);
+    }
+    catch (e) { /* 通知服务异常不影响销毁流程 */ }
+    const http = httpClient;
+    if (http != null) {
+      try {
+        http.dispatcher().cancelAll();
+      }
+      catch (e) { /* dispatcher 清理失败不影响销毁流程 */ }
+    }
+    prevCrying.set(false);
     this.releaseWakeLock();
     running = false;
     super.onDestroy();
   }
 
-  /** 定时体检：JS 心跳是否还在（见类注释「活性标记」） */
+  /** 定时体检：JS 心跳是否还在 → 推导三态 → 必要时刷新通知 → 决定是否壳轮询 */
   override run() {
     if (!running) {
       return;
     }
     let stale = true;
+    let serverUrl = '';
+    let familyToken = '';
+    let pushNotify = true;
     try {
       const sp = this.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
       const lastBeat = sp.getLong(KEY_LAST_BEAT, ZERO_LONG);
@@ -141,20 +317,46 @@ class KeepAliveService extends Service implements Runnable {
       if (lastBeat != ZERO_LONG) {
         stale = ageMs > BEAT_TIMEOUT_MS;
       }
+      /* SP getString 返回可空，UTS 非空 String 赋值需兜底（check-uts 实测 String? 不匹配） */
+      serverUrl = sp.getString(KEY_SERVER_URL, '') ?? '';
+      familyToken = sp.getString(KEY_FAMILY_TOKEN, '') ?? '';
+      pushNotify = sp.getBoolean(KEY_PUSH_NOTIFY, true);
     }
     catch (e) {
       /* 读不到偏好当「中断」处理：监护场景 fail-safe 优先 */
       stale = true;
     }
-    if (stale != this.stale) {
-      this.stale = stale;
+    const hasCreds = serverUrl != '' && familyToken != '';
+    let state = STATE_ACTIVE;
+    if (stale) {
+      state = hasCreds && !pollDisabled.get() ? STATE_FALLBACK : STATE_INTERRUPTED;
+    }
+    /* 判重粒度含 pushNotify：兜底态里切本机推送开关，常驻通知副文要即时刷新 */
+    let notifyState = state;
+    if (state == STATE_FALLBACK && !pushNotify) {
+      notifyState = STATE_FALLBACK_OFF;
+    }
+    if (notifyState != this.persistentState) {
+      this.persistentState = notifyState;
       try {
         const manager = this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
-        manager.notify(NOTIFICATION_ID, this.buildNotification(stale));
+        /* 离开 fallback（恢复实时 / 凭据失效）时：清掉壳发出的残留告警并复位
+           上升沿标记——不复位的话，中断/恢复后的 crying 会因 prevCrying=true
+           漏报上升沿（2026-12-02 审核项 1.1） */
+        if (state != STATE_FALLBACK) {
+          manager.cancel(ALERT_NOTIFICATION_ID);
+          prevCrying.set(false);
+        }
+        manager.notify(NOTIFICATION_ID, buildPersistentNotification(this, state, pushNotify));
       }
       catch (e) {
         console.log('[keepalive] 刷新通知失败:', e);
       }
+    }
+    /* 壳轮询只在「JS 死 + 凭据齐备 + 未被吊销 + 本机推送开」时进行：
+       JS 活着时 WS 通道已有本地通知，双通道会重复响 */
+    if (stale && hasCreds && !pollDisabled.get() && pushNotify) {
+      this.pollBabyStatus(serverUrl, familyToken);
     }
     const h = this.handler;
     if (h != null) {
@@ -162,16 +364,106 @@ class KeepAliveService extends Service implements Runnable {
     }
   }
 
-  private startForegroundWithNotification(stale : boolean) {
-    const manager = this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
-    if (Build.VERSION.SDK_INT >= 26) {
-      // IMPORTANCE_MIN：不响铃不弹横幅，仅静默占据通知栏一行（监护常驻的可见性）
-      const channel = new NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_MIN);
-      channel.setShowBadge(false);
-      manager.createNotificationChannel(channel);
+  /**
+   * 单飞壳轮询：同步 okhttp 跑在自起 Thread（主线程 Handler 循环不做网络 IO）。
+   * 结果只操作通知与模块级原子标记，零 JS 回调；任何异常静默跳过本轮。
+   */
+  private pollBabyStatus(serverUrl : string, familyToken : string) {
+    if (!pollInFlight.compareAndSet(false, true)) {
+      return;
     }
+    const client = ensureHttpClient();
+    if (client == null) {
+      pollInFlight.set(false);
+      return;
+    }
+    /* 跨线程全部用局部 val（wavrec :25 教训：全局可空变量在 lambda 内直接用不稳）；
+       url/token 由 run() 传入（已判非空），不再重复读 SP 及可空拼接（审核项 1.5） */
+    const ctx : Context = this;
+    const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    const url = serverUrl + '/api/baby/status';
+    /* 参数必须先落局部 const 才能被线程 lambda 捕获（UTS 转译器不解析 lambda 内的
+       函数参数引用，check-uts 实测 unresolved reference 'token'） */
+    const token = familyToken;
+    const manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
+    new Thread(() => {
+      let response : Response | null = null;
+      let pollCode : Int = 0;
+      let pollStatus = '';
+      try {
+        const request = new Request.Builder().url(url).get().addHeader('X-Family-Token', token).build();
+        response = client.newCall(request).execute();
+        const code = response.code();
+        pollCode = code;
+        if (code == 401 || code == 403) {
+          /* 凭据被吊销：停轮询，主循环下轮把常驻通知切「监护已中断」并清告警 */
+          pollDisabled.set(true);
+          return;
+        }
+        if (code != 200) {
+          return;
+        }
+        const body = response.body();
+        if (body == null) {
+          return;
+        }
+        /* 响应信封 { code: 0, data: {...} }（server/src/services/errors.js ok()） */
+        const json = new JSONObject(body.string());
+        if (json.optInt('code') != 0) {
+          return;
+        }
+        const data = json.optJSONObject('data');
+        if (data == null) {
+          return;
+        }
+        const status = data.optString('status');
+        pollStatus = status;
+        const durationSec = data.optInt('durationSec');
+        /* 设备级哭声总闸（v1.1.38）：所有者关闭后任何人都收不到哭声提醒，缺省按开 */
+        const masterOn = data.optBoolean('cryAlertEnabled', true);
+        /* 服务已停或凭据刚失效：不再弹告警（响应/计算耗时期间状态可能已翻，
+           审核项 1.2） */
+        if (!running || pollDisabled.get()) {
+          return;
+        }
+        const prev = prevCrying.get();
+        if (status == 'crying' && masterOn && !prev) {
+          /* 非 crying→crying 上升沿才响，crying 持续期间不重复轰炸 */
+          prevCrying.set(true);
+          manager.notify(ALERT_NOTIFICATION_ID, buildAlertNotification(ctx, durationSec));
+        }
+        else if (status != 'crying' || !masterOn) {
+          if (prev) {
+            prevCrying.set(false);
+            manager.cancel(ALERT_NOTIFICATION_ID);
+          }
+        }
+      }
+      catch (e) {
+        /* 网络/解析异常静默跳过本轮：壳模式要克制，不制造噪音（doc §5 决策） */
+      }
+      finally {
+        if (response != null) {
+          response.close();
+        }
+        /* 诊断写回（adb 读 baby_keepalive.xml 可观察轮询行为，不依赖 logcat） */
+        try {
+          const ed = sp.edit();
+          ed.putLong('dbg_poll_at', System.currentTimeMillis());
+          ed.putInt('dbg_poll_code', pollCode);
+          ed.putString('dbg_poll_status', pollStatus);
+          ed.apply();
+        }
+        catch (e) { /* 诊断写入失败不影响主逻辑 */ }
+        pollInFlight.set(false);
+      }
+    }).start();
+  }
 
-    const notification = this.buildNotification(stale);
+  private startForegroundWithNotification(state : string) {
+    ensureNotificationChannels(this);
+    const manager = this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
+    const notification = buildPersistentNotification(this, state, true);
     if (Build.VERSION.SDK_INT >= 29) {
       // API 29+ 用三参重载显式声明类型，与 manifest 的 foregroundServiceType 一致
       this.startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
@@ -179,27 +471,6 @@ class KeepAliveService extends Service implements Runnable {
     else {
       this.startForeground(NOTIFICATION_ID, notification);
     }
-  }
-
-  private buildNotification(stale : boolean) : Notification {
-    // 点击常驻通知回到 App（不传 extras，仅恢复前台）
-    const launchIntent = this.getPackageManager().getLaunchIntentForPackage(this.getPackageName());
-    const pendingFlags : Int = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
-    const pendingIntent = PendingIntent.getActivity(this, 0, launchIntent, pendingFlags);
-
-    let builder : Notification.Builder;
-    if (Build.VERSION.SDK_INT >= 26) {
-      builder = new Notification.Builder(this, CHANNEL_ID);
-    }
-    else {
-      builder = new Notification.Builder(this);
-    }
-    builder.setContentTitle(stale ? NOTIFY_TITLE_STALE : NOTIFY_TITLE);
-    builder.setContentText(stale ? NOTIFY_TEXT_STALE : NOTIFY_TEXT);
-    builder.setSmallIcon(this.getApplicationInfo().icon);
-    builder.setContentIntent(pendingIntent);
-    builder.setOngoing(true);
-    return builder.build();
   }
 
   private acquireWakeLock() {
@@ -222,7 +493,7 @@ class KeepAliveService extends Service implements Runnable {
 /**
  * 开机 / 应用更新后自启前台服务。
  * 只负责把服务拉起来，不试图拉起 JS——JS 起不来时服务写的心跳早已过期，
- * 通知会如实显示「监护已中断」，用户点通知回到 App 后才真正恢复全链路。
+ * 30s 后体检会把通知切到兜底/中断态；凭据齐备时壳轮询自动接管哭声提醒。
  */
 class BootReceiver extends BroadcastReceiver {
   constructor() {
@@ -253,7 +524,28 @@ class BootReceiver extends BroadcastReceiver {
   }
 }
 
-export function start() {
+/** 写壳轮询配置（start/updateConfig 共用；弱化失败影响——缺配置只影响兜底能力） */
+function writeShellConfig(ctx : Context, serverUrl : string, familyToken : string, pushNotify : boolean) {
+  try {
+    const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    const editor = sp.edit();
+    editor.putString(KEY_SERVER_URL, serverUrl);
+    editor.putString(KEY_FAMILY_TOKEN, familyToken);
+    editor.putBoolean(KEY_PUSH_NOTIFY, pushNotify);
+    editor.apply();
+  }
+  catch (e) {
+    console.log('[keepalive] 写入兜底配置失败:', e);
+  }
+}
+
+/**
+ * 启动前台服务并记录壳轮询配置（幂等：服务已运行时仅刷新配置与活跃标记）。
+ * serverUrl 为 REST 基址（http(s)://host:port，JS 侧 resolveApiBaseUrl() 产出）；
+ * familyToken 为家庭令牌（无 TTL，仅吊销失效）；pushNotify 为本机推送通知开关
+ * （只管本机壳告警，绝不改服务端设备总闸）。凭据留空 = 服务照常运行、不轮询。
+ */
+export function start(serverUrl : string, familyToken : string, pushNotify : boolean) {
   const ctx = UTSAndroid.getAppContext();
   if (ctx == null) {
     return;
@@ -267,7 +559,7 @@ export function start() {
   if (serviceClass == null || bootReceiverClass == null) {
     return;
   }
-  /* 记下「用户想要常驻」，BootReceiver 据此判断开机后要不要拉起 */
+  /* 记下「用户想要常驻」+ 兜底配置；BootReceiver 据此判断开机后要不要拉起 */
   try {
     const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     const editor = sp.edit();
@@ -278,6 +570,9 @@ export function start() {
   catch (e) {
     console.log('[keepalive] 写入保活偏好失败:', e);
   }
+  writeShellConfig(ctx, serverUrl, familyToken, pushNotify);
+  /* 新凭据落盘即解除「吊销停轮询」——服务已运行时本函数也会走到这里（见下） */
+  pollDisabled.set(false);
   if (running) {
     return;
   }
@@ -289,6 +584,33 @@ export function start() {
   }
   else {
     ctx.startService(intent);
+  }
+}
+
+/**
+ * 仅刷新壳轮询配置，不强启/不停服务（凭据与设置变更的统一收口）。
+ * 用于登录/扫码加入后的 token 更新、登出清空、本机 pushNotify 切换等场景——
+ * 服务若在跑，下一个 30s 体检周期即按新配置工作。
+ */
+export function updateConfig(serverUrl : string, familyToken : string, pushNotify : boolean) {
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    return;
+  }
+  /* 仅凭据变化时才复位 pollDisabled：App.vue onHide 每次切后台都会走到这里，
+     不能把已被 401 吊销的 token 反复放行（审核项 1.4）。读不到旧值按「有变化」
+     处理——放行一次多一轮 401 即再停，fail-safe 方向正确 */
+  let credsChanged = true;
+  try {
+    const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    const oldUrl = sp.getString(KEY_SERVER_URL, '') ?? '';
+    const oldToken = sp.getString(KEY_FAMILY_TOKEN, '') ?? '';
+    credsChanged = oldUrl != serverUrl || oldToken != familyToken;
+  }
+  catch (e) { /* 读取失败按有变化处理 */ }
+  writeShellConfig(ctx, serverUrl, familyToken, pushNotify);
+  if (credsChanged) {
+    pollDisabled.set(false);
   }
 }
 
@@ -314,8 +636,8 @@ export function stop() {
 
 /**
  * JS 侧活性汇报：WS 连接期间每 30s 左右调一次。
- * 停止上报（进程被杀 / JS 挂起 / WS 断开）超过 90s，常驻通知会自行改写为
- * 「监护已中断」——避免服务还在、通知还在、实际没有监护的假象。
+ * 停止上报（进程被杀 / JS 挂起 / WS 断开）超过 90s，壳会进入兜底/中断态——
+ * 避免服务还在、通知还在、实际没有监护的假象。
  */
 export function heartbeat() {
   const ctx = UTSAndroid.getAppContext();

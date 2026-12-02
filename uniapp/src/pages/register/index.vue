@@ -20,6 +20,7 @@ import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
 import { applyOwnerAuth } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
+import { ensureKeepAliveSynced } from '@/utils/keepalive';
 import { storage } from '@/utils/storage';
 
 const PHONE_RE = /^1[3-9]\d{9}$/;
@@ -102,6 +103,8 @@ async function onSubmit() {
     // 记住手机号（仅号码）→ 写 Owner 身份 → 回首页
     storage.set(CACHE_KEY.LAST_LOGIN_PHONE, cleanPhone(phone.value));
     applyOwnerAuth(data);
+    // 壳轮询配置立即对齐（token 刚落盘，注册不重跑 App onLaunch）
+    ensureKeepAliveSynced();
     uni.showToast({ title: '注册成功', icon: 'success' });
     setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
   }

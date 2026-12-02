@@ -237,7 +237,7 @@ function goBack() {
       <!-- ========= 说明卡（三态统一文案） ========= -->
       <view class="notes rounded-lg">
         <text class="notes__line block">被系统清理后，仅在已配置云端推送时可改由推送送达；建议保持守护开启以维持实时连接。</text>
-        <text class="notes__line block">重启手机后需打开一次 App，监护连接才会重建。</text>
+        <text class="notes__line block">重启手机后守护自动切 30 秒轮询兜底哭声提醒，打开 App 恢复实时连接。</text>
       </view>
 
       <!-- ========= 底部主 CTA：仅中断态显示 ========= -->

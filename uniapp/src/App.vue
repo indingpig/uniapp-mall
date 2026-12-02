@@ -1,6 +1,6 @@
 <script setup>
 import { onHide, onLaunch, onShow } from '@dcloudio/uni-app';
-import { isKeepAliveEnabled, startKeepAlive } from '@/utils/keepalive';
+import { isKeepAliveEnabled, startKeepAlive, syncKeepAliveConfig } from '@/utils/keepalive';
 import { setAppForeground } from '@/utils/notify';
 import { hasLocalPairing } from '@/utils/storage';
 
@@ -16,7 +16,11 @@ onLaunch(() => {
 
 // 前后台标记：哭声通知只在后台发（前台由页面内铃声/状态卡承担提醒）
 onShow(() => setAppForeground(true));
-onHide(() => setAppForeground(false));
+onHide(() => {
+  setAppForeground(false);
+  // 退后台时顺手同步壳轮询配置（pushNotify/凭据的最终一道收口，防改完即被杀）
+  syncKeepAliveConfig();
+});
 </script>
 
 <style lang="scss">

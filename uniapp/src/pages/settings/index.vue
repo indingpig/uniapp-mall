@@ -24,6 +24,7 @@ import { getIcon } from '@/utils/icons';
 import {
   isKeepAliveAvailable,
   isKeepAliveRunning,
+  syncKeepAliveConfig,
 } from '@/utils/keepalive';
 import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
 import { ensureNotificationEnabled, guideOffSystemNotification, isNotificationAuthorized } from '@/utils/notify';
@@ -116,12 +117,15 @@ function persistSettings() {
 async function onPushNotifyChange() {
   if (!settings.value.pushNotify) {
     persistSettings();
+    // 本机推送开关变化即时同步壳轮询配置（兜底态副文/告警门控实时生效）
+    syncKeepAliveConfig();
     guideOffSystemNotification();
     return;
   }
   const ok = await ensureNotificationEnabled();
   if (ok) {
     persistSettings();
+    syncKeepAliveConfig();
     return;
   }
   settings.value.pushNotify = false;

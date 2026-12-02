@@ -23,6 +23,8 @@ import {
   openAdapter,
 } from '@/uni_modules/bin-bluetooth';
 // #endif
+// 保活对齐入口：须在 #endif 之后（H5 端也要用），且 @/uni_modules 按字母序恰在本块之前，排序与条件编译两不误
+import { ensureKeepAliveSynced } from '@/utils/keepalive';
 // #ifdef H5
 // H5 无原生蓝牙：引入模拟器（运行时把 openAdapter 等实现挂到全局），让配对流程可在浏览器完整走通
 import '@/mock/ble-adapter';
@@ -499,6 +501,8 @@ export function useBLE() {
         // 只缓存 SSID 供「沿用 WiFi/兜底预填」用，**绝不缓存 WiFi 密码**
         if (!opts?.reuseWifi)
           uni.setStorageSync(CACHE_KEY.PAIRED_WIFI_SSID, ssid);
+        // 配对身份刚落盘，立即对齐保活（拉起前台服务 + 壳轮询配置），不等下次冷启
+        ensureKeepAliveSynced();
         return { success: true, message: '配对成功' };
       }
       // 设备明确上报的错误码优先精确分流（2026-11-29 修复：原先只特判

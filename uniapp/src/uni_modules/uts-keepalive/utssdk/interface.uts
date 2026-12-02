@@ -2,15 +2,26 @@
  * interface.uts
  * uts-keepalive 后台保活插件接口契约（与 src/types/uts-keepalive.d.ts 保持一致）
  *
- * API：start / stop / heartbeat / isRunning，无参数无回调。
+ * API（全部无回调，结果经轮询/通知承载——顶层导出禁 lambda 参数铁律）：
+ * - start(serverUrl, familyToken, pushNotify)：启动前台服务并写壳轮询配置
+ *   （幂等：服务已运行时仅刷新配置与活跃标记）
+ * - updateConfig(serverUrl, familyToken, pushNotify)：仅刷新壳轮询配置，
+ *   不强启/不停服务（凭据与设置变更统一收口）
+ * - stop()：停止前台服务并关闭开机自启门控
+ * - heartbeat()：JS 活性上报；90s 无心跳壳进入兜底/中断态
+ * - isRunning()：前台服务是否在运行（被强杀后不会自动回落）
  *
  * Android 实现（utssdk/app-android/）：
  * - KeepAliveService 前台服务：IMPORTANCE_MIN 常驻通知 + PARTIAL_WAKE_LOCK +
  *   START_STICKY，类型为 connectedDevice（不受 Android 15 dataSync 6 小时超时限制，
  *   且允许从 BOOT_COMPLETED 启动）
- * - BootReceiver：开机/应用更新后拉起服务（受 SharedPreferences 里的开关门控）
- * - heartbeat()：JS 活性上报，90s 无心跳则常驻通知改写为「监护已中断」，
- *   避免服务被 START_STICKY 重建而 JS 未恢复时的「幽灵通知」
+ * - 常驻通知三态：active（实时监护中）/ fallback（壳 30s 轮询兜底中）/
+ *   interrupted（无凭据或凭据失效）
+ * - 壳轮询兜底：心跳过期且凭据齐备时，okhttp 同步 GET
+ *   {serverUrl}/api/baby/status（单飞防重入）；crying 上升沿 + 设备级
+ *   cryAlertEnabled 总闸开 + 本机 push_notify 开 → 告警通知（channel
+ *   baby_cry_alert，ID 1002，HIGH）；401/403 停轮询切中断态
+ * - BootReceiver：开机/应用更新后拉起服务（受 SharedPreferences 开关门控）
  * - AndroidManifest.xml 声明 service/receiver 与所需权限，云打包/自定义基座时合并进 APK
  * iOS（utssdk/app-ios/）：无前台服务概念，空桩——App 切后台自然挂起，
  *   系统级提醒由 server 端 ntfy 兜底推送承担（server/src/services/notify.js）。

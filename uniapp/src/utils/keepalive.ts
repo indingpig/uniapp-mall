@@ -13,9 +13,12 @@
  */
 
 // #ifdef APP-PLUS
-import { heartbeat, isRunning, start, stop } from '@/uni_modules/uts-keepalive';
+import { heartbeat, isRunning, start, stop, updateConfig } from '@/uni_modules/uts-keepalive';
 // #endif
+import { getFamilyMember, getFamilyOwner } from '@/utils/family';
 import { loadMonitorSettings } from '@/utils/monitorSettings';
+import { resolveApiBaseUrl } from '@/utils/server';
+import { hasLocalPairing } from '@/utils/storage';
 
 /* plus 官方类型未覆盖 android 桥的动态成员，按运行时真实能力做结构化断言（同 saveWav.ts） */
 interface AndroidBridge {
@@ -155,16 +158,57 @@ export function isKeepAliveRunning(): boolean {
   // #endif
 }
 
-/** 启动前台服务（插件内幂等）；失败只记日志不阻塞 UI */
+/** 收集壳轮询配置：REST 基址 + 家庭 token（member 优先，family.ts:109 同款）+ 本机推送开关 */
+function collectShellConfig() {
+  const token = getFamilyMember()?.token || getFamilyOwner()?.token;
+  return {
+    // 尾斜杠兜底，避免拼出 https://host//api/... 双斜杠 URL（审核项 2.3）
+    serverUrl: resolveApiBaseUrl().replace(/\/+$/, ''),
+    familyToken: token ?? '',
+    pushNotify: loadMonitorSettings().pushNotify,
+  };
+}
+
+/** 启动前台服务并落壳轮询配置（插件内幂等）；失败只记日志不阻塞 UI */
 export function startKeepAlive(): void {
   // #ifdef APP-PLUS
   try {
-    start();
+    const config = collectShellConfig();
+    start(config.serverUrl, config.familyToken, config.pushNotify);
   }
   catch (e) {
     console.warn('[keepalive] 启动前台服务失败:', e);
   }
   // #endif
+}
+
+/**
+ * 仅同步壳轮询配置（updateConfig，不强启/不停服务）：token 更新、本机推送
+ * 开关切换等变更的轻量收口；服务若在跑，下一个 30s 体检周期即按新配置工作。
+ */
+export function syncKeepAliveConfig(): void {
+  // #ifdef APP-PLUS
+  try {
+    const config = collectShellConfig();
+    updateConfig(config.serverUrl, config.familyToken, config.pushNotify);
+  }
+  catch (e) {
+    console.warn('[keepalive] 同步兜底配置失败:', e);
+  }
+  // #endif
+}
+
+/**
+ * 保活配置全量对齐：守护开关开着且已配对 → 走完整启动（含服务拉起）；
+ * 否则仅同步配置。登录/注册/扫码加入等「身份落盘但不重跑 onLaunch」的
+ * 流程收口用（凭据刚落盘，立即让壳具备兜底能力）。
+ */
+export function ensureKeepAliveSynced(): void {
+  if (isKeepAliveEnabled() && hasLocalPairing()) {
+    startKeepAlive();
+    return;
+  }
+  syncKeepAliveConfig();
 }
 
 export function stopKeepAlive(): void {

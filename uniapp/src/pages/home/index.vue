@@ -28,6 +28,7 @@ import {
   useFamilyRole,
 } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
+import { ensureKeepAliveSynced } from '@/utils/keepalive';
 import { isValidServerUrl, resolveServerUrl } from '@/utils/server';
 import { hasLocalPairing, storage } from '@/utils/storage';
 
@@ -600,6 +601,8 @@ function finalizeJoin(result: JoinResultData, server: string) {
   storage.set(CACHE_KEY.PAIRED_SERVER_URL, server);
   // 设备真名待 server 设备注册表（v1.2）落地后由 /api/device 回填
   storage.set(CACHE_KEY.PAIRED_DEVICE, { name: '宝宝监护器' });
+  // 壳轮询配置立即对齐（身份+配对刚落盘，扫码加入不重跑 App onLaunch）
+  ensureKeepAliveSynced();
   hasPairedDevice.value = true;
   // 家庭角色响应式同步由 saveFamilyMember 内联完成
   reconnect();
