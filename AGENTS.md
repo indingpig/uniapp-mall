@@ -274,16 +274,44 @@ pio device monitor           # 串口监视器（115200）
 - **包管理器统一用 pnpm**（两台开发机都是）：锁文件只有 `pnpm-lock.yaml`（package-lock.json 已删除），两个子项目的 `preinstall` 有 `only-allow pnpm` 守卫，误用 `npm install` 会直接报错；Windows 开发机装 pnpm：`npm install -g pnpm`（或 `iwr https://get.pnpm.io/install.ps1 -useb | iex`）。uniapp 的 pnpm 配置在 `pnpm-workspace.yaml`（allowBuilds 放行 esbuild/ttf2woff2/vue-demi 的安装脚本，trustPolicy 误报豁免见文件内注释）
 - 提交前跑 `pnpm run lint` 和 `pnpm run type-check`
 - 蓝牙相关常量在 `src/constants/ble.ts`，BLE 逻辑集中在 `src/hooks/useBLE.ts`
+- **UTS 插件开发避坑（2026-11-24～25 云端构建 6 连败实证，第 7 次成功）**：
+  - 先分清插件来源：`bin-bluetooth` 是**插件市场免费插件**（作者 binbinbox，v1.5.0，有 GitHub 仓库），只有 `uts-keepalive` / `uts-wavrec` 是本项目自研。**市场插件出问题先看上游 readme/changelog、找作者，别自己改源码**（改了下次升级就冲突）
+  - `utssdk/interface.uts` **只放文档注释零代码**——无实现的函数声明会被当重载声明解析，相邻不同名直接 panic（overload.rs "overload error X != Y"）；顶层导出函数**不能带 lambda 参数**（同样崩），回调一律改轮询（getState/getResult 模式）
+  - 对象字面量的类型用 `type X = {...}` 不用 `interface`（UTS110111163）
+  - UTS number = kotlin.Number：调强类型 API（seek/set/sleep/write/位运算/数组索引）显式 `.toInt()/.toLong()`；**数字 const 会被编译期内联成字面量，字面量上的 .toInt()/.toLong() 被静默剥掉**——数字常量一律 `let`，转换一律经 let 变量（`0.toLong()` 这种字面量直接调方法还会炸扫描器）
+  - Maven 三方库须在 `utssdk/app-android/config.json` 的 `dependencies` 声明（编译期不可见基座自带的类）；但基座内置的 `dc.*` 重打包库**直接 import、不声明**（见下条 okhttp 例外）——两类库判断依据见 [HBuilderX 内置依赖清单](https://uniapp.dcloud.net.cn/plugin/androidInnerLib.html)
+  - **okhttp 例外：基座里的是 DCloud 重打包的 `dc.squareup.okhttp3` / `dc.squareup.okio` 命名空间，`import ... from 'okhttp3.OkHttpClient'` 云端必 `Unresolved reference`**（6 连败根因）。用 `dc.squareup.*` 且**不要**在 config.json 再声明 okhttp（会重复引入原生包）；ByteString 在 `dc.squareup.okio` 包不在 okhttp3
+  - 继承 Java 类写显式 `constructor + super()`；`interface.uts` 里的类型在平台实现里经 `import {...} from '../interface.uts'` 引用
+  - **新增/修改 UTS 插件必须重打自定义基座**（`cli pack --iscustom true`，云端排队 ~20 分钟），JS 热推对原生代码无效；插件 TS 类型壳放 `src/types/`（注意：该 .d.ts 顶层不能有 export，否则 declare module 退化成模块增强报 Cannot find module）
+  - **云端 bundleKotlin 会 tree-shake「仅被 manifest/字符串引用」的类**（2026-11-19 实证）：uts-keepalive 的 `KeepAliveService`/`BootReceiver` 曾被整类删除——编译期零提示，本地 `toKotlin()` 验证不触发（它不做 shaking），装上基座才 `ClassNotFoundException`。修法：index.uts 里对类做真实引用（如 `const serviceClass = KeepAliveService().javaClass`）拉进依赖图；产物完整性判据是 jar/dex 里真的有类，不是编译通过
+  - 大数据量（音频/文件流）**不要过 JS 桥**：uni.connectSocket 二进制消息过 Java→JNI→JS 三重边界，消费 32KB/s 即丢帧——用 UTS 原生收流写盘、JS 只轮询进度（uts-wavrec 模式）
+  - **改完 UTS 插件先跑本地自查，别直接提交云端**：`cd uniapp && node scripts/check-uts.mjs [插件id]`（不传 id 则检查全部）。云端排队 ~20 分钟且只回 Kotlin 报错、**看不到编译 classpath**，本地这套用 HBuilderX 自带 `compile()` + 自带 `kotlinc` + 云端等价 classpath，秒级复现同样的错误。脚本已内置 ExtAPI 假阳性过滤（bin-bluetooth 这类引用 `UniError`/`Resolver` 的插件会误报，脚本自动忽略并提示"需云端最终确认"），真实错误（okhttp 未解析 / Number-Int 不符 / catch 语法错）一条都不会漏。
+  - **无变量 `catch {}` 在 UTS 里过不了 Kotlin 编译**：会原样转译成 `catch  {}`，kotlinc 报 `Expecting exception variable declaration`。一律写 `catch (e) { ... }`（2026-11-24 在 uts-keepalive 里抓到，该处此前**从未真正编译过**——`dist/cache` 里的 jar 是更早代码的陈旧缓存，md5 对得上但产物不含新符号，别信缓存）
 
 ### arduino
 
 - PlatformIO 配置在**仓库根** `platformio.ini`（不在 arduino/ 目录），`src_dir` 指向 `arduino/baby_cry_detector/`
-- **代码使用旧版 I2S 驱动 `driver/i2s.h`，必须用 arduino-esp32 2.0.x（platform espressif32@6.x）**；升级到 3.x 需整体迁移到 `ESP_I2S.h`，不要随手升级 platform
+- **主固件环境已迁 arduino-esp32 3.x（2026-11-20）**：platform 用 pioarduino `53.03.10`（Arduino core 3.1.0 / IDF 5.3；官方 `espressif32` 停在 6.x=2.0.x，不支持 OCTAL PSRAM），I2S 用新驱动 `ESP_I2S.h`（旧 `driver/i2s.h` 已随 2.0.x 退役）。其余子工程（audio_app/ble_test/i2s_recorder 等）仍在 `espressif32@6.9.0`，各自独立，不要混改
+  - **`ESP_I2S` 的 slot_mask 必须显式传 `I2S_STD_SLOT_LEFT`**（INMP441 L/R→GND）：靠默认值启动会读到非数据槽位，srcRms 恒 ~12.4K、模型全误报（2026-11-20 真机教训）
+  - **3.x 下 `WiFi.macAddress()` 需 WiFi 已启动**，setup 早期调用返回全零——取设备名用 `esp_read_mac()`（efuse，无时序依赖）
+  - **3.x 的 BLE `getValue()` 返回 `String`**（2.0.x 是 `std::string`），移植旧回调注意
+  - pioarduino 平台包国内直连 GitHub 易被 reset：zip 经 `gh-proxy.com/` 前缀下载后手动装 `~/.platformio/platforms/`，platformio.ini 用绝对路径引用（带前导零的版本号会被 PIO 语义化版本解析拒绝）；包（.zip）装 `~/.platformio/packages/<name>` 并手写 `.piopm`（版本号必须是合法 semver）；PIO registry（dl.registry.platformio.org）可直连，registry 有的包直接 `pio pkg install`
 - 每个子目录（`audio_app/`、`audio_streamer/`、`i2s_recorder/`、`waveform_viewer/` 等）是独立子工程，各有自己的 setup/loop；通过各 `[env:*]` 的 `build_src_filter` 只编译该工程的文件 —— **给某环境新增源文件时，必须同步更新 platformio.ini 的 src_filter**
 - **PlatformIO 不会把 `build_src_filter` 里的 `.ino` 当源文件编译**（可编译扩展只有 c/cpp/cc/cxx/c++/S/asm）：`src_dir` 根目录的 `.ino` 会先被转成临时的 `.ino.cpp` 再编译，所以过滤要用 `+<xxx.ino*>` 匹配转换后的文件名；子目录里的 `.ino` 永不转换，子工程若要编译须在环境里把 `src_dir` 指到该子目录（参考 `[env:audio_app]`）
 - 依赖 Edge Impulse 推理库 `babyCry_inferencing`，`lib_extra_dirs` 同时列出两台开发机的库目录（Windows 开发机 `D:/ArduinoProject/libraries`、Mac `/Users/sheldon/Documents/Arduino/libraries`），不存在的目录会被自动跳过
 - Mac 上 `pio` 未进 PATH，用 `~/.platformio/penv/bin/pio`（VS Code PlatformIO 扩展自带）
-- BLE + WiFi + EI 模型体积大，使用 `huge_app.csv` 分区（3MB App，无 OTA）
+- Windows 上同理：PATH 里的 `pio.exe` 可能是坏的，用 `%USERPROFILE%\.platformio\penv\Scripts\pio.exe`
+- 板子为 **ESP32-S3 N16R8**（16MB Flash + 8MB OTA-PSRAM），但 `board = esp32-s3-devkitc-1` 的板卡定义是 N8 且无 PSRAM，故 `platformio.ini` 里显式 `board_upload.flash_size = 16MB`（否则镜像头写 8MB，bootloader 不认 4MB 以上地址）
+- **`WiFi.setAutoReconnect(false)` 必须在 init 显式关闭（2026-11-30 真机定位）**：arduino-esp32 3.x 默认 `_autoReconnect=true` 且把 `NO_AP_FOUND` 列为可重连原因（STA.cpp `_is_staReconnectableReason`）——`WiFi.begin` 连不上的 AP 会触发**库自身无限 disconnect+connect**，射频恒处 connecting 态，`esp_wifi_scan_start` 恒 `ESP_ERR_WIFI_STATE`，表现为**所有扫描（巡逻/BLE 列表）永久失败**且换任何固件逻辑都无效（内存、BLE 开关、推理启停均无关）。重连统一由 wifi_connect 状态机管理，库不得插手；排障特征 = `WiFi.scanNetworks` 恒 `WIFI_SCAN_FAILED` 而内部 RAM 充足
+- 分区表 `partitions_n16r8.csv`（仓库根）铺满 16MB：`app0`/`app1` 各 3MB OTA 双槽 + `spiffs` 数据区 9.875MB + coredump
+  - **CSV 必须纯 ASCII**：PlatformIO 按系统默认编码（Windows GBK）解析，中文注释会让 `_parse_partitions` 抛 `UnicodeDecodeError` 构建失败
+  - `upload.maximum_size` 不用手写，PlatformIO 会按 `app0` 的 3MB 自动覆盖
+  - **PSRAM 已启用（2026-11-20，随 3.x 迁移落地）**：`board_build.arduino.memory_type = qio_opi` + `-DBOARD_HAS_PSRAM`，代码侧大缓冲为「PSRAM 优先 + 内部堆回落」，启动日志应见 `@ PSRAM`（回落 INTERNAL = 异常）。历史教训仍需知晓：**2.0.x（platform 6.x）下禁止启用**——其预编译库 sdkconfig 是 `CONFIG_SPIRAM_MODE_QUAD`（板子是 OCTAL），数据能用但 WiFi/lwIP 启动会间歇性堆损坏（2026-11-19 配网页三连崩的真因，曾在 11-16 启用、11-19 回退）。`i2s_recorder` 等**无 WiFi 子工程**保留 `qio_opi` 不受影响
+- **推理启动时机只允许四处**：server_connected / listen_on 指令 / 会话结束恢复 / 30s 重试——**别加回 setup/wifi_connected 直启**（EI 竞技场首跑撞上 WiFi/WS ramp 后坑被挤，即永久盲转；2.0.x 时代实证，3.x+PSRAM 后风险降低但保持惯例）
+- **BLE 服务的属性句柄上限必须显式给够，且改表要同步换设备地址**（2026-11-28 全天实证，详见 `ble_provision.h` 注释）：
+  - 框架 `createService` 默认只给 15 个属性句柄，超限的特征值被协议栈**静默丢弃**——不报错不注册，手机发现不到。用 `BLE_SERVICE_NUM_HANDLES`（现值 24）显式传参；启动自检 `[BLE] GATT table (board side)` 会打印各特征值 handle 并对缺项报 ⚠️
+  - Android 对已绑定设备缓存 GATT 表且 EMUI 上**解绑/删蓝牙数据/重配对都刷不掉**——`BLE_GATT_TABLE_VERSION` 版本 +1 时固件自动换身份地址（确定性派生的静态随机地址）逼手机重新发现。**增删特征值 = 改表 + 版本号 +1，两件事一起做**
+  - 排查「手机发现不到某特征值」：先看板子启动日志的 GATT 表，缺项在板子侧是固件问题；两边都有而只有手机缺才是缓存问题
 - 主固件 `baby_cry_detector` 的编译组成：`baby_cry_detector.ino` + `ble_provision.*` + `wifi_connect.*` + `led.*` + `config.h`
 
 ### 其他

@@ -3,6 +3,8 @@
 #include <babyCry_inferencing.h>
 #include <math.h>
 
+#include <esp_heap_caps.h>
+
 #include "audio_pipeline.h"
 #include "config.h"
 
@@ -23,6 +25,7 @@
 static int16_t* s_inferBuffer = nullptr;   // AGC 后的窗口 (送分类器)
 static bool s_running = false;
 static bool s_debugNn = false;             // true 打印 DSP Features (刷屏, 排查用)
+uint8_t s_runFailStreak = 0;               // run_classifier 连续失败计数 (主固件读取, ≥30 触发重启自愈)
 
 void inferPrintInfo() {
   ei_printf("Inferencing settings:\n");
@@ -40,12 +43,31 @@ static int inferSignalGetData(size_t offset, size_t length, float* out_ptr) {
   return 0;
 }
 
+bool inferInit() {
+  // AGC 输出缓冲 (32KB): PSRAM 优先, 内部堆回落。开机常驻 —— EI 的 blocking
+  // run_classifier 每秒 alloc/free 竞技场一次 (SDK 无预分配开关, 本库
+  // run_classifier_init 只重置状态), 那个 churn 无法消除; 我们能做的是把
+  // 自己的大缓冲在堆还干净时定位分配, 把干净空间尽量留给竞技场
+  const size_t bufferBytes = (size_t)EI_CLASSIFIER_RAW_SAMPLE_COUNT * sizeof(int16_t);
+  s_inferBuffer = (int16_t*)heap_caps_malloc(bufferBytes, MALLOC_CAP_SPIRAM);
+  const bool inPsram = (s_inferBuffer != nullptr);
+  if (s_inferBuffer == nullptr) {
+    s_inferBuffer = (int16_t*)heap_caps_malloc(bufferBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  }
+  if (s_inferBuffer == nullptr) {
+    Serial.printf("[Infer] ERR: 初始化分配采样 buffer 失败 (%u bytes), free=%u\n",
+                  (unsigned)bufferBytes, ESP.getFreeHeap());
+    return false;
+  }
+  Serial.printf("[Infer] init: buffer %u B @ %s, free heap=%u\n",
+                (unsigned)bufferBytes, inPsram ? "PSRAM" : "INTERNAL", ESP.getFreeHeap());
+  return true;
+}
+
 bool inferStart() {
   if (s_running) return true;
-  s_inferBuffer = (int16_t*)malloc(EI_CLASSIFIER_RAW_SAMPLE_COUNT * sizeof(int16_t));
   if (s_inferBuffer == nullptr) {
-    Serial.printf("[Infer] ERR: malloc inference buffer failed (%u bytes), free=%u\n",
-                  EI_CLASSIFIER_RAW_SAMPLE_COUNT * 2, ESP.getFreeHeap());
+    Serial.println("[Infer] ERR: 采样 buffer 未就绪 (inferInit 未执行或失败)");
     return false;
   }
   audioPipelineSetListenEnabled(true);
@@ -59,10 +81,7 @@ void inferStop() {
   if (!s_running) return;
   audioPipelineSetListenEnabled(false);
   s_running = false;
-  if (s_inferBuffer != nullptr) {
-    free(s_inferBuffer);
-    s_inferBuffer = nullptr;
-  }
+  // buffer 常驻不释放: 运行期 alloc/free 大块 = 碎片化根源, 见 inferInit 注释
   Serial.printf("[Infer] stopped, dropped windows=%u, free heap=%u\n",
                 audioPipelineDroppedWindows(), ESP.getFreeHeap());
 }
@@ -78,21 +97,23 @@ bool inferPoll(InferResult* out) {
   uint32_t count;
   if (!audioPipelineTakeWindow(&window, &count)) return false;
 
-  /* ---- AGC: RMS -> 增益(限幅) -> 归一化到推理缓冲 ---- */
-  double sumSq = 0;
+  /* ---- AGC: RMS -> 增益(限幅) -> 归一化到推理缓冲 ----
+   * float/`sqrtf`: ESP32-S3 带硬件单精度 FPU, double 是软模拟 (~1 个数量级慢)。
+   * 1s 窗 ×2 个循环的浮点全改单精度, 与原型 esp32_microphone 的 float 链一致 */
+  float sumSq = 0;
   for (uint32_t i = 0; i < count; i++) {
-    double v = (double)window[i];
+    float v = (float)window[i];
     sumSq += v * v;
   }
-  double rms = sqrt(sumSq / (double)count);
-  double g = (rms > 1.0) ? (double)AGC_TARGET_RMS / rms : (double)AGC_MAX_GAIN;
+  float rms = sqrtf(sumSq / (float)count);
+  float g = (rms > 1.0f) ? (float)AGC_TARGET_RMS / rms : (float)AGC_MAX_GAIN;
   if (g < AGC_MIN_GAIN) g = AGC_MIN_GAIN;
   if (g > AGC_MAX_GAIN) g = AGC_MAX_GAIN;
 
   for (uint32_t i = 0; i < count; i++) {
-    double v = (double)window[i] * g;
-    if (v > 32767.0) v = 32767.0;
-    else if (v < -32768.0) v = -32768.0;
+    float v = (float)window[i] * g;
+    if (v > 32767.0f) v = 32767.0f;
+    else if (v < -32768.0f) v = -32768.0f;
     s_inferBuffer[i] = (int16_t)v;
   }
   audioPipelineReleaseWindow();   // AGC 已消费完, 归还窗口 (分类期间任务继续填窗)
@@ -104,9 +125,14 @@ bool inferPoll(InferResult* out) {
   ei_impulse_result_t result = { 0 };
   EI_IMPULSE_ERROR err = run_classifier(&signal, &result, s_debugNn);
   if (err != EI_IMPULSE_OK) {
-    Serial.printf("[Infer] ERR: run_classifier (%d)\n", err);
+    // 连续失败计数: 竞技场按秒重新分配, 堆被 BLE 会话缓冲/WS ramp 碎掉后
+    // 会「启动成功但每 run 失败」地盲转 —— 30 次 (~30s) 不可恢复即重启自愈
+    // (重启后全量恢复; 偏好在 NVS)。主固件据此触发 ESP.restart()
+    s_runFailStreak++;
+    Serial.printf("[Infer] ERR: run_classifier (%d) 连续失败 %u\n", err, s_runFailStreak);
     return false;
   }
+  s_runFailStreak = 0;
 
   /* ---- argmax ---- */
   size_t best = 0;

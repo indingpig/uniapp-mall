@@ -41,15 +41,24 @@
   服务发现已完成），实测一次配对成功、全程零 FAIL。残留两个无害/待办现象：
   ① 连接后偶有一次 App 侧快速断开重连（无加密动作，App 自身流程行为）；
   ② 引出下一条「配网页默认 URL」问题
-- [ ] **配网页默认服务器 URL** — 硬编码公司内网 IP（`pairing/index.vue:42`），
-  换网络忘改就把设备指到不可达地址（2026-11-08 实踩，靠 `/setserver` 端点救回）；
-  方向：记忆上次配对值 / 设置页可配
-- [ ] **配对页按规范 5.4 重设计（App，v1.1.22-23）** — 紧凑布局（设备状态条 +
-  单卡 + 高级设置折叠 + 吸底 CTA）、成功弹框（联网信息卡三行）、失败提示分级
-  （就地错误/瞬时 toast/掉线灰态）；失败分级需要固件补充错误码区分
-  （`WL_WRONG_PASSWORD` → `error:wifi_password` 等）
-- [ ] **App 服务器地址烘焙问题** — `.env.production` 固化 IP（现为 192.168.3.5），
-  换网络即失效；方向：运行时可配置
+- [x] **配网页默认服务器 URL** — 完成（2026-11-29 真机定稿）：默认值走「配对缓存
+  `PAIRED_SERVER_URL` → `VITE_WS_URL` 环境内置域名」两级解析（`utils/server.ts` 单一解析口），
+  硬编码内网 IP 已不存在；登录等引导接口专用 `resolveBuiltinApiBaseUrl`（不经配对存储，
+  防残留死地址，2026-11-29 真机实证修复）
+- [x] **配对页按规范 5.4 重设计（App，v1.1.22-23）** — 完成（2026-11-25~29 迭代，随基座真机验证）：
+  紧凑布局 + 高级设置折叠 + 45s 等待 + provisionError 六类精确分流（行内错误/toast/引导）；
+  固件错误码已区分（authFail reason 15/202/204 → `error:wifi_password` 等）；
+  2026-11-30 补 `auth_required` 分流（AUTO 受信任窗令牌被拒 → 展开高级设置引导）
+- [x] **App 服务器地址烘焙问题** — 完成（2026-11-30）：`.env.production` 已切生产域名
+  `wss://babycry.mr-banana.win`（本地 gitignored 文件，不入库）；正式打包前无需再改
+- [x] **REST 地址被拼接两遍（App「设备离线」真因）** — 完成（2026-11-19 修复，随 11-25 基座真机验证）：
+  拦截器把相对路径补成绝对地址后，`createRequest.ts` 又拿 `VITE_API_BASE_URL` 拼了一次，
+  请求实际变成 `http://<烘焙IP>/http://<真实IP>/api/...`，打包后全部 REST 失效、WS 断线轮询兜底形同虚设。
+  H5 dev 因 `VITE_API_BASE_URL` 为空而长期掩盖。已在 `createRequest.ts` 对绝对地址跳过 baseURL。
+  （排查全过程详版在 git 历史交接文档，2026-11-28 归档）
+- [x] **WS 断线后重连链静默死掉** — 已修并真机验证（2026-11-25，`20a5256`，四条修法全落地：
+  10s 握手超时 / onError 追加重排 / 5s 守卫「静默 15s 显形 offline」+ 续命重连链 / home onShow → ensureAlive；
+  WiFi 断 15s 恢复后重连风暴期每 3s 主动尝试，~65s 自愈 Connected）。假在线随之修净（数据新鲜度 lastDataOkAt）
 - [x] **App 扫描按 Service UUID 过滤** — 完成（2026-11-11，已过 lint/type-check，待真机）：
   `useBLE.ts` `services: [BLE_SERVICE_UUID]`；固件广播确认带该 UUID（addServiceUUID + scan response）
 - [x] **Server URL 校验收敛** — 完成（2026-11-11，已烧录，待真机）：`server_url.h` 两处共用

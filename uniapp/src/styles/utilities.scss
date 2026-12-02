@@ -84,6 +84,7 @@ $space-scale: (
 .flex-1 { flex: 1 1 0%; }
 .shrink-0 { flex-shrink: 0; }
 .grow { flex-grow: 1; }
+.self-start { align-self: flex-start; }
 .self-center { align-self: center; }
 
 /* ========== Grid ========== */
@@ -123,6 +124,8 @@ $space-scale: (
 .h-screen { height: 100vh; }
 .min-h-full { min-height: 100vh; }
 .w-auto { width: auto; }
+/* flex 子元素可收缩到内容宽以下（长文本省略/徽章贴内容宽等场景的防撑破前提） */
+.min-w-0 { min-width: 0; }
 
 /* 自动外边距（块级定宽元素水平居中等） */
 .mx-auto { margin-left: auto; margin-right: auto; }

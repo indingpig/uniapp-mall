@@ -42,6 +42,34 @@
     {
       "path": "pages/collect/index",
       "type": "page"
+    },
+    {
+      "path": "pages/device-detail/index",
+      "type": "page"
+    },
+    {
+      "path": "pages/family-join-success/index",
+      "type": "page"
+    },
+    {
+      "path": "pages/family-share/index",
+      "type": "page"
+    },
+    {
+      "path": "pages/login/index",
+      "type": "page"
+    },
+    {
+      "path": "pages/register/index",
+      "type": "page"
+    },
+    {
+      "path": "pages/account/index",
+      "type": "page"
+    },
+    {
+      "path": "pages/background-guard/index",
+      "type": "page"
     }
   ],
   "subPackages": [],

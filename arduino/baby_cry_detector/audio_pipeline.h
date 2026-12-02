@@ -53,12 +53,18 @@ uint32_t audioPipelineDroppedWindows();
 /*  采集推流 (collect_server 使用)                                       */
 /* ------------------------------------------------------------------ */
 
-void audioPipelineCollectStart();
+/* 开始采集。wsRing (8KB, 开机常驻预分配, 尺寸见 config.h WS_RING_SECONDS)
+ * 就绪检查, 失败则拒绝会话 (内部堆不足) */
+bool audioPipelineCollectStart();
 
 /* 停止采集 (保留 ring 中未推完的数据供 drain, samples/lost 计数保留) */
 void audioPipelineCollectStop();
 
-/* 复位状态 (新采集客户端接入时调用, 避免继承上次会话) */
+/* 释放 wsRing (常驻模式只复位)。必须在 stop + drain 完成后调用;
+ * 内部带 120ms 静默期, 兜住生产任务最后一笔在途写入 */
+void audioPipelineCollectFree();
+
+/* 复位状态 (新采集客户端接入时调用, 避免继承上次会话; 含释放 wsRing) */
 void audioPipelineCollectReset();
 
 /* 当前是否在采集 */
@@ -71,3 +77,6 @@ size_t audioPipelinePopChunk(int16_t* out);
 /* 本次采集累计样本数 / 是否发生过环形缓冲覆盖丢帧 */
 uint32_t audioPipelineCollectSamples();
 bool audioPipelineCollectLost();
+/* 丢样诊断 (2026-11-24): 会话内最大积压 (样本) / 环满覆盖事件数 */
+uint32_t audioPipelineCollectHighWater();
+uint32_t audioPipelineCollectLostEvents();

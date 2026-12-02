@@ -1,3 +1,4 @@
+import process from 'node:process';
 import { fileURLToPath, URL } from 'node:url';
 
 import Uni from '@uni-helper/plugin-uni';
@@ -27,7 +28,8 @@ export default defineConfig({
     host: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:3001',
+        // 默认 localhost:3001；可用 VITE_PROXY_TARGET 覆盖（Windows 机 3001 被 WSL 转发占用时起 3101）
+        target: process.env.VITE_PROXY_TARGET || 'http://localhost:3001',
         changeOrigin: true,
         secure: false,
         // rewrite: (path) => path.replace(/^\/api/, ''),

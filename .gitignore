@@ -22,7 +22,26 @@ dist
 
 # PlatformIO 构建产物
 .pio/
+# 各开发机的本地平台路径覆盖（platformio.ini 经 extra_configs 通配引入,
+# 不存在也不报错; 示例见 platformio_override.ini.example）
+platformio_override*.ini
 /uniapp/dist/
+# pioarduino(3.x 平台) 会把 .ino 预处理产物丢进源码目录, 勿提交（且文件名会
+# 撞 build_src_filter 的 +<xxx.ino*> 模式）
+arduino/baby_cry_detector/baby_cry_detector.ino.cpp
+# 串口监听临时脚本与日志（开发辅助, 勿提交）
+.pio-tmp/
+
+# server 本地持久化（家庭共享注册表，含各手机 token，勿提交）
+server/data/
+
+# 本地环境配置（真实内网 IP / ntfy 主题等敏感参数，勿提交；占位模板见 .env.example）
+.env
+.env.*
+!.env.example
+!.env.development.example
+!.env.production.example
+!.env.staging.example
 
 # PlatformIO 自动生成（每台机器各一份，勿提交）
 .vscode/c_cpp_properties.json
@@ -33,3 +52,20 @@ dist
 
 # CodeBuddy 工具目录（另一 AI 编码工具的 worktree，勿提交）
 .codebuddy/
+
+# ZCode 工具目录（AI 编码工具的本地状态，勿提交）
+.zcode/
+
+# 设计工具 WorkBuddy 的工作记忆（disign/ 的 AI 工具本地状态，勿提交）
+uniapp/disign/.workbuddy/
+
+# WorkBuddy 工作记忆（仓库根的 AI 工具本地状态，勿提交）
+.workbuddy/
+
+# HBuilderX 编译临时文件
+uniapp/_tmp_*
+
+# OTA 固件产物与清单（publish-firmware.mjs 产出，部署物料勿提交）
+server/firmware/
+# OTA 发布目标配置（真实 VPS 地址/用户，占位模板见 .ota-publish.env.example）
+.ota-publish.env

@@ -28,6 +28,7 @@ export type IconKey
     | 'chevron-right'
     | 'clock-empty'
     | 'clock'
+    | 'device'
     | 'download'
     | 'droplet'
     | 'error'
@@ -48,6 +49,7 @@ export type IconKey
     | 'signal-off'
     | 'spinner'
     | 'stop'
+    | 'users'
     | 'wifi-off'
     | 'wifi-signal'
     | 'wifi';
@@ -91,6 +93,9 @@ const ICONS: Record<IconKey, string> = {
 
   'clock':
     '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+
+  'device':
+    '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" stroke="currentColor" stroke-width="1.8"/><path d="M14.8 9.5a2.8 2.8 0 1 1-5.6 0a2.8 2.8 0 1 1 5.6 0z" stroke="currentColor" stroke-width="1.8"/><path d="M8 19C9.2 17.6 10.6 16.9 12 16.9C13.4 16.9 14.8 17.6 16 19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5.5 22C7.3 19.8 9.5 18.8 12 18.8C14.5 18.8 16.7 19.8 18.5 22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
 
   'download':
     '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 10l5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 15V3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
@@ -151,6 +156,9 @@ const ICONS: Record<IconKey, string> = {
 
   'stop':
     '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>',
+
+  'users':
+    '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="9.2" cy="7.6" r="3.6" stroke="currentColor" stroke-width="2"/><path d="M2.6 20.4v-1.4a4.6 4.6 0 0 1 4.6-4.6h4a4.6 4.6 0 0 1 4.6 4.6v1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16.2 4.2a3.6 3.6 0 0 1 0 6.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18.4 14.6a4.6 4.6 0 0 1 3 4.4v1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 
   'wifi-off':
     '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 12.55a11 11 0 0 1 14.08 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M1.42 9a16 16 0 0 1 21.16 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="1" y1="1" x2="23" y2="23" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',

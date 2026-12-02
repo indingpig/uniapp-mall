@@ -5,10 +5,17 @@
 
 type _LocationUrl =
   "/pages/home/index" |
+  "/pages/account/index" |
+  "/pages/background-guard/index" |
   "/pages/ble-test/index" |
   "/pages/collect/index" |
+  "/pages/device-detail/index" |
+  "/pages/family-join-success/index" |
+  "/pages/family-share/index" |
   "/pages/history/index" |
+  "/pages/login/index" |
   "/pages/pairing/index" |
+  "/pages/register/index" |
   "/pages/settings/index" |
   "/pages/stats/index";
 

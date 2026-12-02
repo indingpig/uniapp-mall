@@ -3,18 +3,22 @@
 </route>
 
 <script setup lang="ts">
-import type { HistoryRecord } from '@/api/baby';
+import type { TimelineEvent } from '@/api/baby';
 import type { IconKey } from '@/utils/icons';
 import { onShow } from '@dcloudio/uni-app';
 import { computed, ref } from 'vue';
 import { fetchHistoryRange } from '@/api/baby';
 import { EVENT_META } from '@/constants/babyStatus';
 import { CACHE_KEY } from '@/constants/cache';
+import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
 import { deriveTimeline, fmtDuration } from '@/utils/babyEvents';
 import { getIcon } from '@/utils/icons';
 
 const { capsuleTopGap } = useCapsuleGap();
+
+// tab 页返回键拦截：后台保活开启时退到后台而非退出 App（见 hook 注释）
+useBackToBackground();
 
 /* ------------------------------------------------------------------ */
 /*  首次空态门控（与首页一致：未配对设备显示空壳）                        */
@@ -26,9 +30,9 @@ onShow(() => {
   const paired = uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE);
   hasPairedDevice.value = !!(paired && typeof paired === 'object' && paired.name);
   // 统计页下钻联动：读取目标日期并定位（规范 5.2）
-  const drill = uni.getStorageSync('STATS_DRILL_DATE');
+  const drill = uni.getStorageSync(CACHE_KEY.STATS_DRILL_DATE);
   if (drill && typeof drill === 'string') {
-    uni.removeStorageSync('STATS_DRILL_DATE');
+    uni.removeStorageSync(CACHE_KEY.STATS_DRILL_DATE);
     const drillMs = new Date(`${drill}T00:00:00`).getTime();
     const todayMs = new Date();
     todayMs.setHours(0, 0, 0, 0);
@@ -68,6 +72,7 @@ function shiftDay(delta: number) {
 /* ------------------------------------------------------------------ */
 interface TimelineRow {
   key: string;
+  ts: number;
   timeText: string;
   icon: IconKey;
   color: string;
@@ -108,29 +113,50 @@ function loadDay() {
   const end = start.getTime() + DAY_MS;
   loading.value = true;
   fetchHistoryRange(start.getTime(), Math.min(end, Date.now()))
-    .then((records: HistoryRecord[]) => {
-      const { events, sleepMs: sleep, cryCount: cries } = deriveTimeline(records, Math.min(end, Date.now()));
+    .then(({ items, events }) => {
+      const { events: statusEvents, sleepMs: sleep, cryCount: cries } = deriveTimeline(items, Math.min(end, Date.now()));
       sleepMs.value = sleep;
       cryCount.value = cries;
-      eventCount.value = events.length;
-      rows.value = events.map((e) => {
-        const m = EVENT_META[e.to as keyof typeof EVENT_META] ?? EVENT_META.offline;
-        // 标题行 = 事件名 · 原因；副文 = 持续时长（≥1 分钟才显示，对齐设计稿 10）
-        const title = `${META_TITLE[e.to] ?? '状态切换'} · ${META_SUB[e.to] ?? ''}`;
-        const detail = e.durationMs >= 60_000 ? `持续 ${Math.round(e.durationMs / 60_000)} 分钟` : '短暂出现';
-        return {
-          key: `${e.time}`,
-          timeText: fmtTime(e.time),
-          icon: m.icon,
-          color: m.color,
-          chipBg: m.chipBg,
-          title,
-          detail,
-        };
-      });
+      rows.value = buildRows(statusEvents, events ?? []).sort((a, b) => b.ts - a.ts);
+      eventCount.value = rows.value.length;
     })
     .catch(() => {})
     .finally(() => { loading.value = false; });
+}
+
+/** 状态切换事件 + 噪声事件层（规范 T-07）按时间归并成时间线行 */
+function buildRows(
+  statusEvents: ReturnType<typeof deriveTimeline>['events'],
+  noiseEvents: TimelineEvent[],
+): TimelineRow[] {
+  const statusRows = statusEvents.map((e) => {
+    const m = EVENT_META[e.to as keyof typeof EVENT_META] ?? EVENT_META.offline;
+    // 标题行 = 事件名 · 原因；副文 = 持续时长（≥1 分钟才显示，对齐设计稿 10）
+    const title = `${META_TITLE[e.to] ?? '状态切换'} · ${META_SUB[e.to] ?? ''}`;
+    const detail = e.durationMs >= 60_000 ? `持续 ${Math.round(e.durationMs / 60_000)} 分钟` : '短暂出现';
+    return {
+      key: `${e.time}`,
+      ts: e.time,
+      timeText: fmtTime(e.time),
+      icon: m.icon,
+      color: m.color,
+      chipBg: m.chipBg,
+      title,
+      detail,
+    };
+  });
+  const noiseMeta = EVENT_META.noise;
+  const noiseRows: TimelineRow[] = noiseEvents.map(e => ({
+    key: `noise-${e.time}`,
+    ts: e.time,
+    timeText: fmtTime(e.time),
+    icon: noiseMeta.icon,
+    color: noiseMeta.color,
+    chipBg: noiseMeta.chipBg,
+    title: '有动静 · 翻身声检测',
+    detail: '短暂出现',
+  }));
+  return [...statusRows, ...noiseRows];
 }
 
 const sleepText = computed(() => fmtDuration(sleepMs.value));
@@ -187,20 +213,24 @@ const sleepText = computed(() => fmtDuration(sleepMs.value));
           <text class="timeline__title text-main font-semibold">时间线</text>
           <text class="timeline__meta text-secondary">共 {{ eventCount }} 条 · 倒序</text>
         </view>
-        <scroll-view v-if="rows.length > 0" scroll-y class="timeline__list">
-          <view class="flex flex-col px-8 pb-4 pt-2">
-            <view v-for="r in rows" :key="r.key" class="tl-row flex items-start gap-3">
-              <text class="tl-row__time text-muted shrink-0">{{ r.timeText }}</text>
-              <view class="tl-row__chip rounded-full flex items-center justify-center shrink-0" :style="{ background: r.chipBg }">
-                <image class="tl-row__icon" :src="getIcon(r.icon, r.color)" mode="aspectFit" />
-              </view>
-              <view class="flex-1 min-w-0">
-                <text class="tl-row__title text-main block">{{ r.title }}</text>
-                <text class="tl-row__sub text-secondary block">{{ r.detail }}</text>
+        <view v-if="rows.length > 0" class="timeline__scroll-wrap">
+          <scroll-view scroll-y class="timeline__list">
+            <view class="flex flex-col px-8 pb-4 pt-2">
+              <view v-for="r in rows" :key="r.key" class="tl-row flex items-start gap-3">
+                <text class="tl-row__time text-muted shrink-0">{{ r.timeText }}</text>
+                <view class="tl-row__chip rounded-full flex items-center justify-center shrink-0" :style="{ background: r.chipBg }">
+                  <image class="tl-row__icon" :src="getIcon(r.icon, r.color)" mode="aspectFit" />
+                </view>
+                <view class="flex-1 min-w-0">
+                  <text class="tl-row__title text-main block">{{ r.title }}</text>
+                  <text class="tl-row__sub text-secondary block">{{ r.detail }}</text>
+                </view>
               </view>
             </view>
-          </view>
-        </scroll-view>
+          </scroll-view>
+          <!-- 底部柔和淡出：滚动高度非行高整数倍时，最后一行不再生硬腰斩直怼脚注 -->
+          <view class="timeline__fade" />
+        </view>
         <view v-else class="timeline__empty flex flex-col items-center py-8 gap-2">
           <image class="timeline__empty-icon" :src="getIcon('clock-empty', 'empty')" mode="aspectFit" />
           <text class="text-secondary">当天暂无事件记录</text>
@@ -224,13 +254,13 @@ page {
   box-sizing: border-box;
   // 固定视口骨架：外层不滚动，滚动收敛到时间线卡内（scroll-view）
   height: 100vh;
-  padding: 1.25rem;
+  padding: rpx(20);
   padding-top: var(--status-bar-height);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background-color: $color-bg;
-  padding-bottom: 160rpx;
+  padding-bottom: calc(160rpx + env(safe-area-inset-bottom)); // 悬浮 TabBar + 手势条一致呼吸距
 }
 
 .navbar {
@@ -321,11 +351,31 @@ page {
     font-size: 25rpx;
   }
 
+  // 滚动区外层：scroll-view 的定位父级，底部供淡出遮罩锚定
+  &__scroll-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
   &__list {
     // uni-h5 的 view 默认 content-box，scroll-view 作为 flex 子项需显式收缩
     flex: 1;
     min-height: 0;
     box-sizing: border-box;
+  }
+
+  // 淡出遮罩：透明 → 卡片底色，柔化裁切边缘；pointer-events 不挡滚动
+  &__fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 28rpx;
+    pointer-events: none;
+    background: linear-gradient(to bottom, rgba(255, 255, 255, 0), $color-card);
   }
 
   &__empty {
@@ -339,8 +389,10 @@ page {
   }
 
   &__foot {
+    margin-top: 8rpx;
+    padding-top: 16rpx;
+    border-top: 1px solid $color-divider; // 顶部分割线：脚注与滚动区视觉分离
     font-size: 21rpx;
-    padding-top: 12rpx;
   }
 }
 

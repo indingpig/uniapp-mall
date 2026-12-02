@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>宝宝监控 App · 更换 Wi-Fi 弹框 设计稿</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:"PingFang SC","HarmonyOS Sans SC","MiSans","Noto Sans SC","Microsoft YaHei",sans-serif;background:#FAF9F6;color:#3B362E;padding:36px 20px 64px;-webkit-font-smoothing:antialiased}
+.hd{max-width:1320px;margin:0 auto 26px}
+.hd h1{font-size:24px;font-weight:800}
+.hd p{font-size:13px;color:#8C8578;margin-top:8px;line-height:1.9}
+.warn{display:inline-block;margin-top:12px;background:#E9F0E1;color:#55823F;border-radius:999px;padding:5px 14px;font-size:12px;font-weight:600}
+.board{display:flex;justify-content:center}
+.shot{width:390px}
+.shot svg{width:390px;height:844px;display:block;border-radius:26px;box-shadow:0 12px 40px rgba(58,54,46,.12)}
+.spec{max-width:1320px;margin:56px auto 0}
+.spec h2{font-size:19px;font-weight:800;margin-bottom:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.card{background:#fff;border:1px solid #EBE3D4;border-radius:16px;padding:20px}
+.card h3{font-size:13.5px;font-weight:700;margin-bottom:10px}
+table{width:100%;border-collapse:collapse;font-size:12px;line-height:1.65}
+td{padding:6px 0;border-top:1px solid #F2EDE2;color:#8C8578;vertical-align:top}
+tr:first-child td{border-top:none}
+td:first-child{color:#B3AB9D;width:36%;white-space:nowrap;padding-right:10px}
+.note{max-width:1320px;margin:18px auto 0;font-size:12px;color:#B3AB9D;line-height:1.9;background:#fff;border:1px dashed #EBE3D4;border-radius:14px;padding:14px 18px}
+</style>
+</head>
+<body>
+<div class="hd">
+  <h1>宝宝监控 App · 更换 Wi-Fi 弹框</h1>
+  <p>按《设计规范 v1.1.30》与 24 号弹框实图重做：遮罩 <b>#00000059</b>、白卡 <b>w334 r20</b>、双按钮 <b>142×46</b>；次按钮描边统一为 <b>#E5DECF</b>。<br>
+  背景严格对齐 17 号设备详情页：设备概览卡 / 连接信息卡（含「更换 ›」入口）/ 固件更新条 / 监测设置卡 / 解除配对。</p>
+  <span class="warn">1 屏 · 390×844 · 设备详情离线态 · 弹框下移 91px 以露出「更换」入口</span>
+</div>
+
+<div class="board"><div class="shot"><svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, Microsoft YaHei, Noto Sans SC, sans-serif" role="img" aria-label="设备详情 · 更换 Wi-Fi 弹框"><rect x="0" y="0" width="390" height="844" fill="#F4EDE1"/><text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E" text-anchor="start">9:41</text><g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g><g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g><g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g><rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/><g transform="translate(20,56) scale(1.0)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g><text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E" text-anchor="start">设备详情</text><text x="346" y="74" font-size="13" font-weight="500" fill="#55823F" text-anchor="end">重命名</text><rect x="20" y="96" width="350" height="207" rx="20" fill="#FFFFFF" stroke="#EBE3D4"/><circle cx="195" cy="144" r="34" fill="#E9F0E1"/><g transform="translate(175,124) scale(1.6666666666666667)" fill="none"><path d="M8 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" stroke="#7BA05B" stroke-width="1.8"/><path d="M14.8 9.5a2.8 2.8 0 1 1-5.6 0a2.8 2.8 0 1 1 5.6 0z" stroke="#7BA05B" stroke-width="1.8"/><path d="M8 19C9.2 17.6 10.6 16.9 12 16.9C13.4 16.9 14.8 17.6 16 19" stroke="#7BA05B" stroke-width="1.8" stroke-linecap="round"/><path d="M5.5 22C7.3 19.8 9.5 18.8 12 18.8C14.5 18.8 16.7 19.8 18.5 22" stroke="#7BA05B" stroke-width="1.8" stroke-linecap="round"/></g><text x="195" y="203" font-size="19" font-weight="700" fill="#3B362E" text-anchor="middle">BabyMonitor-3004</text><circle cx="168" cy="226" r="4" fill="#B3AB9D"/><text x="178" y="231" font-size="12" font-weight="400" fill="#8C8578" text-anchor="start">设备离线</text><text x="78" y="266" font-size="15" font-weight="700" fill="#3B362E" text-anchor="middle">--</text><text x="78" y="286" font-size="11" font-weight="400" fill="#8C8578" text-anchor="middle">已连接</text><text x="195" y="266" font-size="15" font-weight="700" fill="#3B362E" text-anchor="middle">12</text><text x="195" y="286" font-size="11" font-weight="400" fill="#8C8578" text-anchor="middle">今日事件</text><text x="312" y="266" font-size="15" font-weight="700" fill="#3B362E" text-anchor="middle">标准</text><text x="312" y="286" font-size="11" font-weight="400" fill="#8C8578" text-anchor="middle">灵敏度</text><rect x="136" y="255" width="1" height="28" fill="#F2EDE2"/><rect x="253" y="255" width="1" height="28" fill="#F2EDE2"/><rect x="20" y="313" width="350" height="132" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/><text x="36" y="344" font-size="15" font-weight="600" fill="#3B362E" text-anchor="start">连接信息</text><text x="36" y="370" font-size="12" font-weight="400" fill="#8C8578" text-anchor="start">WiFi 网络</text><text x="296" y="369" font-size="13" font-weight="500" fill="#B3AB9D" text-anchor="end">--</text><text x="328" y="369" font-size="12" font-weight="500" fill="#55823F" text-anchor="end">更换</text><g transform="translate(334,358) scale(0.6666666666666666)" fill="none"><path d="M9 18l6-6-6-6" stroke="#55823F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g><text x="36" y="398" font-size="12" font-weight="400" fill="#8C8578" text-anchor="start">设备 IP</text><text x="350" y="397" font-size="13" font-weight="500" fill="#B3AB9D" text-anchor="end">--</text><text x="36" y="426" font-size="12" font-weight="400" fill="#8C8578" text-anchor="start">信号强度</text><text x="350" y="425" font-size="13" font-weight="500" fill="#B3AB9D" text-anchor="end">--</text><rect x="20" y="455" width="350" height="37" rx="12" fill="#F7EBD4"/><g transform="translate(34,466) scale(0.6666666666666666)" fill="none"><path d="M12 3v12" stroke="#B07A28" stroke-width="2" stroke-linecap="round"/><path d="M7 10l5 5 5-5" stroke="#B07A28" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 20h16" stroke="#B07A28" stroke-width="2" stroke-linecap="round"/></g><text x="58" y="477" font-size="12" font-weight="500" fill="#B07A28" text-anchor="start">发现新版本 v1.2.1，建议更新</text><text x="350" y="477" font-size="12" font-weight="600" fill="#B07A28" text-anchor="end">立即更新 ›</text><rect x="20" y="502" width="350" height="197" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/><text x="36" y="533" font-size="15" font-weight="600" fill="#3B362E" text-anchor="start">监测设置</text><text x="36" y="571" font-size="14" font-weight="400" fill="#3B362E" text-anchor="start">哭声灵敏度</text><text x="326" y="571" font-size="13" font-weight="400" fill="#8C8578" text-anchor="end">标准</text><g transform="translate(334,557) scale(0.6666666666666666)" fill="none"><path d="M9 18l6-6-6-6" stroke="#B3AB9D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g><rect x="36" y="587" width="314" height="1" fill="#F2EDE2"/><text x="36" y="619" font-size="14" font-weight="400" fill="#3B362E" text-anchor="start">哭声提醒</text><rect x="306" y="600" width="44" height="26" rx="13" fill="#7BA05B"/><circle cx="337" cy="613" r="11" fill="#FFFFFF"/><rect x="36" y="638" width="314" height="1" fill="#F2EDE2"/><text x="36" y="670" font-size="14" font-weight="400" fill="#3B362E" text-anchor="start">状态变化提醒</text><rect x="306" y="651" width="44" height="26" rx="13" fill="#D5CFC2"/><circle cx="317" cy="664" r="11" fill="#FFFFFF"/><rect x="20" y="748" width="350" height="46" rx="23" fill="#FFFFFF" stroke="#E5DECF"/><text x="195" y="776" font-size="15" font-weight="600" fill="#D96A5B" text-anchor="middle">解除配对</text><text x="195" y="813" font-size="11" font-weight="400" fill="#B3AB9D" text-anchor="middle">解除后需重新扫描并配对设备</text><rect x="0" y="0" width="390" height="844" fill="#000000" opacity="0.35"/><rect x="28" y="380" width="334" height="266" rx="20" fill="#FFFFFF" stroke="#EBE3D4"/><text x="195" y="422" font-size="18" font-weight="700" fill="#3B362E" text-anchor="middle">更换 Wi-Fi</text><text x="195" y="449" font-size="13" font-weight="400" fill="#8C8578" text-anchor="middle">设备当前离线，无需重置</text><text x="48" y="477" font-size="13" font-weight="400" fill="#3B362E" text-anchor="start">1. 带到新环境通电约 15 秒，</text><text x="48" y="499" font-size="13" font-weight="400" fill="#3B362E" text-anchor="start">自动开启蓝牙配网</text><text x="48" y="529" font-size="13" font-weight="400" fill="#3B362E" text-anchor="start">2. 或按住 BOOT 键 3 秒，</text><text x="48" y="551" font-size="13" font-weight="400" fill="#3B362E" text-anchor="start">黄灯闪后松手立即扫描</text><rect x="48" y="580" width="142" height="46" rx="23" fill="#FFFFFF" stroke="#E5DECF"/><text x="119" y="608" font-size="15" font-weight="600" fill="#8C8578" text-anchor="middle">取消</text><rect x="200" y="580" width="142" height="46" rx="23" fill="#7BA05B"/><text x="271" y="608" font-size="15" font-weight="600" fill="#FFFFFF" text-anchor="middle">前往扫描</text></svg></div></div>
+
+<section class="spec">
+  <h2>设计说明</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>弹框基底与位置</h3>
+      <table>
+        <tr><td>遮罩</td><td>#00000059；点击遮罩等同「取消」</td></tr>
+        <tr><td>卡片</td><td>w334 / h266 / r20 / 1px #EBE3D4</td></tr>
+        <tr><td>内边距</td><td>24（上）/ 20（左右）/ 20（下）</td></tr>
+        <tr><td>位置</td><td>y=380；为露出连接信息卡「更换 ›」下移 91px（居中 289 会完全遮挡）</td></tr>
+        <tr><td>标题</td><td>18 / 700 #3B362E，居中</td></tr>
+        <tr><td>副标题</td><td>13 / 400 #8C8578，距标题 8px，居中</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h3>正文与按钮</h3>
+      <table>
+        <tr><td>说明条目</td><td>13 / 400 #3B362E，行高 22，条目间距 8，左右 20 内边距；每条在逗号处断 2 行</td></tr>
+        <tr><td>文案 1</td><td>带到新环境通电约 15 秒，自动开启蓝牙配网</td></tr>
+        <tr><td>文案 2</td><td>或按住 BOOT 键 3 秒，黄灯闪后松手立即扫描</td></tr>
+        <tr><td>取消</td><td>白底 + 1px #E5DECF，文字 #8C8578 15/600</td></tr>
+        <tr><td>前往扫描</td><td>#7BA05B 实心 + #FFFFFF 15/600</td></tr>
+        <tr><td>尺寸</td><td>142×46 r23，间距 10；开发可归一复用 AppButton quick（h48）</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h3>背景页（对齐 17）</h3>
+      <table>
+        <tr><td>概览卡</td><td>y96 h207；BabyMonitor-3004、灰色离线点、-- / 12 / 标准</td></tr>
+        <tr><td>连接信息卡</td><td>y313 h132 r16；标题在卡内；WiFi 行「-- 更换 ›」为所有者专属入口</td></tr>
+        <tr><td>固件条</td><td>y455 h37 r12 #F7EBD4；发现新版本 v1.2.1</td></tr>
+        <tr><td>监测设置卡</td><td>y502 h197 r16；标题在卡内；开关左缘 x306（距卡右缘 20）</td></tr>
+        <tr><td>灵敏度</td><td>右值「标准」在箭头左侧，留 8px，不重叠</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h3>交互与边界</h3>
+      <table>
+        <tr><td>关闭</td><td>取消 / 点击遮罩：关闭弹框，留在设备详情</td></tr>
+        <tr><td>前往扫描</td><td>跳配对扫描页，沿用现有扫描流程</td></tr>
+        <tr><td>防误触</td><td>文案强调「按满 3 秒黄灯闪后松手」；继续按住 10 秒会恢复出厂</td></tr>
+        <tr><td>成员权限</td><td>「更换 ›」仅所有者可见，成员只读隐藏</td></tr>
+        <tr><td>落地</td><td>本稿只描述视觉与文案，不含代码改动</td></tr>
+      </table>
+    </div>
+  </div>
+  <div class="note">
+    取舍说明：弹框 266 高，若严格垂直居中（y289）会盖住连接信息卡与「更换 ›」；本稿下移到 y380 以满足“背景可见更换入口”。若要严格居中，改回 y289 即可，其余不变。
+  </div>
+</section>
+</body>
+</html>

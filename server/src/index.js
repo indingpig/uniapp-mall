@@ -5,14 +5,40 @@ import cors from 'cors';
 import { Detector } from './services/detector.js';
 import { dataStore } from './services/dataStore.js';
 import { startSimulator } from './services/simulator.js';
-import { createWSServer, getOnlineCount } from './ws/handler.js';
+import { familyStore } from './services/familyStore.js';
+import {
+  createWSServer,
+  getOnlineCount,
+  notifyFamilyChanged,
+  notifyDeviceSettingsChanged,
+  sendCommandToEsp32,
+  getDeviceMeta,
+  closeOtherOwnerConnections,
+  closeConnectionsByToken,
+  sendOtaCommandToEsp32,
+  isEsp32Connected,
+} from './ws/handler.js';
+import { logNotifyConfig } from './services/notify.js';
 import { createBabyRoutes } from './routes/baby.js';
+import { createOtaRoutes } from './routes/ota.js';
 import { createHistoryRoutes } from './routes/history.js';
 import { createStatsRoutes } from './routes/stats.js';
+import { createFamilyRoutes } from './routes/family.js';
+import { createAuthRoutes } from './routes/auth.js';
+import { requireFamilyToken, logAuthConfig } from './services/auth.js';
+import { logAccountConfig } from './services/accounts.js';
+import { ApiError } from './services/errors.js';
 
 const PORT = process.env.PORT || 8080;
+// 监听地址：默认 0.0.0.0 保持本机开发体验（手机真机调试要连局域网 IP）。
+// 生产环境（服务器 .env）必须设 HOST=127.0.0.1，让 Node 只绑回环，
+// 外部只能经 Caddy 反代进来 —— 即便安全组误开 3001，公网也物理不可达。
+const HOST = process.env.HOST || '0.0.0.0';
 
 const app = express();
+// 可信反代层数（方案 §3.6）：生产 Caddy 同机 = 1，本机直连 = 0。
+// 必须在路由前设置：影响 req.ip，进而影响限流与访问日志的客户端 IP 判定
+app.set('trust proxy', Number(process.env.TRUST_PROXY || 0));
 app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
 app.use(express.json());
 
@@ -22,17 +48,71 @@ detector.on('statusChange', ({ from, to }) => {
   console.log(`[Detector] ${from} → ${to}`);
 });
 
-app.use('/api/baby', createBabyRoutes(detector, dataStore));
-app.use('/api/history', createHistoryRoutes(dataStore));
-app.use('/api/stats', createStatsRoutes());
+/** hasDevice（方案 §3.4）：ESP32 在线（本进程收到过数据）或历史库已有采样记录，
+ *  供多端登录的新手机决定直接进仪表盘还是停在「去配对设备」空态 */
+const getHasDevice = () =>
+  detector.rmsHistory.length > 0
+  || dataStore.getPage({ page: 1, pageSize: 1 }).total > 0;
+
+// ===== 鉴权分层（2026-11-26 上公网加固）=====
+// /api/health 刻意豁免：负载均衡/监控探活不该需要凭据，且它不暴露任何隐私数据。
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, onlineClients: getOnlineCount() });
+});
+
+// 业务端点一律要求有效家人 token（owner 或 member 均可读）；
+// 板子拉取配置类接口额外允许设备令牌通过。
+const familyGuard = requireFamilyToken(familyStore);
+
+app.use('/api/baby', familyGuard, createBabyRoutes(detector, dataStore, familyStore, {
+  sendCommandToEsp32,
+  getDeviceMeta,
+  notifyDeviceSettingsChanged,
+  sendOtaCommandToEsp32,
+  isEsp32Connected,
+}));
+// OTA 固件下载：独立设备令牌鉴权（内部自校验），刻意不走 familyGuard——
+// 板子拿不到家人 token，家人 token 也拿不到固件（方案 §3.2）
+app.use('/api/ota', createOtaRoutes());
+app.use('/api/history', familyGuard, createHistoryRoutes(dataStore));
+app.use('/api/stats', familyGuard, createStatsRoutes());
+// family 路由内部自带更细的角色校验（owner/member 分支），此处只挡匿名
+app.use('/api/family', createFamilyRoutes(familyStore, notifyFamilyChanged));
+// 所有者账号（白名单注册/登录/登出）：开放接口，内部挂双层限流
+app.use('/api/auth', createAuthRoutes(familyStore, {
+  getHasDevice,
+  notifyFamilyChanged,
+  closeOtherOwnerConnections,
+  closeConnectionsByToken,
+}));
+
+// ===== 错误契约（方案-接口状态码与业务码设计.md）=====
+// 未知 /api/* 一律 JSON 404（旧默认是 HTML 的 "Cannot GET /x"，还会在
+// NODE_ENV 未设为 production 时把 err.stack 原文返回给客户端）。
+// 注意挂载顺序：必须在全部 /api 路由之后。
+app.use('/api', (_req, res) => {
+  res.status(404).json({ code: 'NOT_FOUND', message: '接口不存在' });
+});
+
+// 统一错误中间件：ApiError（含 FamilyError）按 status/code/message 渲染；
+// 其它异常一律 500 + INTERNAL，堆栈只进日志不进响应体。
+app.use((err, _req, res, next) => {
+  if (res.headersSent) {
+    next(err);   // 响应头已发出只能交给 Express 默认处理（销毁连接），避免二次写头
+    return;
+  }
+  if (err instanceof ApiError) {
+    res.status(err.status).json({ code: err.code, message: err.message });
+    return;
+  }
+  console.error('[Api] 未处理异常:', err);
+  res.status(500).json({ code: 'INTERNAL', message: '服务暂时不可用，请稍后再试' });
 });
 
 const server = createServer(app);
 
 // WebSocket
-const wss = createWSServer(server, detector, dataStore);
+const wss = createWSServer(server, detector, dataStore, familyStore);
 
 // 模拟器
 const useSimulator = process.env.NO_SIMULATOR !== 'true';
@@ -41,9 +121,16 @@ if (useSimulator) {
   console.log('[Simulator] Started (set NO_SIMULATOR=true to disable)');
 }
 
-server.listen(PORT, () => {
-  console.log(`[Server] Baby Cry Monitor API listening on http://localhost:${PORT}`);
-  console.log(`[Server] WebSocket: ws://localhost:${PORT}/ws`);
+// ntfy 兜底推送配置状态（未启用时不打印）
+logNotifyConfig();
+// 鉴权配置状态（不打印密钥本体）
+logAuthConfig();
+// 所有者账号配置状态（白名单数/口令/一次性开关/限流，均不打印真实值）
+logAccountConfig();
+
+server.listen(PORT, HOST, () => {
+  console.log(`[Server] Baby Cry Monitor API listening on http://${HOST}:${PORT}`);
+  console.log(`[Server] WebSocket: ws://${HOST}:${PORT}/ws`);
 });
 
 server.on('error', (err) => {

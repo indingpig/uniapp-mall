@@ -3,24 +3,50 @@
 </route>
 
 <script setup lang="ts">
+import type { JoinResultData } from '@/api/family';
 import type { IconKey } from '@/utils/icons';
 import { onShow } from '@dcloudio/uni-app';
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { fetchBabyHistory } from '@/api/baby';
+import { acceptFamilyInvite, joinFamily } from '@/api/family';
 import { EVENT_META, QUIET_HINT, STATUS_META, toCardState, VOLUME_MAX_DB, VOLUME_MIN_DB, VOLUME_ZONES } from '@/constants/babyStatus';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
 import { useBabyMonitor } from '@/hooks/useBabyMonitor';
+import { useBackToBackground } from '@/hooks/useBackToBackground';
+import { useBatteryWhitelistPrompt } from '@/hooks/useBatteryWhitelistPrompt';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { fmtDateKey } from '@/utils/babyEvents';
+import {
+  extractJoinCode,
+  familyErrorMessage,
+  getFamilyMember,
+  getFamilyOwner,
+  parseJoinQr,
+  saveFamilyMember,
+  syncFamilyRole,
+  useFamilyRole,
+} from '@/utils/family';
 import { getIcon } from '@/utils/icons';
-import { isValidServerUrl } from '@/utils/server';
+import { ensureKeepAliveSynced } from '@/utils/keepalive';
+import { isValidServerUrl, resolveServerUrl } from '@/utils/server';
 import { hasLocalPairing, storage } from '@/utils/storage';
+
+/* ------------------------------------------------------------------ */
+/*  家庭角色（未登录首屏 / 仪表盘 / 首次空态三分支的门控）                  */
+/* ------------------------------------------------------------------ */
+
+const familyRole = useFamilyRole();
+/** uni input 占位色只能走内联样式字符串（弹框输入框用），色值取自 TS 侧色源 */
+const inputPlaceholderStyle = `color: ${colors.muted};`;
+/** 未登录且未加入家庭（设计板 24 冷启动首屏）：隐藏 TabBar、不连 WS、不发受保护请求 */
+const isGuest = computed(() => familyRole.value === 'none');
 
 /* ------------------------------------------------------------------ */
 /*  服务端数据                                                          */
 /* ------------------------------------------------------------------ */
 
-const { status, volume, device, durationSec, listening, sendCmd, refresh, reconnect } = useBabyMonitor();
+const { status, volume, device, durationSec, listening, refresh, reconnect, ensureAlive, sendCmd } = useBabyMonitor();
 
 /* ------------------------------------------------------------------ */
 /*  本地数据                                                            */
@@ -144,9 +170,16 @@ interface BabyEvent {
   title: string;
   detail: string;
   timeText: string;
+  /** 事件时间戳（噪声事件与状态切换事件归并排序用） */
+  ts: number;
 }
 
 const events = ref<BabyEvent[]>([]);
+/** 今日最新事件时间戳（铃铛红点未读判定基准，规范 S-06） */
+const lastEventTs = ref(0);
+/** 红点未读：今日最新事件时间戳 > 最近一次已读时刻（铃铛点击后清零） */
+const bellReadAt = ref<number>(Number(uni.getStorageSync(CACHE_KEY.BELL_READ_AT) || 0));
+const hasUnreadBell = computed(() => !isGuest.value && hasPairedDevice.value && lastEventTs.value > bellReadAt.value);
 
 function formatTime(ts: number): string {
   const d = new Date(ts);
@@ -155,8 +188,12 @@ function formatTime(ts: number): string {
 }
 
 function loadEvents() {
+  if (isGuest.value)
+    return; // 未登录不发受保护请求（方案 §4：无身份不连 WS、不发受保护请求）
   fetchBabyHistory()
-    .then(({ items }) => {
+    .then(({ items, events: noiseEvents }) => {
+      lastEventTs.value = items[0]?.time ?? 0;
+      const todayStart = new Date().setHours(0, 0, 0, 0);
       const list: BabyEvent[] = [];
       for (let i = 0; i < items.length - 1 && list.length < 3; i++) {
         const cur = items[i];
@@ -173,14 +210,40 @@ function loadEvents() {
           title: m.title,
           detail: cur.status === 'crying' && durationMin >= 1 ? `持续 ${durationMin} 分钟` : '状态切换',
           timeText: formatTime(cur.time),
+          ts: cur.time,
         });
       }
-      events.value = list;
+      // 事件层「有动静」（规范 T-07）：与状态切换事件按时间归并，单条呈现
+      const noiseMeta = EVENT_META.noise;
+      for (const e of noiseEvents ?? []) {
+        if (e.time < todayStart)
+          continue;
+        list.push({
+          key: `noise-${e.time}`,
+          icon: noiseMeta.icon,
+          color: noiseMeta.color,
+          chipBg: noiseMeta.chipBg,
+          title: noiseMeta.title,
+          detail: '翻身声检测',
+          timeText: formatTime(e.time),
+          ts: e.time,
+        });
+      }
+      list.sort((a, b) => b.ts - a.ts);
+      events.value = list.slice(0, 3);
     })
     .catch(() => {});
 }
 
 let eventTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 启动事件轮询（仅登录态；加入/登录后经 onShow 补启） */
+function startEventTimer() {
+  if (isGuest.value || eventTimer)
+    return;
+  loadEvents();
+  eventTimer = setInterval(loadEvents, 30_000);
+}
 
 /* ------------------------------------------------------------------ */
 /*  方法                                                                */
@@ -192,7 +255,8 @@ function formatDuration(totalSec: number): string {
   const mm = Math.floor((s % 3600) / 60);
   const ss = s % 60;
   const pad = (n: number) => n.toString().padStart(2, '0');
-  return hh > 0 ? `${pad(hh)}:${pad(mm)}:${pad(ss)}` : `${pad(mm)}:${pad(ss)}`;
+  // 规范 L-06：状态卡计时恒为 h:mm:ss（设计稿 01「已持续 1:23:45」）
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}`;
 }
 
 function buildGreeting(): string {
@@ -208,20 +272,38 @@ function buildGreeting(): string {
   return '晚上好';
 }
 
+/** 铃铛（规范 S-06）：点击 → 历史页当日，红点清零（新事件会重新点亮） */
 function onBellTap() {
-  uni.showToast({ title: '通知中心开发中', icon: 'none' });
+  bellReadAt.value = Date.now();
+  storage.set(CACHE_KEY.BELL_READ_AT, bellReadAt.value);
+  // 联动历史页「当日」：复用统计下钻的日期定位机制
+  storage.set(CACHE_KEY.STATS_DRILL_DATE, fmtDateKey(Date.now()));
+  goHistory();
 }
 
-function toggleListen() {
+function onListenTap() {
+  // 监听 = 设备端持久偏好 (2026-11-19 语义): 开关写设备 NVS, 不随 App 在线
+  // 启停, 状态以 listenState 回执为准。关闭监护会停掉哭声识别与提醒推送,
+  // 二次确认防误触
   if (!device.value.isOnline) {
-    uni.showToast({ title: '设备离线，无法监听', icon: 'none' });
+    uni.showToast({ title: '设备离线，恢复后按设备开关状态继续', icon: 'none' });
     return;
   }
-  // 指令经 server 中继下发设备；hook 内乐观置位，设备回传 listenState 驱动 UI
-  const next = !listening.value;
-  if (!sendCmd(next ? 'listen_on' : 'listen_off')) {
-    uni.showToast({ title: '连接服务端失败，无法监听', icon: 'none' });
+  if (listening.value) {
+    uni.showModal({
+      title: '关闭监护',
+      content: '关闭后设备不再识别哭声，也不会推送提醒。确定关闭？',
+      confirmText: '关闭监护',
+      cancelText: '再想想',
+      success: (res) => {
+        if (res.confirm)
+          sendCmd('listen_off');
+      },
+    });
+    return;
   }
+  sendCmd('listen_on');
+  uni.showToast({ title: '监护已开启', icon: 'none' });
 }
 
 // （监听态随设备离线自动退出，已移入 useBabyMonitor 的 offline watch）
@@ -238,67 +320,293 @@ function goPairing() {
 }
 
 /* ------------------------------------------------------------------ */
-/*  家庭共享：家人手机加入为观众（2026-11-10 决策，方案一）              */
-/*  不碰设备、不走配网：拿到 server 地址即可观看，所有权由配网窗口兜底  */
+/*  家庭加入（CR-01 成员制，2026-11-29 白名单方案）                       */
+/*  家人免登扫码/手填加入；payload 定义见 utils/family.ts                */
 /* ------------------------------------------------------------------ */
 
-function promptJoinUrl() {
+/** 本机是否家庭成员：监听等设备控制入口对成员隐藏（P-02 只读） */
+const isMember = ref(false);
+
+/** 快捷称呼胶囊（设计板 24 弹框：长辈零打字即可加入） */
+const QUICK_NAMES = ['妈妈', '爸爸', '奶奶', '爷爷', '外婆', '外公'] as const;
+
+/** 弹框 A：扫码后选择称呼（join 码免确认，invite 码自带称呼无需此步） */
+const nameDialog = reactive({
+  visible: false,
+  server: '',
+  code: '',
+  name: '',
+  submitting: false,
+});
+
+/** 弹框 B：手动输入加入码（默认内置服务器地址，绝不默认暴露 ws://） */
+const manualDialog = reactive({
+  visible: false,
+  server: '',
+  /** 环境未配置默认地址时才展开服务器地址框（方案 §5.5） */
+  serverEditable: false,
+  code: '',
+  name: '',
+  clipboardCode: '',
+  error: '',
+  submitting: false,
+});
+
+function goLogin() {
+  uni.navigateTo({ url: '/pages/login/index' });
+}
+
+/** 主按钮「扫码加入家庭」：一步直达扫码（App 与微信小程序），H5 降级手动弹框 */
+function onScanJoinTap() {
+  // #ifdef APP-PLUS || MP-WEIXIN
+  uni.scanCode({
+    onlyFromCamera: false, // 支持相机扫码与相册选图
+    success: ({ result }) => handleJoinPayload(result),
+    fail: () => {},
+  });
+  // #endif
+  // #ifndef APP-PLUS || MP-WEIXIN
+  openManualJoin();
+  // #endif
+}
+
+/** 辅助链「手动输入加入码」→ 弹框 B */
+function onManualJoinTap() {
+  openManualJoin();
+}
+
+/** 扫码异常一步恢复：提示原因并提供「重新扫码」，无需退回首页重点（方案 §4） */
+function confirmRescan(message: string) {
   uni.showModal({
-    title: '加入家庭监护',
-    editable: true,
-    placeholderText: '粘贴服务器地址，如 ws://192.168.1.100:3001/ws',
-    success: ({ confirm, content }) => {
-      if (confirm && content)
-        confirmJoin(content);
+    title: '扫码未成功',
+    content: message,
+    confirmText: '重新扫码',
+    cancelText: '取消',
+    success: ({ confirm }) => {
+      if (confirm)
+        onScanJoinTap();
     },
   });
 }
 
-function onJoinTap() {
-  // #ifdef APP-PLUS
-  // 扫码/手填双入口：删除设备后本机二维码入口（设置页家庭共享节）已隐藏，
-  // 只有扫码会把本机逼进「必须重新配网才能回来」的死路
-  uni.showActionSheet({
-    itemList: ['扫码二维码加入', '手动输入服务器地址'],
-    success: ({ tapIndex }) => {
-      if (tapIndex === 0) {
-        uni.scanCode({
-          onlyFromCamera: false,
-          success: ({ result }) => confirmJoin(result),
-        });
-      }
-      else {
-        promptJoinUrl();
-      }
-    },
-  });
-  // #endif
-  // #ifndef APP-PLUS
-  promptJoinUrl();
-  // #endif
-}
-
-function confirmJoin(raw: string) {
-  const url = raw.trim();
-  if (!isValidServerUrl(url)) {
-    uni.showToast({ title: '地址应以 ws:// 或 wss:// 开头', icon: 'none' });
+/** 扫码入口：解析新 payload（join 免确认 / invite 需确认）；旧地址码已升级 */
+function handleJoinPayload(raw: string) {
+  const parsed = parseJoinQr(raw);
+  if (parsed.kind === 'invalid') {
+    confirmRescan('无法识别的二维码，请对准家人分享的加入二维码');
     return;
   }
+  if (parsed.kind === 'legacy') {
+    confirmRescan('二维码格式已升级，请让家人重新生成后再扫');
+    return;
+  }
+  if (getFamilyMember()) {
+    uni.showToast({ title: '已是家庭成员，退出共享后才能换绑', icon: 'none' });
+    return;
+  }
+  if (parsed.kind === 'join') {
+    openNameDialog(parsed.server, parsed.code);
+  }
+  else {
+    confirmInviteJoin(parsed);
+  }
+}
+
+function openNameDialog(server: string, code: string) {
+  nameDialog.server = server;
+  nameDialog.code = code;
+  nameDialog.name = '';
+  nameDialog.submitting = false;
+  nameDialog.visible = true;
+}
+
+function onNameDialogInput(e: { detail: { value: string } }) {
+  nameDialog.name = e.detail.value;
+}
+
+function closeNameDialog() {
+  if (nameDialog.submitting)
+    return;
+  nameDialog.visible = false;
+}
+
+function pickQuickName(name: string) {
+  nameDialog.name = name;
+}
+
+/** 归一读取请求错误上的业务码：请求层 4xx/业务层 reject 均挂 err.code（见
+ *  createRequest.ts），err.data.code 兜底兼容旧调用方手工拆包的路径 */
+function businessCodeOf(e: unknown): string | undefined {
+  const err = e as { code?: string; data?: { code?: string } } | undefined;
+  return err?.code || err?.data?.code;
+}
+
+async function submitNameDialog() {
+  if (nameDialog.submitting)
+    return;
+  const name = nameDialog.name.trim();
+  if (!name) {
+    uni.showToast({ title: '请选择或输入称呼', icon: 'none' });
+    return;
+  }
+  nameDialog.submitting = true;
+  try {
+    const result = await joinFamily(nameDialog.server, nameDialog.code, name);
+    nameDialog.visible = false;
+    finalizeJoin(result, nameDialog.server);
+  }
+  catch (e) {
+    const msg = familyErrorMessage(e);
+    nameDialog.visible = false;
+    if (businessCodeOf(e) === 'JOIN_CODE_EXPIRED') {
+      confirmRescan(msg); // 码过期 → 一步恢复重新扫码
+    }
+    else {
+      uni.showToast({ title: msg, icon: 'none' });
+    }
+  }
+  finally {
+    nameDialog.submitting = false;
+  }
+}
+
+function openManualJoin() {
+  const defaultServer = resolveServerUrl();
+  manualDialog.server = defaultServer;
+  // 默认走 App 内置正式服务器地址；环境未配置默认地址才展开地址框（方案 §5.5）
+  manualDialog.serverEditable = !defaultServer;
+  manualDialog.code = '';
+  manualDialog.name = '';
+  manualDialog.clipboardCode = '';
+  manualDialog.error = '';
+  manualDialog.submitting = false;
+  manualDialog.visible = true;
+  detectClipboardCode();
+}
+
+function closeManualDialog() {
+  if (manualDialog.submitting)
+    return;
+  manualDialog.visible = false;
+}
+
+/** 打开弹框时自动检测剪贴板分享文案，识别到 6 位码则展示「一键填入」条 */
+function detectClipboardCode() {
+  uni.getClipboardData({
+    success: ({ data }) => {
+      const code = extractJoinCode(data || '');
+      if (code)
+        manualDialog.clipboardCode = code;
+    },
+    fail: () => {},
+  });
+}
+
+function applyClipboardCode() {
+  manualDialog.code = manualDialog.clipboardCode;
+  manualDialog.clipboardCode = '';
+  manualDialog.error = '';
+}
+
+function onManualCodeInput(e: { detail: { value: string } }) {
+  manualDialog.code = (e.detail.value || '').toUpperCase();
+  manualDialog.error = '';
+}
+
+function onManualNameInput(e: { detail: { value: string } }) {
+  manualDialog.name = e.detail.value;
+  manualDialog.error = '';
+}
+
+function onManualServerInput(e: { detail: { value: string } }) {
+  manualDialog.server = e.detail.value;
+  manualDialog.error = '';
+}
+
+function pickManualName(name: string) {
+  manualDialog.name = name;
+}
+
+async function submitManualJoin() {
+  if (manualDialog.submitting)
+    return;
+  const code = manualDialog.code.trim().toUpperCase();
+  const name = manualDialog.name.trim();
+  const server = manualDialog.server.trim();
+  if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) {
+    manualDialog.error = '请输入 6 位加入码或邀请码';
+    return;
+  }
+  if (!name) {
+    manualDialog.error = '请选择或输入你的称呼';
+    return;
+  }
+  if (!isValidServerUrl(server)) {
+    manualDialog.error = '请输入有效的服务器地址（ws:// 或 wss:// 开头）';
+    return;
+  }
+  manualDialog.submitting = true;
+  manualDialog.error = '';
+  try {
+    let result: JoinResultData;
+    try {
+      result = await joinFamily(server, code, name);
+    }
+    catch (joinErr) {
+      // 手填的 6 位码也可能是 24h 定向邀请码（分享文案同样引导「手动输入加入码」）：
+      // 免确认加入报「码失效」时回退尝试受邀接受一次，仍失败才展示错误
+      if (businessCodeOf(joinErr) !== 'JOIN_CODE_EXPIRED')
+        throw joinErr;
+      result = await acceptFamilyInvite(server, code);
+    }
+    manualDialog.visible = false;
+    finalizeJoin(result, server);
+  }
+  catch (e) {
+    manualDialog.error = familyErrorMessage(e);
+  }
+  finally {
+    manualDialog.submitting = false;
+  }
+}
+
+/** 受邀加入（邀请码自带称呼，无需再填）：通用确认弹框 */
+function confirmInviteJoin(parsed: { server: string; code: string; name?: string }) {
   uni.showModal({
-    title: '加入家庭监护',
-    content: `将连接 ${url}，与家人共同查看宝宝状态`,
+    title: '接受邀请',
+    content: `接受${parsed.name ? `「${parsed.name}」的` : ''}邀请，加入家庭共享？加入后仅可只读查看`,
+    confirmText: '接受',
     success: ({ confirm }) => {
       if (!confirm)
         return;
-      storage.set(CACHE_KEY.PAIRED_SERVER_URL, url);
-      // 设备真名待 server 注册表（v1.2）落地后由 /api/device 回填
-      storage.set(CACHE_KEY.PAIRED_DEVICE, { name: '宝宝监护器' });
-      hasPairedDevice.value = true;
-      greeting.value = buildGreeting();
-      reconnect();
-      uni.showToast({ title: '已加入家庭监护', icon: 'success' });
+      acceptFamilyInvite(parsed.server, parsed.code)
+        .then((result) => {
+          finalizeJoin(result, parsed.server);
+        })
+        .catch((e) => {
+          uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+        });
     },
   });
+}
+
+/** 统一落地：server 注册成员 → 写本机身份与配对记录 → 成功页（板④） */
+function finalizeJoin(result: JoinResultData, server: string) {
+  saveFamilyMember({
+    token: result.token,
+    id: result.member.id,
+    name: result.member.name,
+    joinedAt: result.member.joinedAt,
+  });
+  storage.set(CACHE_KEY.PAIRED_SERVER_URL, server);
+  // 设备真名待 server 设备注册表（v1.2）落地后由 /api/device 回填
+  storage.set(CACHE_KEY.PAIRED_DEVICE, { name: '宝宝监护器' });
+  // 壳轮询配置立即对齐（身份+配对刚落盘，扫码加入不重跑 App onLaunch）
+  ensureKeepAliveSynced();
+  hasPairedDevice.value = true;
+  // 家庭角色响应式同步由 saveFamilyMember 内联完成
+  reconnect();
+  uni.navigateTo({ url: '/pages/family-join-success/index' });
 }
 
 function onHelpTap() {
@@ -309,8 +617,23 @@ function goHistory() {
   uni.switchTab({ url: '/pages/history/index' });
 }
 
+/** 「查看全部」→ 历史页当日（规范 S-06）：复用统计下钻的日期定位机制 */
+function goHistoryToday() {
+  storage.set(CACHE_KEY.STATS_DRILL_DATE, fmtDateKey(Date.now()));
+  goHistory();
+}
+
 function goSettings() {
   uni.switchTab({ url: '/pages/settings/index' });
+}
+
+/** 设备信息卡入口（规范 5.5）：在线 → 设备详情页；离线无 chevron，仍去设置页 */
+function goDeviceDetail() {
+  if (isDeviceOffline.value) {
+    goSettings();
+    return;
+  }
+  uni.navigateTo({ url: '/pages/device-detail/index' });
 }
 
 /* ------------------------------------------------------------------ */
@@ -318,15 +641,31 @@ function goSettings() {
 /* ------------------------------------------------------------------ */
 
 onMounted(() => {
-  loadEvents();
-  eventTimer = setInterval(loadEvents, 30_000);
+  startEventTimer();
 });
+
+// 返回键拦截（仅 Android 硬件返回键触发）：后台保活开启时把任务退到后台而非
+// 退出 App——默认返回会 finish 主 Activity，webview/JS 随之死亡，前台服务也
+// 保不住 WebSocket。保活关闭时不拦截，行为与从前一致
+useBackToBackground();
+
+// 电池优化白名单首次自动引导（一次性；未豁免时这是后台存活率的最大杠杆）
+useBatteryWhitelistPrompt();
 
 // 空态判定放 onShow：从配对页 navigateBack 返回时页面不会重新 mounted，
 // 每次可见时重读配对标记，才能从空态切回正常态
 onShow(() => {
   hasPairedDevice.value = hasLocalPairing();
   greeting.value = hasPairedDevice.value ? buildGreeting() : '你好'; // 空态无设备语境（规范 12.2）
+  // 家庭角色响应式同步：登录/加入/退出后回到首页即驱动视图与 TabBar 切换
+  syncFamilyRole();
+  userName.value = getFamilyMember()?.name || getFamilyOwner()?.name || 'Sheldon';
+  isMember.value = familyRole.value === 'member';
+  // 登录态才拉事件（未登录不发受保护请求）；加入后回到首页由此补启轮询
+  startEventTimer();
+  // Bug B 修法④：回前台主动续命——锁屏/切后台回来时重连链可能已静默死掉，
+  // WS 不在健康态就立即重连（健康连接受 wsActive/connecting 守卫，不会误断）
+  ensureAlive();
 });
 
 onBeforeUnmount(() => {
@@ -344,18 +683,84 @@ onBeforeUnmount(() => {
 <template>
   <view class="page h-full">
     <!-- ============== 主体内容 ============== -->
-    <view class="main gap-3" :class="{ 'main--listening': listening }">
-      <!-- 头部：问候语 + 通知铃铛（吸顶；胶囊避让必须留在本元素上，吸顶后才不钻到胶囊底下） -->
-      <view class="header sticky-top flex items-center justify-between" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : undefined">
+    <view class="main gap-3" :class="{ 'main--listening': listening, 'main--guest': isGuest }">
+      <!-- 头部：问候语 + 通知铃铛（吸顶；登录态才显示，未登录首屏无铃铛）。
+           胶囊避让必须留在本元素上，吸顶后才不钻到胶囊底下 -->
+      <view v-if="!isGuest" class="header sticky-top flex items-center justify-between" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : undefined">
         <text class="header__greeting text-main font-bold">{{ greeting }}，{{ userName }}</text>
-        <view class="bell relative" @tap="onBellTap">
-          <image class="bell__icon" :src="getIcon('bell', 'ink')" mode="aspectFit" />
-          <view v-if="hasPairedDevice" class="bell__dot rounded-full bg-coral absolute" />
+        <view class="flex items-center gap-3">
+          <!-- 静音态徽章（设计稿 20）：header 琥珀胶囊提示当前静音中 -->
+          <view v-if="muted && !isDeviceOffline" class="mute-badge rounded-pill">
+            静音中
+          </view>
+          <view class="bell relative" @tap="onBellTap">
+            <image class="bell__icon" :src="getIcon('bell', 'ink')" mode="aspectFit" />
+            <view v-if="hasUnreadBell" class="bell__dot rounded-full bg-coral absolute" />
+          </view>
         </view>
       </view>
 
-      <!-- ========= 首次空态（设计稿 08）：未配对设备时整页替换 ========= -->
-      <template v-if="!hasPairedDevice">
+      <!-- ========= 未登录首屏（设计板 24）：冷启动 role==='none' 整页替换 ========= -->
+      <template v-if="isGuest">
+        <view class="guest-header sticky-top">
+          <text class="guest-header__greeting text-main font-bold">你好，宝宝监护器</text>
+        </view>
+
+        <view class="guest-hero flex flex-col items-center">
+          <view class="guest-hero__halo rounded-full flex items-center justify-center">
+            <view class="guest-hero__circle rounded-full flex items-center justify-center">
+              <image class="guest-hero__img" src="/static/icons/ic-monitor-wave.svg" mode="aspectFit" />
+            </view>
+          </view>
+          <text class="guest-hero__title text-main font-semibold block">开始守护宝宝</text>
+          <!-- 副标题强制两行断句（设计规范 v1.1.29 §5.7：禁止自然折行拆词） -->
+          <view class="guest-hero__subtitle-box flex flex-col items-center">
+            <text class="guest-hero__subtitle text-secondary block">家人扫码即可实时查看状态，</text>
+            <text class="guest-hero__subtitle text-secondary block">所有者登录后可配对与管理设备</text>
+          </view>
+        </view>
+
+        <view class="guest-actions flex flex-col">
+          <AppButton size="cta" @tap="onScanJoinTap">
+            <image class="btn-cta__icon" :src="getIcon('scan', 'white')" mode="aspectFit" />
+            扫码加入家庭
+          </AppButton>
+          <AppButton size="cta" variant="secondary" @tap="goLogin">
+            <image class="btn-cta__icon" :src="getIcon('device', 'ink')" mode="aspectFit" />
+            所有者登录
+          </AppButton>
+        </view>
+
+        <view class="guest-help flex items-center justify-center">
+          <text class="guest-help__muted">无法扫码？</text>
+          <text class="guest-help__link" @tap="onManualJoinTap">手动输入加入码</text>
+        </view>
+
+        <view class="card guest-rights bg-card rounded-lg">
+          <text class="guest-rights__title block font-semibold">加入后你将获得</text>
+          <view class="rights-row flex items-center gap-3 mt-3">
+            <view class="event-chip rounded-full bg-primary-soft flex items-center justify-center shrink-0">
+              <image class="event-chip__icon" :src="getIcon('activity', 'primary')" mode="aspectFit" />
+            </view>
+            <text class="rights-row__text text-main">实时音量监测与分区状态提示</text>
+          </view>
+          <view class="rights-row flex items-center gap-3 mt-2">
+            <view class="event-chip rounded-full bg-danger-soft flex items-center justify-center shrink-0">
+              <image class="event-chip__icon" :src="getIcon('bell', 'danger')" mode="aspectFit" />
+            </view>
+            <text class="rights-row__text text-main">哭声识别，第一时间推送到手机</text>
+          </view>
+          <view class="rights-row flex items-center gap-3 mt-2">
+            <view class="event-chip rounded-full bg-amber-soft flex items-center justify-center shrink-0">
+              <image class="event-chip__icon" :src="getIcon('users', 'amber')" mode="aspectFit" />
+            </view>
+            <text class="rights-row__text text-main">睡眠时长与每日回顾，家人只读共享</text>
+          </view>
+        </view>
+      </template>
+
+      <!-- ========= 首次空态（设计稿 08 修订）：已登录但未配对设备时整页替换 ========= -->
+      <template v-else-if="!hasPairedDevice">
         <view class="empty-hero flex flex-col items-center">
           <view class="empty-hero__circle rounded-full bg-primary-soft flex items-center justify-center">
             <image class="empty-hero__img" src="/static/icons/ic-monitor-wave.svg" mode="aspectFit" />
@@ -367,10 +772,6 @@ onBeforeUnmount(() => {
         <AppButton size="cta" @tap="goPairing">
           <image class="btn-cta__icon" :src="getIcon('bluetooth', 'white')" mode="aspectFit" />
           去配对设备
-        </AppButton>
-        <AppButton size="cta" variant="secondary" @tap="onJoinTap">
-          <image class="btn-cta__icon" :src="getIcon('scan', 'ink')" mode="aspectFit" />
-          加入家庭监护
         </AppButton>
         <text class="help-link text-secondary block text-center" @tap="onHelpTap">如何配对？查看教程</text>
 
@@ -421,8 +822,8 @@ onBeforeUnmount(() => {
           </text>
         </view>
 
-        <!-- 设备在线卡片 -->
-        <view class="card bg-card rounded-lg flex items-center" @tap="goSettings">
+        <!-- 设备在线卡片（规范 5.5：右侧 chevron → 设备详情页） -->
+        <view class="card bg-card rounded-lg flex items-center" @tap="goDeviceDetail">
           <image
             class="device-card__signal"
             :src="getIcon(isDeviceOffline ? 'wifi-off' : 'wifi-signal', isDeviceOffline ? 'empty' : 'primary')"
@@ -480,8 +881,11 @@ onBeforeUnmount(() => {
             />
           </view>
           <text class="vol-hint block" :class="volumeOffline ? 'text-muted' : 'text-secondary'">{{ volumeHint }}</text>
-          <!-- 播放路由说明（规范 12.3）；路由切换为蓝牙耳机时文案联动，v1.1 固定扬声器文案 -->
-          <text v-if="listening" class="vol-live-hint block">正在通过手机扬声器播放宝宝的声音</text>
+          <!-- 监听偏好持久化 (2026-11-19)：原文案「正在通过手机扬声器播放宝宝的声音」
+               描述的播放路由尚未落地，改为真实状态；「远程听声」上线后恢复播放
+               路由文案（规范 12.3） -->
+          <text v-if="listening" class="vol-live-hint block">设备端持续识别哭声中，触发将推送提醒</text>
+          <text v-else class="vol-live-hint block">监护已关闭，设备不识别哭声，点下方按钮开启</text>
         </view>
 
         <!-- 今日事件卡片 -->
@@ -489,7 +893,7 @@ onBeforeUnmount(() => {
           <view class="flex items-center justify-between">
             <text class="card__title font-bold" :class="isDeviceOffline ? 'text-muted' : 'text-main'">今日事件</text>
             <text v-if="isDeviceOffline" class="events-sync text-muted">重连后同步</text>
-            <view v-else class="flex items-center gap-1" @tap="goHistory">
+            <view v-else class="flex items-center gap-1" @tap="goHistoryToday">
               <text class="events-more text-secondary">查看全部</text>
               <image class="events-more__arrow" :src="getIcon('chevron-right', 'secondary')" mode="aspectFit" />
             </view>
@@ -514,35 +918,156 @@ onBeforeUnmount(() => {
           <text v-else class="events-empty text-secondary">今日暂无事件</text>
         </view>
 
-        <!-- 操作按钮：监听 / 静音提醒（离线禁用变体，规范 12.1） -->
+        <!-- 操作按钮：监听 / 静音提醒（离线禁用变体，规范 12.1）；
+             监听是设备控制，成员端隐藏（P-02 只读，server 也会拒绝成员 cmd） -->
         <view class="actions flex gap-3">
           <view
+            v-if="!isMember"
             class="action-btn action-btn--listen rounded-pill flex items-center justify-center gap-2"
             :class="{ 'action-btn--disabled': isDeviceOffline }"
-            @tap="toggleListen"
+            @tap="onListenTap"
           >
-            <image v-if="!listening" class="action-btn__icon" :src="getIcon('mic', isDeviceOffline ? 'disabled' : 'white')" mode="aspectFit" />
-            <!-- 白色方形停止符 12×12（规范 12.3） -->
-            <view v-else class="action-btn__stop" />
-            <text class="action-btn__text text-white">{{ listening ? '停止监听' : '监听' }}</text>
+            <image class="action-btn__icon" :src="getIcon('mic', 'white')" mode="aspectFit" />
+            <text class="action-btn__text text-white">{{ listening ? '监护中' : '监护已关闭' }}</text>
           </view>
           <view
             class="action-btn rounded-pill flex items-center justify-center gap-2"
-            :class="isDeviceOffline ? 'action-btn--disabled' : (muted ? 'action-btn--muted' : 'action-btn--plain bg-card')"
+            :class="isDeviceOffline ? 'action-btn--disabled' : (muted ? 'action-btn--muted-on' : 'action-btn--plain bg-card')"
             @tap="toggleMute"
           >
             <image
               class="action-btn__icon"
-              :src="getIcon('bell-off', muted ? 'danger' : (isDeviceOffline ? 'disabled' : 'ink'))"
+              :src="getIcon('bell-off', muted ? 'white' : (isDeviceOffline ? 'disabled' : 'ink'))"
               mode="aspectFit"
             />
-            <text class="action-btn__text" :class="muted ? 'text-coral' : 'text-main'">静音提醒</text>
+            <!-- 静音态（设计稿 20）：绿底白字「静音中」，非旧版浅红方案 -->
+            <text class="action-btn__text" :class="muted ? 'text-white' : 'text-main'">{{ muted ? '静音中' : '静音提醒' }}</text>
           </view>
         </view>
       </template>
     </view>
 
-    <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载 -->
+    <!-- ========= 弹框 A：扫码后选称呼（设计板 24，6 枚快捷胶囊长辈零打字） ========= -->
+    <view v-if="nameDialog.visible" class="mask" @tap="closeNameDialog">
+      <view class="join-dialog" @tap.stop>
+        <text class="join-dialog__title text-main block">加入家庭共享</text>
+        <text class="join-dialog__subtitle text-secondary block">选一个家人对你的称呼，加入后可实时查看宝宝状态</text>
+        <view class="quick-names">
+          <view
+            v-for="qn in QUICK_NAMES"
+            :key="qn"
+            class="quick-capsule rounded-pill flex items-center justify-center"
+            :class="{ 'quick-capsule--active': nameDialog.name === qn }"
+            @tap="pickQuickName(qn)"
+          >
+            <text class="quick-capsule__text">{{ qn }}</text>
+          </view>
+        </view>
+        <view class="join-dialog__field">
+          <input
+            class="join-dialog__input"
+            :value="nameDialog.name"
+            :maxlength="12"
+            placeholder="或自行输入称呼（最多 12 字）"
+            :placeholder-style="inputPlaceholderStyle"
+            :disabled="nameDialog.submitting"
+            @input="onNameDialogInput"
+          >
+        </view>
+        <view class="join-dialog__actions">
+          <AppButton class="flex-1" variant="secondary" size="quick" :disabled="nameDialog.submitting" @tap="closeNameDialog">
+            取消
+          </AppButton>
+          <AppButton class="flex-1" size="quick" :disabled="nameDialog.submitting" @tap="submitNameDialog">
+            <view v-if="nameDialog.submitting" class="dialog-spinner" />
+            <text>{{ nameDialog.submitting ? '加入中…' : '确认加入' }}</text>
+          </AppButton>
+        </view>
+      </view>
+    </view>
+
+    <!-- ========= 弹框 B：手动输入加入码（默认内置服务器地址，不暴露 ws://） ========= -->
+    <view v-if="manualDialog.visible" class="mask" @tap="closeManualDialog">
+      <view class="join-dialog" @tap.stop>
+        <text class="join-dialog__title text-main block">输入加入码</text>
+        <text class="join-dialog__subtitle text-secondary block">向设备所有者获取 6 位加入码或邀请码</text>
+
+        <!-- 剪贴板智能识别条：检测到分享文案中的 6 位码时出现 -->
+        <view v-if="manualDialog.clipboardCode" class="clip-strip rounded-md flex items-center justify-between" @tap="applyClipboardCode">
+          <text class="clip-strip__text">检测到分享码 {{ manualDialog.clipboardCode }}</text>
+          <text class="clip-strip__action">一键填入</text>
+        </view>
+
+        <view class="join-dialog__field">
+          <input
+            class="join-dialog__input join-dialog__input--code"
+            :value="manualDialog.code"
+            :maxlength="6"
+            placeholder="请输入 6 位字母/数字"
+            :placeholder-style="inputPlaceholderStyle"
+            :disabled="manualDialog.submitting"
+            @input="onManualCodeInput"
+          >
+        </view>
+
+        <!-- 仅环境未配置默认服务器地址时展开（方案 §5.5：默认不向家人暴露 ws://） -->
+        <template v-if="manualDialog.serverEditable">
+          <text class="join-dialog__label text-secondary block">服务器地址</text>
+          <view class="join-dialog__field join-dialog__field--tight">
+            <input
+              class="join-dialog__input"
+              :value="manualDialog.server"
+              placeholder="ws:// 或 wss:// 开头"
+              :placeholder-style="inputPlaceholderStyle"
+              :disabled="manualDialog.submitting"
+              @input="onManualServerInput"
+            >
+          </view>
+        </template>
+
+        <text class="join-dialog__label text-secondary block">你的称呼</text>
+        <view class="join-dialog__field join-dialog__field--tight">
+          <input
+            class="join-dialog__input"
+            :value="manualDialog.name"
+            :maxlength="12"
+            placeholder="或自行输入称呼（最多 12 字）"
+            :placeholder-style="inputPlaceholderStyle"
+            :disabled="manualDialog.submitting"
+            @input="onManualNameInput"
+          >
+        </view>
+        <view class="quick-names quick-names--tight">
+          <view
+            v-for="qn in QUICK_NAMES"
+            :key="qn"
+            class="quick-capsule rounded-pill flex items-center justify-center"
+            :class="{ 'quick-capsule--active': manualDialog.name === qn }"
+            @tap="pickManualName(qn)"
+          >
+            <text class="quick-capsule__text">{{ qn }}</text>
+          </view>
+        </view>
+
+        <!-- 就地错误提示（浅红底红字，弹框 B 错误态，v1.1.29） -->
+        <view v-if="manualDialog.error" class="dialog-error rounded-lg flex items-center">
+          <image class="dialog-error__icon" :src="getIcon('error', 'danger')" mode="aspectFit" />
+          <text class="dialog-error__text">{{ manualDialog.error }}</text>
+        </view>
+
+        <view class="join-dialog__actions">
+          <AppButton class="flex-1" variant="secondary" size="quick" :disabled="manualDialog.submitting" @tap="closeManualDialog">
+            取消
+          </AppButton>
+          <AppButton class="flex-1" size="quick" :disabled="manualDialog.submitting" @tap="submitManualJoin">
+            <view v-if="manualDialog.submitting" class="dialog-spinner" />
+            <text>{{ manualDialog.submitting ? '加入中…' : '加入家庭' }}</text>
+          </AppButton>
+        </view>
+      </view>
+    </view>
+
+    <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载（未登录态隐藏） -->
   </view>
 </template>
 
@@ -560,7 +1085,7 @@ page {
 .page {
   @include page-layout;
   box-sizing: border-box;
-  padding: 1.25rem; // 基础页边距（设计稿屏幕左右边距 20px）
+  padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0; // 状态栏避让移入吸顶 .header 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
 }
 
@@ -573,6 +1098,109 @@ page {
   // 规范 12.3 间距例外：监听态区块间距 12（=24rpx，与常态 gap-3 当前值一致）。
   // 显式固定，防止未来常态间距调大后监听态音量卡增高导致底部快捷操作溢出
   gap: 24rpx;
+}
+
+.main--guest {
+  // 未登录首屏无 TabBar，无需底部让位（设计板 24）。
+  // gap 归零：区块间距全由各区块显式 margin 控制，避免与容器的 gap-3 叠加
+  // （真机实测 gap+margin 双重叠加导致首屏溢出出滚动条，2026-11-29）
+  gap: 0;
+  padding-bottom: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/*  未登录首屏（设计板 24，设计规范 v1.1.29 §5.7）                        */
+/* ------------------------------------------------------------------ */
+.guest-header {
+  // 顶部呼吸距与已登录 .header 对齐（+22rpx）
+  padding: calc(var(--status-bar-height) + 22rpx) 0 0;
+
+  &__greeting {
+    font-size: 46rpx; // 23px
+    letter-spacing: 1rpx;
+  }
+}
+
+.guest-hero {
+  padding-top: 36rpx;
+
+  &__halo {
+    width: 200rpx; // 外晕 100px（画布 120px，真机适配压缩）
+    height: 200rpx;
+    background-color: rgba($color-primary-soft, 0.45);
+  }
+
+  &__circle {
+    width: 176rpx; // 内圆 88px
+    height: 176rpx;
+    background-color: $color-primary-soft;
+  }
+
+  &__img {
+    width: 112rpx; // 56px
+    height: 112rpx;
+  }
+
+  &__title {
+    margin-top: 24rpx;
+    font-size: 38rpx; // 19px
+  }
+
+  &__subtitle-box {
+    margin-top: 10rpx;
+  }
+
+  &__subtitle {
+    font-size: 25rpx; // 13px
+    line-height: 34rpx;
+    text-align: center;
+  }
+}
+
+.guest-actions {
+  width: 100%;
+  margin-top: 36rpx;
+  gap: 20rpx; // 两按钮间距 10px（按钮本体 50px 触控高度不动）
+}
+
+.guest-help {
+  margin-top: 16rpx;
+  gap: 4rpx;
+
+  &__muted {
+    font-size: 24rpx; // 12px
+    color: $color-text-secondary;
+  }
+
+  &__link {
+    font-size: 24rpx; // 12px
+    font-weight: 500;
+    color: $color-primary-deep;
+  }
+}
+
+.guest-rights {
+  width: 100%;
+  margin-top: 32rpx;
+  // 卡内边距比通用 .card 收一档（32→28/20），给一屏排布留高度
+  padding: 28rpx 28rpx 20rpx;
+  box-sizing: border-box;
+
+  &__title {
+    font-size: 26rpx; // 13px / 600
+    color: $color-ink-group;
+  }
+
+  // 权益行图标收一档（64→56rpx），行高随之降低
+  .event-chip {
+    width: 56rpx;
+    height: 56rpx;
+
+    &__icon {
+      width: 28rpx;
+      height: 28rpx;
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -590,7 +1218,15 @@ page {
   }
 }
 
-/* 离线提示条（规范 12.1）：琥珀底 r12 */
+/* 静音态徽章（设计稿 20）：header 琥珀胶囊 */
+.mute-badge {
+  padding: 8rpx 20rpx;
+  background-color: $color-amber-soft;
+  font-size: 22rpx;
+  font-weight: 500;
+  color: $color-amber-ink;
+}
+
 .offline-banner {
   gap: 12rpx;
   padding: 20rpx 24rpx;
@@ -642,7 +1278,7 @@ page {
 /* ------------------------------------------------------------------ */
 .card {
   padding: 32rpx;
-  box-shadow: 0 4rpx 24rpx rgba(60, 50, 30, 0.04);
+  box-shadow: $shadow-card;
 }
 
 .card--status {
@@ -811,6 +1447,8 @@ page {
   }
 }
 
+/* 未登录权益卡图标尺寸已并入 .guest-rights 内的 .event-chip 覆盖（56rpx 圆 + 28rpx 图标） */
+
 .event-row {
   font-size: 28rpx;
 }
@@ -858,11 +1496,12 @@ page {
   }
 
   &--plain {
-    box-shadow: 0 4rpx 24rpx rgba(60, 50, 30, 0.04);
+    box-shadow: $shadow-card;
   }
 
-  &--muted {
-    background-color: $color-danger-soft;
+  // 静音态（设计稿 20）：绿底白字「静音中」，与监听按钮同为实底绿
+  &--muted-on {
+    background-color: $color-primary;
   }
 
   &--disabled {
@@ -877,13 +1516,6 @@ page {
   &__icon {
     width: 32rpx;
     height: 32rpx;
-  }
-
-  &__stop {
-    width: 24rpx; // 12×12 白色方形停止符（规范 12.3）
-    height: 24rpx;
-    background-color: $color-white;
-    border-radius: 4rpx;
   }
 
   &__text {
@@ -940,6 +1572,185 @@ page {
   &__text {
     font-size: 27rpx; // 14px
     font-weight: 500;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  加入弹框（设计板 24 弹框 A/B，基底同配对成功弹框：遮罩白卡）           */
+/* ------------------------------------------------------------------ */
+.mask {
+  position: fixed;
+  inset: 0;
+  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: $color-mask;
+}
+
+.join-dialog {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: rpx(334);
+  padding: rpx(24) rpx(20) rpx(20);
+  background-color: $color-card;
+  border: 1px solid $color-border;
+  border-radius: rpx(20);
+
+  &__title {
+    font-size: rpx(18);
+    font-weight: 700;
+  }
+
+  &__subtitle {
+    margin-top: rpx(6);
+    font-size: rpx(12.5);
+    text-align: center;
+  }
+
+  &__label {
+    align-self: flex-start;
+    margin-top: rpx(14);
+    font-size: rpx(11);
+  }
+
+  &__field {
+    width: 100%;
+    margin-top: rpx(14);
+
+    // 标签与输入框贴合成组（弹框 B 的称呼/地址区）
+    &--tight {
+      margin-top: rpx(8);
+    }
+  }
+
+  &__input {
+    box-sizing: border-box;
+    width: 100%;
+    height: rpx(48);
+    padding: 0 rpx(14);
+    font-size: rpx(14);
+    color: $color-text-primary;
+    background-color: $color-card;
+    border: 1px solid $color-border;
+    border-radius: rpx(12);
+
+    // 加入码：18px/600 等宽字距（设计板 24 弹框 B）
+    &--code {
+      height: rpx(52);
+      font-size: rpx(18);
+      font-weight: 600;
+      letter-spacing: rpx(4);
+    }
+  }
+
+  &__actions {
+    display: flex;
+    gap: rpx(10);
+    width: 100%;
+    margin-top: rpx(20);
+    // 双按钮等宽由模板 AppButton 显式 flex-1 提供（:deep 穿透在小程序端不可靠）
+  }
+}
+
+/* 快捷称呼胶囊（6 枚，flex-wrap 居中；选中浅绿底绿描边深绿字） */
+.quick-names {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: rpx(8);
+  width: 100%;
+  margin-top: rpx(18);
+
+  &--tight {
+    margin-top: rpx(10);
+  }
+}
+
+.quick-capsule {
+  height: rpx(34);
+  padding: 0 rpx(16);
+  background-color: $color-input-disabled;
+  // 常态占位透明描边：选中态加 1px 描边时不产生 2px 尺寸抖动
+  box-sizing: border-box;
+  border: 1px solid transparent;
+
+  &--active {
+    background-color: $color-primary-soft;
+    border: 1px solid $color-primary;
+  }
+
+  &__text {
+    font-size: rpx(13);
+    font-weight: 500;
+    color: $color-text-primary;
+  }
+
+  &--active &__text {
+    color: $color-primary-deep;
+    font-weight: 600;
+  }
+}
+
+/* 剪贴板智能识别条（设计板 24 弹框 B） */
+.clip-strip {
+  gap: 8rpx;
+  width: 100%;
+  height: rpx(36);
+  margin-top: rpx(14);
+  padding: 0 rpx(12);
+  box-sizing: border-box;
+  background-color: $color-primary-soft;
+  border-radius: rpx(10);
+
+  &__text {
+    font-size: rpx(12);
+    color: $color-primary-deep;
+  }
+
+  &__action {
+    font-size: rpx(12);
+    font-weight: 600;
+    color: $color-primary-deep;
+  }
+}
+
+/* 就地错误提示（弹框 B 错误态：浅红底 r8 + 13px ic-error + 12px 红字） */
+.dialog-error {
+  gap: 10rpx;
+  width: 100%;
+  margin-top: rpx(12);
+  padding: rpx(8) rpx(12);
+  box-sizing: border-box;
+  background-color: $color-danger-soft;
+
+  &__icon {
+    flex-shrink: 0;
+    width: rpx(13);
+    height: rpx(13);
+  }
+
+  &__text {
+    font-size: rpx(12);
+    color: $color-danger;
+  }
+}
+
+/* 提交中指示器（14px 白色旋转环，按钮置灰防重复提交） */
+.dialog-spinner {
+  width: rpx(14);
+  height: rpx(14);
+  border: rpx(2) solid rgba($color-white, 0.35);
+  border-top-color: $color-white;
+  border-radius: 50%;
+  animation: dialog-spin 0.8s linear infinite;
+}
+
+@keyframes dialog-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 </style>
