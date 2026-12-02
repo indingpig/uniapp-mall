@@ -108,7 +108,7 @@
       <button class="big" id="cryBtn">🔔 模拟一次哭声</button>
       <button data-preset="quick">快速 10s</button>
       <button data-preset="delay">延迟 5s（测锁屏）</button>
-      <button data-preset="shell">壳兜底 40s（测杀进程）</button>
+      <button data-preset="shell">壳秒推 40s（测后台/杀进程）</button>
       <button data-preset="hold">持续保持 10min</button>
     </div>
     <div class="row" style="margin-top:10px">
@@ -124,7 +124,7 @@
       <label class="chk"><input type="checkbox" id="optHistory"> 写入历史数据库</label>
     </div>
     <div class="hint" style="margin-top:6px">
-      壳兜底 40s 用法：点击后立刻杀掉 App 进程，Android uts-keepalive 壳轮询（30s 周期）与 ntfy 应能兜底提醒；
+      壳秒推 40s 用法：点击后立刻锁屏/切去刷别的 App/直接杀掉 App 进程，Android 原生壳（uts-keepalive WebSocket，调试台客户端表标 app-shell）应 1 秒内弹出告警；
       延迟 5s 用法：点击后 5 秒内锁屏/切后台，观察通知是否弹出。
     </div>
   </div>
@@ -173,6 +173,7 @@ const SKEY = 'babycry-debug-key';
 const STOK = 'babycry-debug-token';
 let polling = null;
 let eventSource = null;
+let sseReconnectTimer = null;
 let throttleEndsAt = 0; // 本地倒计时基准
 
 /* ---------- 日志 ---------- */
@@ -273,6 +274,8 @@ $('refreshBtn').onclick = refreshState;
 
 /* ---------- SSE ---------- */
 async function connectSse() {
+  // 重连定时器先清：断线风暴/手动重连时防止多个定时器排队 → 重复建连
+  if (sseReconnectTimer) { clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
   if (eventSource) eventSource.close();
   try {
     const { ticket } = await api('/sse-ticket');
@@ -285,6 +288,7 @@ async function connectSse() {
     };
     eventSource.onerror = async () => {
       if (eventSource) eventSource.close();
+      eventSource = null;
       $('sseState').textContent = 'SSE 断开，检查中…';
       // EventSource 拿不到 HTTP 状态：用带凭据的 state 探测区分「网络抖动」与
       // 「鉴权/限流失败」——后者停止自动重连（持续重试只会消耗限流计数）
@@ -298,7 +302,8 @@ async function connectSse() {
           return;
         }
       } catch { /* 网络问题：按可恢复处理，继续重连 */ }
-      setTimeout(connectSse, 5000);
+      if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = setTimeout(connectSse, 5000);
     };
     $('sseState').textContent = 'SSE 已连接';
   } catch {
