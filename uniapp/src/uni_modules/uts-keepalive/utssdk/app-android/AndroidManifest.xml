@@ -11,7 +11,9 @@
          启动，开机自启会失败（详见 index.uts 头注释） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- 开机自启：重启后把前台服务拉回来（JS 不会自启，通知文案会如实显示中断态） -->
+    <!-- 原生壳 WS 切网自愈：ConnectivityManager.registerNetworkCallback 需要 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 开机自启：重启后把前台服务拉回来（JS 不会自启，原生壳 WS 用 SP 凭据直连） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application>

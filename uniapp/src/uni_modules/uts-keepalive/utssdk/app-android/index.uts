@@ -2,8 +2,7 @@
  * uts-keepalive Android 实现
  *
  * KeepAliveService 前台服务：常驻通知 + WakeLock，锁屏/切后台时保住进程与
- * webview 的 JS 运行，使 useBabyMonitor 的 WebSocket 与本地哭声通知在后台
- * 持续工作（这是「被杀收不到推送」的主修复）。
+ * webview 的 JS 运行（这是「被杀收不到推送」的主修复）。
  *
  * 前台服务类型用 connectedDevice 而不是 dataSync（2026-11-19 调整）：
  * - dataSync 受 Android 15 的「24 小时内累计 6 小时」超时限制，到点系统回调
@@ -16,25 +15,36 @@
  *   CHANGE_WIFI_STATE 由应用 manifest 声明，插件 manifest 亦声明
  *   FOREGROUND_SERVICE_CONNECTED_DEVICE 权限。
  *
- * 活性标记（心跳）——解决「幽灵通知」：
- * 前台服务可能被 START_STICKY 重建、而 JS 运行时并没有恢复，此时通知栏仍写着
- * 「后台监护已开启」，实际 WS 已断、哭声通知永远不会发。故：
- * - JS 侧 useBabyMonitor 在 WS 连接期间定期调 heartbeat() 写时间戳；
- * - 本服务每 30s 查一次，超 90s 无心跳 → 常驻通知进入「兜底/中断」态（见下）。
- *
- * 壳轮询兜底（2026-12-02 方案-壳轮询哭声提醒.md）——堵「重启/杀进程后到用户
- * 打开 App 之间」的哭声提醒真空窗口：
- * - JS start() 时把 serverUrl / familyToken / pushNotify 写入 SharedPreferences，
- *   重启后 BootReceiver 拉起的壳能读到（token 无 TTL，仅吊销失效）；
- * - 心跳过期（JS 死或 WS 断）且凭据齐备时，壳用 okhttp 原生轮询
- *   GET {serverUrl}/api/baby/status（30s 粒度，单飞防重入）；
- * - status=crying 且设备级总闸 cryAlertEnabled 开 且本机 push_notify 开，且
- *   非 crying→crying 上升沿时，发高优先级告警通知（channel baby_cry_alert）；
- *   离开 crying / 总闸关 / JS 恢复时 cancel；
- * - 401/403（凭据被吊销）→ 停轮询，常驻通知如实切「监护已中断」，等 JS 恢复
- *   后由 start()/updateConfig() 带新凭据自动解除。
- * 常驻通知三态：active（实时监护中）/ fallback（兜底监护中）/ interrupted（已中断），
- * 让用户一眼分辨「实时」「30s 兜底」「失效」三种实际状况。
+ * 原生壳 WebSocket 秒级推送（2026-12-02 方案-原生壳WebSocket秒级推送升级计划.md）
+ * ——彻底替代旧的「30s 壳轮询 + 90s JS 心跳等待」兜底：
+ * - 服务自己用 okhttp（基座内置 dc.squareup.* 重打包库）直连
+ *   {serverUrl}/ws?ftoken={token}&mode=alert 精简告警通道：服务端只推
+ *   init / statusChange / deviceSettings / familyChanged，不推 volume 等高频
+ *   波形帧，流量与电量开销极低；
+ * - OkHttp pingInterval(25s) 协议层双向保活，服务端 30s 清扫循环互为印证，
+ *   死连接 30s 内必然显形；断线指数退避重连（2s→4s→…→30s 封顶）；
+ *   NetworkCallback 切网时秒愈：onLost 丢的是当前活动网络 → 立即断旧重连
+ *   （不等 ping 超时），onAvailable 仅在未在线时补刀（防多网络并存 flap）；
+ * - statusChange(crying) 上升沿：过四重门控（本机推送开 + 设备级
+ *   cryAlertEnabled 总闸开 + 非前台或调试帧放行 + 非 60s 节流）即发高优先级
+ *   告警（channel baby_cry_alert_v2：横幅 + 长震动 + 闹钟流铃声 + 锁屏公开），
+ *   to != crying 时 cancel——JS 侧 notify.ts 检测到壳 WS 在线时自动让权，
+ *   通知单一来源在原生层，杜绝双响；
+ * - 调试帧（debug 对象）仅在本机调试模式开启时解析（与 notify.ts 完全对齐）：
+ *   bypassThrottle 跳节流并放行 crying→crying 同态连发压测，allowForeground
+ *   前台也弹，stackNotify 走独立通知 ID 堆叠；本机调试关时一律按普通告警；
+ * - init 帧补响：断线重连瞬间 status 已是 crying 且此前未告警 → 立即补发
+ *   （堵住断网几秒内的哭声漏报）；401/403 或 close 4001（会话吊销）→
+ *   authBlocked 停止重连，常驻通知切「监护已中断」，JS start()/updateConfig()
+ *   带新凭据时自动解除；
+ * - 连接生命周期同步模型：activeWs 是单一引用源，startConnect 的全部写入经
+ *   Handler 串行在主线程执行（tick/网络回调/JS 线程的请求一律 post 回主线程）；
+ *   监听回调在 OkHttp 线程做身份判定（webSocket != activeWs 即旧连接的迟到
+ *   回调，精准忽略）——无全局抑制标记，无竞态卡死路径；
+ * - BootReceiver：重启后拉起服务，凭据来自 SharedPreferences（token 无 TTL），
+ *   不打开 App 也能直接进入秒级推送。
+ * 常驻通知三态：active（实时在线）/ reconnecting（网络重连中）/
+ * interrupted（已中断），全部由原生 WS 连接态事件驱动。
  *
  * service/receiver 声明在插件的 AndroidManifest.xml（云打包合并），类名固定为
  * uts.sdk.modules.utsKeepalive.*（uni_modules 插件 ID 转驼峰规则），Intent 用
@@ -57,69 +67,122 @@ import ServiceInfo from 'android.content.pm.ServiceInfo';
 import Handler from 'android.os.Handler';
 import Looper from 'android.os.Looper';
 import BroadcastReceiver from 'android.content.BroadcastReceiver';
+import ConnectivityManager from 'android.net.ConnectivityManager';
+/* NetworkCallback 是 ConnectivityManager 的嵌套类，Android SDK 没有顶层
+   android.net.NetworkCallback（嵌套类按 A.B$C 语义用点号路径导入） */
+import NetworkCallback from 'android.net.ConnectivityManager.NetworkCallback';
+import NetworkRequest from 'android.net.NetworkRequest';
+import Network from 'android.net.Network';
+import AudioAttributes from 'android.media.AudioAttributes';
+import RingtoneManager from 'android.media.RingtoneManager';
+import Uri from 'android.net.Uri';
 import System from 'java.lang.System';
-/* 壳轮询：okhttp 为基座内置重打包库（dc.squareup.* 命名空间），不得进 config.json
+/* 原生 WS：okhttp 为基座内置重打包库（dc.squareup.* 命名空间），不得进 config.json
    （AGENTS.md 铁律：云端 bundleKotlin 的 classpath 只含基座自带 dc.*，原生 okhttp3.*
    会 Unresolved reference——2026-11-24 六连败根因）。org.json 为 Android 框架自带。 */
 import OkHttpClient from 'dc.squareup.okhttp3.OkHttpClient';
 import Request from 'dc.squareup.okhttp3.Request';
 import Response from 'dc.squareup.okhttp3.Response';
+import WebSocket from 'dc.squareup.okhttp3.WebSocket';
+import WebSocketListener from 'dc.squareup.okhttp3.WebSocketListener';
 import TimeUnit from 'java.util.concurrent.TimeUnit';
+import LongArray from 'kotlin.LongArray';
 import JSONObject from 'org.json.JSONObject';
 import AtomicBoolean from 'java.util.concurrent.atomic.AtomicBoolean';
+import AtomicLong from 'java.util.concurrent.atomic.AtomicLong';
 
 const NOTIFICATION_ID : Int = 1001;
 const CHANNEL_ID = 'baby_keepalive';
 const CHANNEL_NAME = '后台保活';
-const NOTIFY_TITLE = '宝宝监护器运行中';
-const NOTIFY_TEXT = '后台监护已开启，锁屏也能收到哭声提醒';
 
-/* 常驻通知三态（state 字符串与 buildPersistentNotification 对应） */
+/* 常驻通知三态（state 字符串与 buildPersistentNotification 对应），全部由
+   原生 WS 连接态驱动，与旧版「JS 心跳 + 30s 轮询」三态脱钩 */
 const STATE_ACTIVE = 'active';
-const STATE_FALLBACK = 'fallback';
-const STATE_FALLBACK_OFF = 'fallback_off';
+const STATE_RECONNECTING = 'reconnecting';
 const STATE_INTERRUPTED = 'interrupted';
-const NOTIFY_TITLE_FALLBACK = '后台兜底监护中';
-const NOTIFY_TEXT_FALLBACK_ON = 'App 未运行，已切换 30 秒轮询接收哭声提醒，点开恢复实时连接';
-const NOTIFY_TEXT_FALLBACK_OFF = 'App 未运行，本机已关闭推送通知，点开恢复实时连接';
-/* 心跳超时且无法兜底时的诚实文案：宁可说「中断了」，不能让用户以为还在监护 */
+const NOTIFY_TITLE_MAIN = '宝宝监护中';
+const NOTIFY_TEXT_ACTIVE = '实时在线 · 锁屏也能秒收哭声提醒';
+const NOTIFY_TEXT_RECONNECTING = '网络重连中…，恢复后继续秒级监护';
+/* 诚实文案：宁可说「中断了」，不能让用户以为还在监护 */
 const NOTIFY_TITLE_STALE = '监护已中断';
-const NOTIFY_TEXT_STALE = '登录凭据失效或未登录，点开恢复监护';
+const NOTIFY_TEXT_STALE = '未登录或凭据失效，点开恢复监护';
 
-/* 哭声告警通知：与常驻通知严格分离（独立 channel/ID/重要级） */
+/* 哭声告警通知：与常驻通知严格分离（独立 channel/ID/重要级）。
+   v2 渠道：Android 8+ 渠道创建后震动/铃声不可改，用新 ID 确保强提醒配置生效 */
 const ALERT_NOTIFICATION_ID : Int = 1002;
-const ALERT_CHANNEL_ID = 'baby_cry_alert';
+const ALERT_CHANNEL_ID = 'baby_cry_alert_v2';
 const ALERT_CHANNEL_NAME = '哭声提醒';
+const ALERT_LEGACY_CHANNEL_ID = 'baby_cry_alert';
 const ALERT_TITLE = '宝宝哭了';
 const ALERT_TEXT_FRESH = '检测到哭声，点开看看宝宝的状态';
+/* 调试连发堆叠：独立通知 ID 槽位（[调试 #N] 标题与 /debug 压测对齐） */
+const ALERT_DEBUG_BASE_ID : Int = 2000;
+const ALERT_DEBUG_ID_SLOTS : Int = 50;
 
-/* SharedPreferences：跨进程存活，Service 被 START_STICKY 重建后仍能读到上一份心跳 */
+/* SharedPreferences：跨进程存活，Service 被 START_STICKY 重建后仍能读到配置 */
 const PREFS_NAME = 'baby_keepalive';
 const KEY_LAST_BEAT = 'last_beat';
 const KEY_ENABLED = 'enabled';
-/* 壳轮询配置（JS start()/updateConfig() 写入，BootReceiver 拉起的壳读取） */
+/* 壳连接配置（JS start()/updateConfig() 写入，BootReceiver 拉起的壳读取） */
 const KEY_SERVER_URL = 'server_url';
 const KEY_FAMILY_TOKEN = 'family_token';
 const KEY_PUSH_NOTIFY = 'push_notify';
 
-/* 检查间隔要明显小于超时窗口，给排障留余量 */
-const CHECK_INTERVAL_MS : Long = 30000;
-const BEAT_TIMEOUT_MS : Long = 90000;
+/* 体检 tick：WS 连接态由事件驱动（监听回调/网络回调），tick 只做兜底纠偏 */
+const TICK_MS : Long = 30000;
+/* 断线重连指数退避：2s 起步，每次翻倍，30s 封顶 */
+const RECONNECT_BASE_MS : Long = 2000;
+const RECONNECT_MAX_MS : Long = 30000;
+/* OkHttp 配置（秒）：WS 长连接 readTimeout 必须为 0，由 pingInterval 探活。
+   数字常量一律 let（AGENTS.md：const 会被编译期内联成字面量，字面量上的
+   .toLong() 转换可能被剥掉——下面三处正是要调 .toLong() 的调用者） */
+let CONNECT_TIMEOUT_SECONDS : Int = 8;
+let READ_TIMEOUT_SECONDS : Int = 0;
+let PING_INTERVAL_SECONDS : Int = 25;
+/* 哭声告警节流：状态 noise→cry 抖动时 60s 内不重复轰炸（与 JS/ntfy 对齐） */
+const ALERT_THROTTLE_MS : Long = 60000;
+/* 服务端会话吊销关闭码（server/src/ws/handler.js WS_REVOKED_CODE） */
+const WS_REVOKED_CLOSE_CODE : Int = 4001;
+
+/* 原生 WS 连接态（getWsState 的返回值口径） */
+let WS_STATE_DISCONNECTED : Long = 0;
+let WS_STATE_CONNECTING : Long = 1;
+let WS_STATE_CONNECTED : Long = 2;
+let WS_STATE_AUTH_BLOCKED : Long = 3;
 const ZERO_LONG : Long = 0;
-/* 壳轮询超时（秒）：OkHttp Builder 显式设置，弱网下最多挂 ~16s（< 30s 周期） */
-const POLL_TIMEOUT_SECONDS : Int = 8;
 
 /* 服务运行标记（同进程内 service 与本模块共享）；服务被系统强杀后不会自动回落 */
 let running : boolean = false;
+/** 存活中的服务实例（连接/通知操作的转发锚点；onDestroy 置空） */
+let serviceRef : KeepAliveService | null = null;
 
-/* 壳轮询状态（模块级而非 Service 实例字段：Service 已运行时 start()/updateConfig()
-   提前 return，实例字段将无法被复位——2026-12-02 方案 v2 决策） */
+/* 壳连接状态（模块级原子变量：WS 回调在 OkHttp 线程、网络回调在框架线程，
+   一律经原子变量与 Handler 串行化，不依赖单一线程） */
+/** 原生 WS 连接态（WS_STATE_*） */
+let wsState = new AtomicLong(WS_STATE_DISCONNECTED);
+/** App 是否在前台（setForeground 同步；前台默认不响，UI 已呈现哭声态） */
+let appForeground = new AtomicBoolean(false);
+/** 本机调试模式（setDebugMode 同步；开启后才解析服务端 debug 帧） */
+let debugMode = new AtomicBoolean(false);
+/** 设备级哭声提醒总闸（init / deviceSettings 帧同步的服务端真值，缺省开） */
+let cryAlertEnabled = new AtomicBoolean(true);
+/** crying 上升沿标记：crying 持续期间不重复告警，离开 crying 复位 */
 let prevCrying = new AtomicBoolean(false);
-let pollInFlight = new AtomicBoolean(false);
-let pollDisabled = new AtomicBoolean(false);
+/** 凭据被吊销（401/403/关码 4001）：停止重连，新凭据落盘时解除 */
+let authBlocked = new AtomicBoolean(false);
+/** 上次告警时刻（60s 节流基准） */
+let lastAlertAt = new AtomicLong(ZERO_LONG);
+/** 断线重连退避间隔（ms；onOpen 清零） */
+let reconnectDelayMs = new AtomicLong(ZERO_LONG);
+/** 当前 WS 连接（单一引用源）：startConnect 的全部写入经 Handler 串行在主线程
+    执行，监听回调在 OkHttp 线程读它做身份判定（webSocket != activeWs 即旧连接
+    的迟到回调，精准忽略）。RealWebSocket 未覆写 equals，!= 即引用不等 */
+let activeWs : WebSocket | null = null;
+/** OkHttp 客户端（单例；WS 长连接专用配置） */
 let httpClient : OkHttpClient | null = null;
 
-/** OkHttp 客户端（单例；显式超时防弱网挂死拖住 pollInFlight） */
+/** OkHttp 客户端（单例）：connectTimeout 8s / readTimeout 0（长连接由心跳探活）/
+   pingInterval 25s（协议层双向保活，服务端 30s 清扫循环互为印证） */
 function ensureHttpClient() : OkHttpClient | null {
   const existing = httpClient;
   if (existing != null) {
@@ -127,8 +190,9 @@ function ensureHttpClient() : OkHttpClient | null {
   }
   try {
     const builder = new OkHttpClient.Builder();
-    builder.connectTimeout(POLL_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS);
-    builder.readTimeout(POLL_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS);
+    builder.connectTimeout(CONNECT_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS);
+    builder.readTimeout(READ_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS);
+    builder.pingInterval(PING_INTERVAL_SECONDS.toLong(), TimeUnit.SECONDS);
     const client = builder.build();
     httpClient = client;
     return client;
@@ -137,6 +201,18 @@ function ensureHttpClient() : OkHttpClient | null {
     console.log('[keepalive] OkHttp 初始化失败:', e);
     return null;
   }
+}
+
+/** REST 基址 → WS 地址：http(s) 切 ws(s)，拼精简告警通道参数（方案 §2.2） */
+function buildWsUrl(serverUrl : string, familyToken : string) : string {
+  let base = serverUrl;
+  if (base.indexOf('https://') == 0) {
+    base = 'wss://' + base.substring(8);
+  }
+  else if (base.indexOf('http://') == 0) {
+    base = 'ws://' + base.substring(7);
+  }
+  return base + '/ws?ftoken=' + familyToken + '&mode=alert';
 }
 
 /** 点击通知回 App（不传 extras，仅恢复前台）；requestCode 区分常驻/告警两条 PendingIntent */
@@ -149,30 +225,72 @@ function buildContentIntent(ctx : Context, requestCode : Int) : PendingIntent {
   return PendingIntent.getActivity(ctx, requestCode, launchIntent, pendingFlags);
 }
 
-/** 两条通知渠道（常驻 MIN 静默 + 告警 HIGH 响铃横幅），创建幂等 */
+/** 显式长震动模式（方案 §2.2.4）：停0 震500 停250 震500 停250 震800。
+   UTS 无法写字面量直构 Kotlin 原生 LongArray，经带 size 的构造器逐位赋值 */
+function buildVibratePattern() : LongArray {
+  const pattern = new LongArray(6);
+  let v : Long = ZERO_LONG;
+  pattern[0] = v;
+  v = 500;
+  pattern[1] = v;
+  v = 250;
+  pattern[2] = v;
+  v = 500;
+  pattern[3] = v;
+  v = 250;
+  pattern[4] = v;
+  v = 800;
+  pattern[5] = v;
+  return pattern;
+}
+
+/** 两条通知渠道（常驻 MIN 静默 + 告警 v2 HIGH 长震动+闹钟流铃声），创建幂等 */
 function ensureNotificationChannels(ctx : Context) {
   if (Build.VERSION.SDK_INT >= 26) {
     const manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
     const keepChannel = new NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_MIN);
     keepChannel.setShowBadge(false);
     manager.createNotificationChannel(keepChannel);
+    /* 旧版弱告警渠道清理（v2 替代；不删会留在系统设置里误导） */
+    manager.deleteNotificationChannel(ALERT_LEGACY_CHANNEL_ID);
     const alertChannel = new NotificationChannel(ALERT_CHANNEL_ID, ALERT_CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH);
+    /* 显式长震动模式（方案 §2.2.4）；enableVibration 一并显式开——个别 ROM 只认开关不认 pattern */
+    try {
+      alertChannel.setVibrationPattern(buildVibratePattern());
+    }
+    // 必须带异常变量：UTS 无变量的 `catch {}` 会原样转译成 Kotlin `catch  {}`，
+    // kotlinc 报 "Expecting exception variable declaration"（2026-11-24 实测）
+    catch (e) { /* LongArray 构造异常时退回渠道默认震动 */ }
+    alertChannel.enableVibration(true);
+    /* 锁屏公开可见：哭声提醒必须在锁屏上完整展示（横幅+锁屏明文） */
+    alertChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+    /* 闹钟音频流：白天客厅/厨房误调小通知音量也能听见（方案 §2.2.4） */
+    try {
+      const alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+      if (alarmUri != null) {
+        const attrs = new AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_ALARM)
+          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+          .build();
+        alertChannel.setSound(alarmUri, attrs);
+      }
+    }
+    catch (e) { /* 拿不到默认铃声时走渠道默认音 */ }
     manager.createNotificationChannel(alertChannel);
   }
 }
 
 /**
- * 常驻通知（ID 1001）三态构建：
- * - active：实时监护中（JS 心跳正常，WS 通道在工作）
- * - fallback：壳 30s 轮询兜底中（凭据齐备、未失效），文案随本机 push_notify 分岔
- * - interrupted：无法兜底（无凭据 / 凭据被吊销 401/403），如实告知需要回到 App
+ * 常驻通知（ID 1001）三态构建（方案 §2.2.5）：
+ * - active：实时在线（原生 WS 已连接，秒级推送在工作）
+ * - reconnecting：网络重连中（断线退避重连，诚实提示）
+ * - interrupted：已中断（未登录/凭据被吊销，点开恢复）
  */
-function buildPersistentNotification(ctx : Context, state : string, pushNotify : boolean) : Notification {
-  let title = NOTIFY_TITLE;
-  let text = NOTIFY_TEXT;
-  if (state == STATE_FALLBACK) {
-    title = NOTIFY_TITLE_FALLBACK;
-    text = pushNotify ? NOTIFY_TEXT_FALLBACK_ON : NOTIFY_TEXT_FALLBACK_OFF;
+function buildPersistentNotification(ctx : Context, state : string) : Notification {
+  let title = NOTIFY_TITLE_MAIN;
+  let text = NOTIFY_TEXT_ACTIVE;
+  if (state == STATE_RECONNECTING) {
+    text = NOTIFY_TEXT_RECONNECTING;
   }
   else if (state == STATE_INTERRUPTED) {
     title = NOTIFY_TITLE_STALE;
@@ -195,14 +313,19 @@ function buildPersistentNotification(ctx : Context, state : string, pushNotify :
 }
 
 /**
- * 哭声告警通知（ID 1002）：HIGH 级响铃横幅，点开回 App，离开 crying 即 cancel。
+ * 哭声告警通知（ID 1002 / 调试堆叠 2000+#N）：HIGH 级横幅长震动，点开回 App。
+ * debugSeq >= 0 时标题带 [调试 #N]（与 notify.ts 的 [调试 #N] 宝宝哭了 对齐）；
  * durationSec >= 60 时文案带上持续时长（刚哭起时避免「已持续 0 分钟」的生硬文案）。
  */
-function buildAlertNotification(ctx : Context, durationSec : Int) : Notification {
+function buildAlertNotification(ctx : Context, durationSec : Int, debugSeq : Int) : Notification {
   const minutes = durationSec / 60;
   let text = ALERT_TEXT_FRESH;
   if (minutes >= 1) {
     text = `宝宝哭了（已持续 ${minutes} 分钟）`;
+  }
+  let title = ALERT_TITLE;
+  if (debugSeq >= 0) {
+    title = `[调试 #${debugSeq}] ${ALERT_TITLE}`;
   }
 
   let builder : Notification.Builder;
@@ -215,7 +338,7 @@ function buildAlertNotification(ctx : Context, durationSec : Int) : Notification
     builder.setPriority(Notification.PRIORITY_HIGH);
     builder.setDefaults(Notification.DEFAULT_ALL);
   }
-  builder.setContentTitle(ALERT_TITLE);
+  builder.setContentTitle(title);
   builder.setContentText(text);
   builder.setSmallIcon(ctx.getApplicationInfo().icon);
   builder.setContentIntent(buildContentIntent(ctx, 1));
@@ -223,11 +346,195 @@ function buildAlertNotification(ctx : Context, durationSec : Int) : Notification
   return builder.build();
 }
 
+/**
+ * 哭声告警四重门控 + 发通知。仅 crying 触发调用，与 notify.ts 口径完全对齐：
+ * ① 本机推送开关（SharedPreferences，push_notify）
+ * ② 设备级 cryAlertEnabled 总闸（init/deviceSettings 帧同步）
+ * ③ 前台门控：App 在前台默认不响（UI 已呈现），仅调试帧 allowForeground 放行
+ * ④ 60s 节流：仅调试帧 bypassThrottle 放行（含 crying→crying 同态连发压测）
+ * 调试帧（debugSeq>=0 且 stackNotify）走独立通知 ID 堆叠（不随离开 crying
+ * 清除，便于压测观察）；否则复写 ALERT_NOTIFICATION_ID（cover 语义）。
+ */
+function fireCryAlert(ctx : Context, durationSec : Int, debugSeq : Int, debugBypass : boolean, debugAllowFg : boolean, debugStack : boolean) {
+  let pushNotify = true;
+  try {
+    const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    pushNotify = sp.getBoolean(KEY_PUSH_NOTIFY, true);
+  }
+  catch (e) { /* 读不到按开启处理：监护场景 fail-safe 优先 */ }
+  if (!pushNotify) {
+    return;
+  }
+  if (!cryAlertEnabled.get()) {
+    return;
+  }
+  const fgOk = !appForeground.get() || debugAllowFg;
+  if (!fgOk) {
+    return;
+  }
+  if (!debugBypass) {
+    const nowMs = System.currentTimeMillis();
+    const last = lastAlertAt.get();
+    if (last != ZERO_LONG && nowMs - last < ALERT_THROTTLE_MS) {
+      return;
+    }
+    lastAlertAt.set(nowMs);
+  }
+  try {
+    const manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
+    let nid = ALERT_NOTIFICATION_ID;
+    if (debugSeq >= 0 && debugStack) {
+      nid = ALERT_DEBUG_BASE_ID + debugSeq % ALERT_DEBUG_ID_SLOTS;
+    }
+    manager.notify(nid, buildAlertNotification(ctx, durationSec, debugSeq));
+  }
+  catch (e) {
+    console.log('[keepalive] 哭声告警通知失败:', e);
+  }
+}
+
+/** 离开 crying：清除常规告警（调试堆叠保留供压测观察，点开即消） */
+function clearCryAlert(ctx : Context) {
+  try {
+    const manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
+    manager.cancel(ALERT_NOTIFICATION_ID);
+  }
+  catch (e) { /* 通知服务异常不影响主逻辑 */ }
+}
+
+/** WS 建立成功（OkHttp 回调线程）：身份判定后清退避、清待触发重连、切实时在线 */
+function handleWsOpen(webSocket : WebSocket) {
+  if (webSocket != activeWs) {
+    /* 旧连接的迟到回调：已被 startConnect/onDestroy 断弃，精准忽略 */
+    return;
+  }
+  reconnectDelayMs.set(ZERO_LONG);
+  const service = serviceRef;
+  if (service != null) {
+    service.cancelPendingReconnect();
+  }
+  wsState.set(WS_STATE_CONNECTED);
+  refreshPersistentNotification();
+}
+
+/**
+ * WS 文本帧处理（OkHttp 回调线程，身份判定后进入）。告警通道只收低频帧：
+ * - init：同步 cryAlertEnabled；status 已是 crying 且未告警过 → 补响（断线补漏）
+ * - statusChange：crying 上升沿四重门控告警；离开 crying 复位并 cancel。
+ *   debug 对象仅在本机调试模式开启时解析（与 notify.ts 口径一致）——关调试时
+ *   服务端 debug 帧按普通告警处理（前台拦截/节流全生效），bypassThrottle 放行
+ *   crying→crying 同态连发压测；deviceSettings：同步总闸真值
+ * - familyChanged：removed/dissolved 主动断连（不清 activeWs），触发正常重连
+ *   后由握手 401 裁决本机凭据是否被吊销
+ */
+function handleWsMessage(webSocket : WebSocket, text : string) {
+  if (webSocket != activeWs) {
+    return;
+  }
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    return;
+  }
+  try {
+    const json = new JSONObject(text);
+    const type = json.optString('type');
+    if (type == 'init') {
+      cryAlertEnabled.set(json.optBoolean('cryAlertEnabled', true));
+      if (json.optString('status') == 'crying' && !prevCrying.get()) {
+        prevCrying.set(true);
+        fireCryAlert(ctx, json.optInt('durationSec'), -1, false, false, false);
+      }
+    }
+    else if (type == 'statusChange') {
+      const to = json.optString('to');
+      let debugSeq : Int = -1;
+      let debugBypass = false;
+      let debugAllowFg = false;
+      let debugStack = false;
+      if (debugMode.get()) {
+        const debug = json.optJSONObject('debug');
+        if (debug != null) {
+          debugSeq = debug.optInt('seq', -1);
+          debugBypass = debug.optBoolean('bypassThrottle', true);
+          debugAllowFg = debug.optBoolean('allowForeground', false);
+          debugStack = debug.optBoolean('stackNotify', true);
+        }
+      }
+      if (to == 'crying') {
+        /* 非 crying→crying 上升沿才响；调试 bypass 放行同态连发压测（与 JS 端对齐） */
+        if (!prevCrying.get() || debugBypass) {
+          prevCrying.set(true);
+          fireCryAlert(ctx, 0, debugSeq, debugBypass, debugAllowFg, debugStack);
+        }
+      }
+      else {
+        prevCrying.set(false);
+        clearCryAlert(ctx);
+      }
+    }
+    else if (type == 'deviceSettings') {
+      cryAlertEnabled.set(json.optBoolean('cryAlertEnabled', true));
+    }
+    else if (type == 'familyChanged') {
+      const action = json.optString('action');
+      if (action == 'removed' || action == 'dissolved') {
+        /* 壳不知道自己的 memberId：任何移除/解散都主动断开（保留 activeWs 引用，
+           让 onFailure 走正常重连调度），下一次握手给出裁决——本机被吊销则
+           401 → authBlocked 切中断态 */
+        webSocket.cancel();
+      }
+    }
+  }
+  catch (e) {
+    /* 非 JSON 帧（服务端异常文本）静默忽略 */
+  }
+}
+
+/**
+ * WS 断开（OkHttp 回调线程，onClosed/onFailure 汇合口，身份判定后进入）。
+ * - 握手 401/403 或对端关码 4001（会话吊销）→ authBlocked，停重连，切中断态
+ * - 其余网络异常 → 指数退避调度重连，切重连中态
+ */
+function handleWsDown(webSocket : WebSocket, httpCode : Int, closeCode : Int) {
+  if (webSocket != activeWs) {
+    /* 旧连接的迟到回调：不碰状态、不调度重连 */
+    return;
+  }
+  activeWs = null;
+  const blocked = httpCode == 401 || httpCode == 403 || closeCode == WS_REVOKED_CLOSE_CODE;
+  if (blocked) {
+    authBlocked.set(true);
+  }
+  let st = blocked ? WS_STATE_AUTH_BLOCKED : WS_STATE_DISCONNECTED;
+  wsState.set(st);
+  refreshPersistentNotification();
+  if (!blocked) {
+    const service = serviceRef;
+    if (service != null) {
+      service.scheduleReconnect();
+    }
+  }
+}
+
+/** 常驻通知刷新转发（监听线程 → 服务实例；服务不在了就静默跳过） */
+function refreshPersistentNotification() {
+  const service = serviceRef;
+  if (service != null) {
+    service.syncPersistentState();
+  }
+}
+
 class KeepAliveService extends Service implements Runnable {
   private wakeLock : WakeLock | null = null;
   private handler : Handler | null = null;
   /** 当前常驻通知所处的三态，变更时才 notify（避免每轮无谓刷新） */
   private persistentState : string = '';
+  /** 退避重连任务（Handler.postDelayed 载体；需持引用才能 removeCallbacks） */
+  private idleTask : ServiceTask | null = null;
+  /** 立即重连任务（切网/凭据变更触发，经 Handler 排队回主线程） */
+  private directTask : ServiceTask | null = null;
+  /** 切网监听（onDestroy 反注册防泄漏） */
+  private networkCallback : ShellNetworkCallback | null = null;
 
   constructor() {
     super();
@@ -235,24 +542,31 @@ class KeepAliveService extends Service implements Runnable {
 
   override onCreate() {
     super.onCreate();
-    this.persistentState = STATE_ACTIVE;
     ensureNotificationChannels(this);
-    this.startForegroundWithNotification(STATE_ACTIVE);
+    /* 起始态=重连中（诚实）：WS onOpen 后事件驱动切「实时在线」 */
+    this.startForegroundWithNotification(STATE_RECONNECTING);
     this.acquireWakeLock();
     running = true;
-    /* 主线程 Looper 已就绪（Service 生命周期回调都在主线程），可安全 postDelayed */
+    serviceRef = this;
+    /* 主线程 Looper 已就绪（Service 生命周期回调都在主线程），可安全 postDelayed。
+       连接生命周期的全部写操作经这两个任务排队回主线程串行执行 */
     const h = new Handler(Looper.getMainLooper());
     this.handler = h;
-    h.postDelayed(this, CHECK_INTERVAL_MS);
+    this.idleTask = new ServiceTask(this, 0);
+    this.directTask = new ServiceTask(this, 1);
+    /* 启动即连接（含开机自启路径：SP 里有凭据就直接进入秒级推送） */
+    this.startConnect();
+    h.postDelayed(this, TICK_MS);
+    this.registerNetworkWatch();
   }
 
   // intent 必须声明可空：START_STICKY 重建时系统投递 null intent，非空声明会被
   // Kotlin 参数判空 intrinsic 判崩（2026-11-24 logcat 实证：进程被杀后系统调度
   // 重启，onStartCommand 连续 NPE「parameter intent is null」，拉活路径失效）。
-  // 本方法不依赖 intent 内容（重建只恢复常驻通知），判空仅防崩溃，勿改回非空。
+  // 本方法不依赖 intent 内容（重建只恢复常驻通知+原生 WS 重连），判空仅防崩溃。
   override onStartCommand(intent : Intent | null, flags : Int, startId : Int) : Int {
-    // START_STICKY：极端场景进程被回收后系统尽量重建服务。重建只恢复常驻通知，
-    // JS 运行时不会自动恢复——心跳随之失效，30s 后体检会把通知切到兜底/中断态。
+    // START_STICKY：极端场景进程被回收后系统尽量重建服务。重建会走 onCreate，
+    // 原生 WS 自行重连，秒级推送自动恢复——不依赖 JS 运行时
     return Service.START_STICKY;
   }
 
@@ -264,206 +578,264 @@ class KeepAliveService extends Service implements Runnable {
     const h = this.handler;
     if (h != null) {
       h.removeCallbacks(this);
+      const idle = this.idleTask;
+      if (idle != null) {
+        h.removeCallbacks(idle);
+      }
       this.handler = null;
     }
-    /* 清理在途轮询与残留告警，防止服务销毁后通知栏遗尸。
-       pollInFlight 不在此复位：统一由轮询线程自身的 finally 复位——这里手动
-       复位会让「销毁后晚归的旧线程」误清新实例刚发出的请求标记（审核项 1.2）；
-       改为取消在途请求（旧线程醒后发现 running=false 自然收手）。 */
+    /* 断开 WS：先置 activeWs = null 再 cancel——销毁后迟到的监听回调会被身份
+       判定忽略，天然抑制销毁后的重连调度 */
+    const ws = activeWs;
+    activeWs = null;
+    if (ws != null) {
+      try {
+        ws.cancel();
+      }
+      catch (e) { /* 连接已在关闭流程中 */ }
+    }
+    wsState.set(WS_STATE_DISCONNECTED);
+    this.unregisterNetworkWatch();
     try {
       const manager = this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
       manager.cancel(ALERT_NOTIFICATION_ID);
     }
     catch (e) { /* 通知服务异常不影响销毁流程 */ }
-    const http = httpClient;
-    if (http != null) {
-      try {
-        http.dispatcher().cancelAll();
-      }
-      catch (e) { /* dispatcher 清理失败不影响销毁流程 */ }
-    }
+    serviceRef = null;
     prevCrying.set(false);
     this.releaseWakeLock();
     running = false;
     super.onDestroy();
   }
 
-  /** 定时体检：JS 心跳是否还在 → 推导三态 → 必要时刷新通知 → 决定是否壳轮询 */
+  /** 定时体检（主线程）：WS 事件驱动为主，tick 只做兜底纠偏与漏调度再武装 */
   override run() {
     if (!running) {
       return;
     }
-    let stale = true;
-    let serverUrl = '';
-    let familyToken = '';
-    let pushNotify = true;
-    try {
-      const sp = this.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-      const lastBeat = sp.getLong(KEY_LAST_BEAT, ZERO_LONG);
-      const nowMs = System.currentTimeMillis();
-      const ageMs = lastBeat == ZERO_LONG ? -1 : nowMs - lastBeat;
-      /* 诊断：把最近一次体检结果写回偏好，外部可用 adb 读取（不依赖 logcat，
-         因为 UTS console 在 Service 上下文不一定进 logcat）。稳定后可删。 */
-      try {
-        const ed = sp.edit();
-        ed.putLong('dbg_last_check', nowMs);
-        ed.putLong('dbg_last_age', ageMs);
-        ed.putLong('dbg_last_beat', lastBeat);
-        ed.apply();
-      }
-      // 必须带异常变量：UTS 无变量的 `catch {}` 会原样转译成 Kotlin `catch  {}`，
-      // kotlinc 报 "Expecting exception variable declaration"（2026-11-24 实测）
-      catch (e) { /* 诊断写入失败不影响主逻辑 */ }
-      if (lastBeat != ZERO_LONG) {
-        stale = ageMs > BEAT_TIMEOUT_MS;
-      }
-      /* SP getString 返回可空，UTS 非空 String 赋值需兜底（check-uts 实测 String? 不匹配） */
-      serverUrl = sp.getString(KEY_SERVER_URL, '') ?? '';
-      familyToken = sp.getString(KEY_FAMILY_TOKEN, '') ?? '';
-      pushNotify = sp.getBoolean(KEY_PUSH_NOTIFY, true);
-    }
-    catch (e) {
-      /* 读不到偏好当「中断」处理：监护场景 fail-safe 优先 */
-      stale = true;
-    }
-    const hasCreds = serverUrl != '' && familyToken != '';
-    let state = STATE_ACTIVE;
-    if (stale) {
-      state = hasCreds && !pollDisabled.get() ? STATE_FALLBACK : STATE_INTERRUPTED;
-    }
-    /* 判重粒度含 pushNotify：兜底态里切本机推送开关，常驻通知副文要即时刷新 */
-    let notifyState = state;
-    if (state == STATE_FALLBACK && !pushNotify) {
-      notifyState = STATE_FALLBACK_OFF;
-    }
-    if (notifyState != this.persistentState) {
-      this.persistentState = notifyState;
-      try {
-        const manager = this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
-        /* 离开 fallback（恢复实时 / 凭据失效）时：清掉壳发出的残留告警并复位
-           上升沿标记——不复位的话，中断/恢复后的 crying 会因 prevCrying=true
-           漏报上升沿（2026-12-02 审核项 1.1） */
-        if (state != STATE_FALLBACK) {
-          manager.cancel(ALERT_NOTIFICATION_ID);
-          prevCrying.set(false);
-        }
-        manager.notify(NOTIFICATION_ID, buildPersistentNotification(this, state, pushNotify));
-      }
-      catch (e) {
-        console.log('[keepalive] 刷新通知失败:', e);
-      }
-    }
-    /* 壳轮询只在「JS 死 + 凭据齐备 + 未被吊销 + 本机推送开」时进行：
-       JS 活着时 WS 通道已有本地通知，双通道会重复响 */
-    if (stale && hasCreds && !pollDisabled.get() && pushNotify) {
-      this.pollBabyStatus(serverUrl, familyToken);
+    if (!authBlocked.get()) {
+      this.connectIfIdle();
     }
     const h = this.handler;
     if (h != null) {
-      h.postDelayed(this, CHECK_INTERVAL_MS);
+      h.postDelayed(this, TICK_MS);
+    }
+  }
+
+  /** 空闲才建连（CONNECTING/CONNECTED/authBlocked 时跳过）；退避重连任务走本入口 */
+  connectIfIdle() {
+    if (!running) {
+      return;
+    }
+    if (authBlocked.get()) {
+      this.syncPersistentState();
+      return;
+    }
+    const st = wsState.get();
+    if (st == WS_STATE_CONNECTING || st == WS_STATE_CONNECTED) {
+      return;
+    }
+    this.startConnect();
+  }
+
+  /** 凭据变更后强制重连（start/updateConfig 从 JS 线程调用）：排队回主线程执行 */
+  forceReconnect() {
+    this.cancelPendingReconnect();
+    this.postConnectNow();
+  }
+
+  /** 切网/新网络可用（框架线程）：未在线时立即重连。已在线不动——默认
+      NetworkRequest 匹配所有网络，Wi-Fi 在用时 4G 就绪也会触发本回调，
+      贸然重连会白白折断健康连接（防 flap）。切网秒愈由 onLost 负责 */
+  onNetworkAvailable() {
+    if (authBlocked.get()) {
+      return;
+    }
+    const st = wsState.get();
+    if (st == WS_STATE_CONNECTED) {
+      return;
+    }
+    this.cancelPendingReconnect();
+    this.postConnectNow();
+  }
+
+  /** 网络丢失（框架线程）：Wi-Fi 断开切 4G 的瞬间，走旧网络的 socket 半开假在线，
+      即使 wsState 还是 CONNECTED 也立刻断旧重连，不等 25s ping 超时（评审 5.1） */
+  onNetworkLost(network : Network) {
+    if (authBlocked.get()) {
+      return;
+    }
+    try {
+      const cm = this.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager;
+      const active = cm.getActiveNetwork();
+      if (active != null && network != null && active == network) {
+        /* 丢的正是当前活动网络：立即断旧重连 */
+        this.postConnectNow();
+        return;
+      }
+      if (active == null) {
+        /* 全部网络都没了：诚实切「重连中」，恢复由 onAvailable 驱动 */
+        wsState.set(WS_STATE_DISCONNECTED);
+        refreshPersistentNotification();
+      }
+    }
+    catch (e) {
+      /* 查询失败走既有 25s ping 探活兜底 */
+    }
+  }
+
+  /** 断线退避重连（handleWsDown 调用）：2s 起步每次翻倍，30s 封顶 */
+  scheduleReconnect() {
+    if (!running || authBlocked.get()) {
+      return;
+    }
+    const h = this.handler;
+    const task = this.idleTask;
+    if (h == null || task == null) {
+      return;
+    }
+    const prev = reconnectDelayMs.get();
+    let next = prev + prev;
+    if (next < RECONNECT_BASE_MS) {
+      next = RECONNECT_BASE_MS;
+    }
+    if (next > RECONNECT_MAX_MS) {
+      next = RECONNECT_MAX_MS;
+    }
+    reconnectDelayMs.set(next);
+    h.removeCallbacks(task);
+    h.postDelayed(task, next);
+  }
+
+  /** 取消待触发的退避重连任务（onOpen 成功 / forceReconnect / onNetworkAvailable） */
+  cancelPendingReconnect() {
+    const h = this.handler;
+    const task = this.idleTask;
+    if (h != null && task != null) {
+      h.removeCallbacks(task);
+    }
+    reconnectDelayMs.set(ZERO_LONG);
+  }
+
+  /** 立即重连请求统一排队回主线程（startConnect 只在主线程执行，杜绝并发建连） */
+  private postConnectNow() {
+    const h = this.handler;
+    const t = this.directTask;
+    if (h != null && t != null) {
+      h.post(t);
     }
   }
 
   /**
-   * 单飞壳轮询：同步 okhttp 跑在自起 Thread（主线程 Handler 循环不做网络 IO）。
-   * 结果只操作通知与模块级原子标记，零 JS 回调；任何异常静默跳过本轮。
+   * 建连主体（仅主线程执行——所有入口经 Handler 排队）：
+   * ① 先查凭据：无凭据/被吊销 → 切中断态，不折腾旧连接
+   * ② 断旧：先置 activeWs = null 再 cancel，旧连接迟到回调被身份判定精准忽略
+   * ③ 状态先立「连接中」（诚实），失败回调随后翻回
+   * ④ 建新：唯一给 activeWs 赋新值的位置
    */
-  private pollBabyStatus(serverUrl : string, familyToken : string) {
-    if (!pollInFlight.compareAndSet(false, true)) {
+  startConnect() {
+    if (!running) {
       return;
     }
+    let serverUrl = '';
+    let familyToken = '';
+    try {
+      const sp = this.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+      /* SP getString 返回可空，UTS 非空 String 赋值需兜底（check-uts 实测 String? 不匹配） */
+      serverUrl = sp.getString(KEY_SERVER_URL, '') ?? '';
+      familyToken = sp.getString(KEY_FAMILY_TOKEN, '') ?? '';
+    }
+    catch (e) {
+      /* 读不到偏好按无凭据处理 */
+    }
+    if (serverUrl == '' || familyToken == '' || authBlocked.get()) {
+      wsState.set(WS_STATE_AUTH_BLOCKED);
+      this.syncPersistentState();
+      return;
+    }
+    const old = activeWs;
+    if (old != null) {
+      activeWs = null;
+      try {
+        old.cancel();
+      }
+      catch (e) { /* 连接已在关闭流程中 */ }
+    }
+    wsState.set(WS_STATE_CONNECTING);
+    this.syncPersistentState();
     const client = ensureHttpClient();
     if (client == null) {
-      pollInFlight.set(false);
+      wsState.set(WS_STATE_DISCONNECTED);
+      this.syncPersistentState();
       return;
     }
-    /* 跨线程全部用局部 val（wavrec :25 教训：全局可空变量在 lambda 内直接用不稳）；
-       url/token 由 run() 传入（已判非空），不再重复读 SP 及可空拼接（审核项 1.5） */
-    const ctx : Context = this;
-    const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-    const url = serverUrl + '/api/baby/status';
-    /* 参数必须先落局部 const 才能被线程 lambda 捕获（UTS 转译器不解析 lambda 内的
-       函数参数引用，check-uts 实测 unresolved reference 'token'） */
-    const token = familyToken;
-    const manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
-    new Thread(() => {
-      let response : Response | null = null;
-      let pollCode : Int = 0;
-      let pollStatus = '';
+    const url = buildWsUrl(serverUrl, familyToken);
+    const request = new Request.Builder().url(url).build();
+    const c = client;
+    activeWs = c.newWebSocket(request, new ShellWsListener());
+  }
+
+  /** 常驻通知三态对齐（wsState → state），变更才 notify；附 SP 诊断写回 */
+  syncPersistentState() {
+    let state = STATE_RECONNECTING;
+    const st = wsState.get();
+    if (st == WS_STATE_CONNECTED) {
+      state = STATE_ACTIVE;
+    }
+    else if (st == WS_STATE_AUTH_BLOCKED) {
+      state = STATE_INTERRUPTED;
+    }
+    try {
+      const sp = this.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+      const ed = sp.edit();
+      ed.putLong('dbg_ws_state', st);
+      ed.putLong('dbg_ws_at', System.currentTimeMillis());
+      ed.apply();
+    }
+    catch (e) { /* 诊断写入失败不影响主逻辑 */ }
+    if (state != this.persistentState) {
+      this.persistentState = state;
       try {
-        const request = new Request.Builder().url(url).get().addHeader('X-Family-Token', token).build();
-        response = client.newCall(request).execute();
-        const code = response.code();
-        pollCode = code;
-        if (code == 401 || code == 403) {
-          /* 凭据被吊销：停轮询，主循环下轮把常驻通知切「监护已中断」并清告警 */
-          pollDisabled.set(true);
-          return;
-        }
-        if (code != 200) {
-          return;
-        }
-        const body = response.body();
-        if (body == null) {
-          return;
-        }
-        /* 响应信封 { code: 0, data: {...} }（server/src/services/errors.js ok()） */
-        const json = new JSONObject(body.string());
-        if (json.optInt('code') != 0) {
-          return;
-        }
-        const data = json.optJSONObject('data');
-        if (data == null) {
-          return;
-        }
-        const status = data.optString('status');
-        pollStatus = status;
-        const durationSec = data.optInt('durationSec');
-        /* 设备级哭声总闸（v1.1.38）：所有者关闭后任何人都收不到哭声提醒，缺省按开 */
-        const masterOn = data.optBoolean('cryAlertEnabled', true);
-        /* 服务已停或凭据刚失效：不再弹告警（响应/计算耗时期间状态可能已翻，
-           审核项 1.2） */
-        if (!running || pollDisabled.get()) {
-          return;
-        }
-        const prev = prevCrying.get();
-        if (status == 'crying' && masterOn && !prev) {
-          /* 非 crying→crying 上升沿才响，crying 持续期间不重复轰炸 */
-          prevCrying.set(true);
-          manager.notify(ALERT_NOTIFICATION_ID, buildAlertNotification(ctx, durationSec));
-        }
-        else if (status != 'crying' || !masterOn) {
-          if (prev) {
-            prevCrying.set(false);
-            manager.cancel(ALERT_NOTIFICATION_ID);
-          }
-        }
+        const manager = this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
+        manager.notify(NOTIFICATION_ID, buildPersistentNotification(this, state));
       }
       catch (e) {
-        /* 网络/解析异常静默跳过本轮：壳模式要克制，不制造噪音（doc §5 决策） */
+        console.log('[keepalive] 刷新常驻通知失败:', e);
       }
-      finally {
-        if (response != null) {
-          response.close();
-        }
-        /* 诊断写回（adb 读 baby_keepalive.xml 可观察轮询行为，不依赖 logcat） */
-        try {
-          const ed = sp.edit();
-          ed.putLong('dbg_poll_at', System.currentTimeMillis());
-          ed.putInt('dbg_poll_code', pollCode);
-          ed.putString('dbg_poll_status', pollStatus);
-          ed.apply();
-        }
-        catch (e) { /* 诊断写入失败不影响主逻辑 */ }
-        pollInFlight.set(false);
+    }
+  }
+
+  private registerNetworkWatch() {
+    try {
+      const cm = this.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager;
+      const request = new NetworkRequest.Builder().build();
+      const cb = new ShellNetworkCallback(this);
+      this.networkCallback = cb;
+      cm.registerNetworkCallback(request, cb);
+    }
+    catch (e) {
+      console.log('[keepalive] 注册网络回调失败:', e);
+    }
+  }
+
+  private unregisterNetworkWatch() {
+    const cb = this.networkCallback;
+    if (cb != null) {
+      try {
+        const cm = this.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager;
+        cm.unregisterNetworkCallback(cb);
       }
-    }).start();
+      catch (e) { /* 已反注册/服务异常不影响销毁流程 */ }
+      this.networkCallback = null;
+    }
   }
 
   private startForegroundWithNotification(state : string) {
     ensureNotificationChannels(this);
     const manager = this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
-    const notification = buildPersistentNotification(this, state, true);
+    const notification = buildPersistentNotification(this, state);
+    /* 起始态同步进缓存，避免 onOpen 前的首次 syncPersistentState 重复 notify */
+    this.persistentState = state;
     if (Build.VERSION.SDK_INT >= 29) {
       // API 29+ 用三参重载显式声明类型，与 manifest 的 foregroundServiceType 一致
       this.startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
@@ -490,10 +862,91 @@ class KeepAliveService extends Service implements Runnable {
   }
 }
 
+/** 服务主线程任务载体：连接生命周期入口统一经 Handler 排队串行执行——
+    startConnect 只在主线程跑，杜绝并发建连竞态（无全局抑制标记）。
+    action: 0=connectIfIdle（退避重连用） / 1=startConnect（立即重连用） */
+class ServiceTask implements Runnable {
+  private owner : KeepAliveService | null = null;
+  private action : Int = 0;
+
+  constructor(owner : KeepAliveService, action : Int) {
+    this.owner = owner;
+    this.action = action;
+  }
+
+  override run() {
+    const o = this.owner;
+    if (o == null) {
+      return;
+    }
+    if (this.action == 1) {
+      o.startConnect();
+    }
+    else {
+      o.connectIfIdle();
+    }
+  }
+}
+
+/** 切网监听：onAvailable 补刀未在线的重连；onLost 负责切网秒愈（评审 5.1） */
+class ShellNetworkCallback extends NetworkCallback {
+  private owner : KeepAliveService | null = null;
+
+  constructor(owner : KeepAliveService) {
+    super();
+    this.owner = owner;
+  }
+
+  override onAvailable(network : Network) {
+    const o = this.owner;
+    if (o != null) {
+      o.onNetworkAvailable();
+    }
+  }
+
+  override onLost(network : Network) {
+    const o = this.owner;
+    if (o != null) {
+      o.onNetworkLost(network);
+    }
+  }
+}
+
+/* WS 事件监听：OkHttp 回调线程（非主线程）。每个回调把 webSocket 传入处理器，
+   处理器首行做身份判定（webSocket != activeWs 即旧连接迟到回调，直接忽略）；
+   回调体只操作原子变量 / SP / 通知管理器等线程安全原语 */
+class ShellWsListener extends WebSocketListener {
+  constructor() {
+    super();
+  }
+
+  override onOpen(webSocket : WebSocket, response : Response) {
+    handleWsOpen(webSocket);
+  }
+
+  override onMessage(webSocket : WebSocket, text : String) {
+    handleWsMessage(webSocket, text.toString());
+  }
+
+  override onClosed(webSocket : WebSocket, code : Int, reason : String) {
+    handleWsDown(webSocket, 0, code);
+  }
+
+  override onFailure(webSocket : WebSocket, t : Throwable, response : Response | null) {
+    /* 握手被 HTTP 拒绝时 response 非空（401/403 → 凭据失效停重连）；
+       网络层异常（超时/DNS/断网）response 为 null，按可重连处理 */
+    let httpCode : Int = 0;
+    if (response != null) {
+      httpCode = response!.code();
+    }
+    handleWsDown(webSocket, httpCode, 0);
+  }
+}
+
 /**
  * 开机 / 应用更新后自启前台服务。
- * 只负责把服务拉起来，不试图拉起 JS——JS 起不来时服务写的心跳早已过期，
- * 30s 后体检会把通知切到兜底/中断态；凭据齐备时壳轮询自动接管哭声提醒。
+ * 只负责把服务拉起来，不试图拉起 JS——服务 onCreate 即用 SP 里的凭据直连
+ * WebSocket，秒级推送不依赖 JS 运行时。
  */
 class BootReceiver extends BroadcastReceiver {
   constructor() {
@@ -524,7 +977,7 @@ class BootReceiver extends BroadcastReceiver {
   }
 }
 
-/** 写壳轮询配置（start/updateConfig 共用；弱化失败影响——缺配置只影响兜底能力） */
+/** 写壳连接配置（start/updateConfig 共用；弱化失败影响——缺配置只影响秒级推送） */
 function writeShellConfig(ctx : Context, serverUrl : string, familyToken : string, pushNotify : boolean) {
   try {
     const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -535,31 +988,32 @@ function writeShellConfig(ctx : Context, serverUrl : string, familyToken : strin
     editor.apply();
   }
   catch (e) {
-    console.log('[keepalive] 写入兜底配置失败:', e);
+    console.log('[keepalive] 写入壳连接配置失败:', e);
   }
 }
 
 /**
- * 启动前台服务并记录壳轮询配置（幂等：服务已运行时仅刷新配置与活跃标记）。
+ * 启动前台服务并记录壳连接配置（幂等：服务已运行时仅刷新配置并立即重连）。
  * serverUrl 为 REST 基址（http(s)://host:port，JS 侧 resolveApiBaseUrl() 产出）；
  * familyToken 为家庭令牌（无 TTL，仅吊销失效）；pushNotify 为本机推送通知开关
- * （只管本机壳告警，绝不改服务端设备总闸）。凭据留空 = 服务照常运行、不轮询。
+ * （只管本机壳告警，绝不改服务端设备总闸）。凭据留空 = 服务照常运行、不连接。
  */
 export function start(serverUrl : string, familyToken : string, pushNotify : boolean) {
   const ctx = UTSAndroid.getAppContext();
   if (ctx == null) {
     return;
   }
-  /* 强制保留 KeepAliveService / BootReceiver 两个类：bundleKotlin 会把「未被导出
-     代码实际引用」的 class tree-shake 掉，只留下 setClassName 与 manifest 里的
-     字符串字面量（2026-11-19 实测：产物仅 2966B，两个类全部消失，重打基座后
-     startForegroundService 必抛 ClassNotFoundException）。下面两行让类被真正引用。 */
+  /* 强制保留 KeepAliveService / BootReceiver / ShellWsListener 三个类：bundleKotlin
+     会把「未被导出代码实际引用」的 class tree-shake 掉，只留下 setClassName 与
+     manifest 里的字符串字面量（2026-11-19 实测：产物仅 2966B，类全部消失，
+     重打基座后 startForegroundService 必抛 ClassNotFoundException）。 */
   const serviceClass = KeepAliveService().javaClass;
   const bootReceiverClass = BootReceiver().javaClass;
-  if (serviceClass == null || bootReceiverClass == null) {
+  const wsListenerClass = ShellWsListener().javaClass;
+  if (serviceClass == null || bootReceiverClass == null || wsListenerClass == null) {
     return;
   }
-  /* 记下「用户想要常驻」+ 兜底配置；BootReceiver 据此判断开机后要不要拉起 */
+  /* 记下「用户想要常驻」+ 壳连接配置；BootReceiver 据此判断开机后要不要拉起 */
   try {
     const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     const editor = sp.edit();
@@ -571,9 +1025,12 @@ export function start(serverUrl : string, familyToken : string, pushNotify : boo
     console.log('[keepalive] 写入保活偏好失败:', e);
   }
   writeShellConfig(ctx, serverUrl, familyToken, pushNotify);
-  /* 新凭据落盘即解除「吊销停轮询」——服务已运行时本函数也会走到这里（见下） */
-  pollDisabled.set(false);
-  if (running) {
+  /* 新凭据落盘即解除「吊销停连」，并立即用新凭据重连（方案 §2.3：不等 30s 周期） */
+  authBlocked.set(false);
+  reconnectDelayMs.set(ZERO_LONG);
+  const service = serviceRef;
+  if (service != null) {
+    service.forceReconnect();
     return;
   }
   const intent = new Intent();
@@ -588,18 +1045,18 @@ export function start(serverUrl : string, familyToken : string, pushNotify : boo
 }
 
 /**
- * 仅刷新壳轮询配置，不强启/不停服务（凭据与设置变更的统一收口）。
+ * 仅刷新壳连接配置，不强启/不停服务（凭据与设置变更的统一收口）。
  * 用于登录/扫码加入后的 token 更新、登出清空、本机 pushNotify 切换等场景——
- * 服务若在跑，下一个 30s 体检周期即按新配置工作。
+ * 凭据变化时立即断旧连新（原生 WS 用新凭据重连），不再等 30s 体检周期。
  */
 export function updateConfig(serverUrl : string, familyToken : string, pushNotify : boolean) {
   const ctx = UTSAndroid.getAppContext();
   if (ctx == null) {
     return;
   }
-  /* 仅凭据变化时才复位 pollDisabled：App.vue onHide 每次切后台都会走到这里，
-     不能把已被 401 吊销的 token 反复放行（审核项 1.4）。读不到旧值按「有变化」
-     处理——放行一次多一轮 401 即再停，fail-safe 方向正确 */
+  /* 仅凭据变化时才解除 authBlocked 并重连：App.vue onHide 每次切后台都会走到
+     这里，不能把已被 401 吊销的 token 反复放行。读不到旧值按「有变化」处理——
+     放行一次多一轮 401 即再停，fail-safe 方向正确 */
   let credsChanged = true;
   try {
     const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -610,7 +1067,12 @@ export function updateConfig(serverUrl : string, familyToken : string, pushNotif
   catch (e) { /* 读取失败按有变化处理 */ }
   writeShellConfig(ctx, serverUrl, familyToken, pushNotify);
   if (credsChanged) {
-    pollDisabled.set(false);
+    authBlocked.set(false);
+    reconnectDelayMs.set(ZERO_LONG);
+    const service = serviceRef;
+    if (service != null) {
+      service.forceReconnect();
+    }
   }
 }
 
@@ -635,9 +1097,8 @@ export function stop() {
 }
 
 /**
- * JS 侧活性汇报：WS 连接期间每 30s 左右调一次。
- * 停止上报（进程被杀 / JS 挂起 / WS 断开）超过 90s，壳会进入兜底/中断态——
- * 避免服务还在、通知还在、实际没有监护的假象。
+ * JS 侧活性汇报（诊断兼容保留）：原生壳已自带秒级 WS 通道，JS 心跳不再是
+ * 告警链路的一环；时间戳仅落 SharedPreferences 供 adb 排障读取。
  */
 export function heartbeat() {
   const ctx = UTSAndroid.getAppContext();
@@ -657,4 +1118,19 @@ export function heartbeat() {
 
 export function isRunning() : boolean {
   return running;
+}
+
+/** App 前后台同步（App.vue onShow/onHide 调用；纯内存态，进程重启归 false） */
+export function setForeground(fg : boolean) {
+  appForeground.set(fg);
+}
+
+/** 本机调试模式同步（调试开关切换时调用；开启后才解析服务端 debug 帧，纯内存态） */
+export function setDebugMode(enabled : boolean) {
+  debugMode.set(enabled);
+}
+
+/** 原生 WS 连接态：0=断开 / 1=连接中 / 2=已连接 / 3=凭据失效（诊断条与守护页展示） */
+export function getWsState() : number {
+  return wsState.get().toInt();
 }
