@@ -40,6 +40,20 @@ let offlineConfirmOverrideMs = null;
 let lastPushResult = null;
 let lastPushAtForDebug = 0;
 
+/** 调试事件回写回调（index.js 注入 recordDebugEvent）。不直接 import debugEngine——
+ *  后者已依赖本模块（setOfflineConfirmOverride），反向引用会成循环依赖 */
+let debugEventRecorder = null;
+
+/** 挂调试台时注入；未挂载时保持 null，零开销 */
+export function setNotifyDebugRecorder(fn) {
+  debugEventRecorder = typeof fn === 'function' ? fn : null;
+}
+
+/** 推送链路调试事件统一回写口（summary/detail 均已脱敏，不含 topic/token/url） */
+function recordPushDebug(summary, detail = null) {
+  debugEventRecorder?.('push', summary, detail);
+}
+
 /** 统一投递口。不 await——推送成败与 WS 广播无关，不能拖慢事件层；
  * 失败只记日志（不回显 topic/token，避免日志泄敏）。
  * 结果同步记入 lastPushResult 供调试台展示（只记状态枚举，不含任何敏感值）。 */
@@ -58,14 +72,17 @@ function sendNtfy({ title, message, tags, priority }) {
       if (res.ok) {
         lastPushResult = { status: 'sent', at: Date.now() };
         console.log(`[Notify] ntfy push sent: ${title}`);
+        recordPushDebug(`ntfy 投递成功: ${title}`, { status: 'sent' });
       } else {
         lastPushResult = { status: `http_${res.status}`, at: Date.now() };
         console.error('[Notify] ntfy push failed: HTTP', res.status);
+        recordPushDebug(`ntfy 投递失败: HTTP ${res.status}`, { status: `http_${res.status}` });
       }
     })
     .catch((err) => {
       lastPushResult = { status: 'error', at: Date.now() };
       console.error('[Notify] ntfy push error:', err.message);
+      recordPushDebug(`ntfy 投递异常: ${err.message}`, { status: 'error' });
     });
 }
 
@@ -152,6 +169,7 @@ export function deviceWentOffline(isStillOffline) {
     offlineConfirmTimer = null;
     if (!isStillOffline()) return;
     offlinePushed = true;
+    recordPushDebug('离线确认窗口期满，失联推送已发起');
     sendNtfy({
       title: '监护器失联',
       message: '设备已离线超过一分钟，请检查设备电源与网络',
@@ -169,6 +187,7 @@ export function deviceCameBack() {
   }
   if (!offlinePushed) return;
   offlinePushed = false;
+  recordPushDebug('设备恢复在线，恢复推送已发起');
   sendNtfy({
     title: '监护已恢复',
     message: '设备重新上线，恢复监护',

@@ -22,8 +22,8 @@ import {
   broadcastDebugListenState,
   getDeviceListening,
 } from './ws/handler.js';
-import { initDebugEngine, isDebugOverrideActive } from './services/debugEngine.js';
-import { logNotifyConfig } from './services/notify.js';
+import { initDebugEngine, isDebugOverrideActive, recordDebugEvent } from './services/debugEngine.js';
+import { logNotifyConfig, setNotifyDebugRecorder } from './services/notify.js';
 import { createBabyRoutes } from './routes/baby.js';
 import { createOtaRoutes } from './routes/ota.js';
 import { createHistoryRoutes } from './routes/history.js';
@@ -104,6 +104,8 @@ if (debugGate.enabled) {
     volumeBroadcaster: broadcastDebugVolume,
     listenBroadcaster: broadcastDebugListenState,
   });
+  // 推送链路（ntfy 异步结果/离线/恢复）回写调试事件总线，SSE 日志完整可观测
+  setNotifyDebugRecorder(recordDebugEvent);
   app.get('/debug', debugPageHandler);
   app.use('/api/debug', createDebugRoutes({
     detector,
