@@ -27,4 +27,10 @@ declare module '@/uni_modules/uts-keepalive' {
   export function heartbeat(): void;
   /** 前台服务是否在运行（服务被系统强杀后此值不会自动回落） */
   export function isRunning(): boolean;
+  /** App 前后台同步（onShow 传 true / onHide 传 false；前台默认不弹告警，UI 已呈现） */
+  export function setForeground(fg: boolean): void;
+  /** 本机调试模式同步（放行前台通知与 60s 节流；纯内存态，进程重启归零） */
+  export function setDebugMode(enabled: boolean): void;
+  /** 原生 WS 连接态：0=断开 / 1=连接中 / 2=已连接 / 3=凭据失效 */
+  export function getWsState(): number;
 }

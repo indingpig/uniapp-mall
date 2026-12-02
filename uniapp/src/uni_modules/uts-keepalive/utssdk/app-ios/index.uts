@@ -28,3 +28,16 @@ export function heartbeat() {
 export function isRunning() : boolean {
   return false;
 }
+
+export function setForeground(fg : boolean) {
+  // 空实现：iOS 由系统统一挂起，无前后台告警门控
+}
+
+export function setDebugMode(enabled : boolean) {
+  // 空实现
+}
+
+export function getWsState() : number {
+  // 空实现：iOS 无原生壳连接，恒为断开态
+  return 0;
+}
