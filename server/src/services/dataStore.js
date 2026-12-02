@@ -24,7 +24,9 @@ import path from 'node:path';
 const RETENTION_DAYS = 90;
 
 const DB_DIR = path.resolve(import.meta.dirname, '../../data');
-const DB_PATH = path.join(DB_DIR, 'babycry.db');
+// BABYCRY_DB_FILE 仅供测试隔离用（同 familyStore 的 FAMILY_DATA_FILE 惯例），
+// 缺省为仓库内 data/babycry.db
+const DB_PATH = process.env.BABYCRY_DB_FILE || path.join(DB_DIR, 'babycry.db');
 
 // 本地日期键（toISOString 是 UTC，跨午夜后会把日期标偏一天）
 const localDateKey = (ts) => {

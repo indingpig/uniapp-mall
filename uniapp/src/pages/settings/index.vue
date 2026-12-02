@@ -13,6 +13,7 @@ import { fetchFamilyOverview, removeFamilyMember } from '@/api/family';
 import { colors } from '@/constants/colors';
 import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { isDebugMode, setDebugMode } from '@/utils/debugMode';
 import {
   clearFamilyIdentity,
   familyErrorMessage,
@@ -216,6 +217,30 @@ function onAboutTap() {
     devTaps = 0;
     uni.showToast({ title: '已开启开发者选项', icon: 'none' });
   }
+}
+
+/**
+ * 调试模式（方案-开发自测Web调试台与Debugger模式.md §5.4）：
+ * 开启后服务端调试台的 bypassThrottle 标记才会被本地通知通路采纳
+ * （60s 节流旁路 + 前台弹窗 + 序号堆叠），并显示首页诊断条。
+ * 纯内存态，重启 App 自动归零。
+ */
+function onDebugModeChange(v: boolean) {
+  setDebugMode(v);
+  uni.showToast({ title: v ? '调试模式已开启' : '调试模式已关闭', icon: 'none' });
+}
+
+/** 复制 owner Token 供 Web 调试台鉴权（页面不展示明文、不打印 console） */
+function copyDebugToken() {
+  const token = getFamilyOwner()?.token;
+  if (!token) {
+    uni.showToast({ title: '无可用 Token', icon: 'none' });
+    return;
+  }
+  uni.setClipboardData({
+    data: token,
+    success: () => uni.showToast({ title: '已复制，请勿外泄', icon: 'none' }),
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -547,6 +572,20 @@ onBeforeUnmount(() => {
             <text class="row-title text-main">哭声数据采集</text>
             <view class="flex-1" />
             <text class="row-value text-secondary">Edge Impulse 训练数据</text>
+            <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
+          </view>
+          <!-- 调试模式：配合 server /debug 调试台验证推送全链路（方案 §5.4） -->
+          <view class="row">
+            <view class="row-body flex-1">
+              <text class="row-title text-main block">调试模式（高频推送）</text>
+              <text class="row-desc text-secondary block">绕过 60 秒推送节流并显示诊断条，重启自动关闭</text>
+            </view>
+            <AppSwitch v-model="isDebugMode" @change="onDebugModeChange" />
+          </view>
+          <view v-if="familyRole === 'owner'" class="row" @tap="copyDebugToken">
+            <text class="row-title text-main">复制调试 Token</text>
+            <view class="flex-1" />
+            <text class="row-value text-secondary">供 Web 调试台使用</text>
             <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
           </view>
         </view>

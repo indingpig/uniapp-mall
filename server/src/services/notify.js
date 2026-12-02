@@ -24,16 +24,27 @@ const CRY_THROTTLE_MS = Number(process.env.NTFY_CRY_THROTTLE_MS) || 60_000;
 /**
  * 失联确认窗口：detector 15s 无数据即转 offline，但 WiFi 瞬断很常见，
  * 持续仍离线才推送，避免瞬断误报打扰（监护系统误报同样消耗信任）。
+ * 调试台可用 setOfflineConfirmOverride() 临时缩短（如 3s）快速验证离线/恢复推送。
  */
 const OFFLINE_CONFIRM_MS = Number(process.env.NTFY_OFFLINE_CONFIRM_MS) || 60_000;
+
+const getOfflineConfirmMs = () => offlineConfirmOverrideMs ?? OFFLINE_CONFIRM_MS;
+let offlineConfirmStartAt = 0;
 
 let lastPushAt = 0;
 let offlineConfirmTimer = null;
 let offlinePushed = false;
+/** 离线确认窗口的调试临时覆盖（毫秒）；null = 用 env 默认值。仅调试台改写 */
+let offlineConfirmOverrideMs = null;
+/** 最近一次哭声投递结果（脱敏，调试台展示用） */
+let lastPushResult = null;
+let lastPushAtForDebug = 0;
 
 /** 统一投递口。不 await——推送成败与 WS 广播无关，不能拖慢事件层；
- * 失败只记日志（不回显 topic/token，避免日志泄敏）。 */
+ * 失败只记日志（不回显 topic/token，避免日志泄敏）。
+ * 结果同步记入 lastPushResult 供调试台展示（只记状态枚举，不含任何敏感值）。 */
 function sendNtfy({ title, message, tags, priority }) {
+  lastPushResult = { status: 'dispatching', at: Date.now() };
   fetch(`${NTFY_URL}/`, {
     method: 'POST',
     headers: {
@@ -45,29 +56,46 @@ function sendNtfy({ title, message, tags, priority }) {
   })
     .then((res) => {
       if (res.ok) {
+        lastPushResult = { status: 'sent', at: Date.now() };
         console.log(`[Notify] ntfy push sent: ${title}`);
       } else {
+        lastPushResult = { status: `http_${res.status}`, at: Date.now() };
         console.error('[Notify] ntfy push failed: HTTP', res.status);
       }
     })
     .catch((err) => {
+      lastPushResult = { status: 'error', at: Date.now() };
       console.error('[Notify] ntfy push error:', err.message);
     });
 }
 
 const enabled = () => NTFY_ENABLED && NTFY_TOPIC;
 
+/** 距下次哭声推送解冻还剩多少毫秒（0 = 已解冻） */
+function throttleRemainingMs() {
+  return Math.max(0, CRY_THROTTLE_MS - (Date.now() - lastPushAt));
+}
+
 /**
  * 哭声兜底推送，detector 进入 crying 的瞬间调用（handler.js statusChange 挂点）。
  * 未启用/未配置主题时静默跳过。
+ * @param {object} [opts]
+ * @param {boolean} [opts.bypassThrottle] 调试通路：跳过 60s 节流（连发压测用）
+ * @returns {{ status: 'sent'|'skipped_disabled'|'skipped_muted'|'skipped_throttled',
+ *            throttleRemainingMs?: number }} 供调试台与日志展示
  */
-export function pushCry() {
-  if (!enabled()) return;
+export function pushCry({ bypassThrottle = false } = {}) {
+  if (!enabled()) return { status: 'skipped_disabled' };
   // 哭声提醒总闸：设备级关闭时跳过推送（v1.1.38，读取失败按开启处理在 store 内兜底）
-  if (!familyStore.getDeviceSettings().cryAlertEnabled) return;
-  const now = Date.now();
-  if (now - lastPushAt < CRY_THROTTLE_MS) return;
-  lastPushAt = now;
+  if (!familyStore.getDeviceSettings().cryAlertEnabled) {
+    return { status: 'skipped_muted', throttleRemainingMs: throttleRemainingMs() };
+  }
+  const remaining = throttleRemainingMs();
+  if (remaining > 0 && !bypassThrottle) {
+    return { status: 'skipped_throttled', throttleRemainingMs: remaining };
+  }
+  lastPushAt = Date.now();
+  lastPushAtForDebug = lastPushAt;
 
   sendNtfy({
     title: '宝宝哭了',
@@ -75,6 +103,40 @@ export function pushCry() {
     tags: ['baby', 'rotating_light'],
     priority: NTFY_PRIORITY,
   });
+  return { status: 'sent' };
+}
+
+/** 调试台快照：ntfy 运行态（脱敏——绝不返回 topic/token/url 真实值） */
+export function getNotifyDebugState() {
+  const pending = offlineConfirmTimer !== null;
+  return {
+    enabled: NTFY_ENABLED,
+    configured: Boolean(NTFY_TOPIC),
+    throttleRemainingMs: throttleRemainingMs(),
+    offlineConfirmPending: pending,
+    offlineConfirmRemainingMs: pending
+      ? Math.max(0, getOfflineConfirmMs() - (Date.now() - offlineConfirmStartAt))
+      : 0,
+    lastPushResult,
+    lastPushAt: lastPushAtForDebug,
+    offlineConfirmMs: getOfflineConfirmMs(),
+  };
+}
+
+/** 调试台：清零哭声节流与离线看门狗状态（含取消未确认的离线定时器） */
+export function resetNotifyThrottles() {
+  lastPushAt = 0;
+  lastPushAtForDebug = 0;
+  if (offlineConfirmTimer) {
+    clearTimeout(offlineConfirmTimer);
+    offlineConfirmTimer = null;
+  }
+  offlinePushed = false;
+}
+
+/** 调试台：临时覆盖离线确认窗口（如 60s → 3s 快速验证离线/恢复推送）；null 恢复默认 */
+export function setOfflineConfirmOverride(ms = null) {
+  offlineConfirmOverrideMs = typeof ms === 'number' && ms >= 0 ? ms : null;
 }
 
 /**
@@ -85,6 +147,7 @@ export function pushCry() {
 export function deviceWentOffline(isStillOffline) {
   if (!enabled()) return;
   if (offlineConfirmTimer) return;
+  offlineConfirmStartAt = Date.now();
   offlineConfirmTimer = setTimeout(() => {
     offlineConfirmTimer = null;
     if (!isStillOffline()) return;
@@ -95,7 +158,7 @@ export function deviceWentOffline(isStillOffline) {
       tags: ['baby', 'warning'],
       priority: NTFY_PRIORITY,
     });
-  }, OFFLINE_CONFIRM_MS);
+  }, getOfflineConfirmMs());
 }
 
 /** 设备恢复上线：取消未确认的看门狗；仅当离线推送真发过才发恢复通知（短瞬断不发） */

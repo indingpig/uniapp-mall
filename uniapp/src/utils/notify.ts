@@ -16,9 +16,25 @@
  */
 
 import { CACHE_KEY } from '@/constants/cache';
+import { incrementDebugNotify, isDebugMode } from '@/utils/debugMode';
 
 /** 通知节流窗口：哭声状态可能 noise→cry 反复抖动，60s 内不重复打扰 */
 const THROTTLE_MS = 60 * 1000;
+
+/**
+ * 服务端调试台随 statusChange 下发的 debug 标记（方案 §5.2）。
+ * 仅当本机调试模式开启时生效；否则整个参数被忽略，行为与现网一致。
+ */
+export interface CryDebugOptions {
+  /** 调试序号：通知标题显示 [调试 #N] */
+  seq?: number;
+  /** 跳过 60s 节流（连发压测用） */
+  bypassThrottle?: boolean;
+  /** 允许前台也弹系统通知（默认前台静默，靠页面铃声/状态卡） */
+  allowForeground?: boolean;
+  /** false = cover 覆盖上一条；true = 通知栏堆叠多条 */
+  stackNotify?: boolean;
+}
 
 let appForeground = true;
 let lastCryNotifyAt = 0;
@@ -149,9 +165,16 @@ export async function ensureNotificationEnabled(): Promise<boolean> {
 
 /**
  * 哭声后台通知（含节流与双开关判定）。在状态转换进入 crying 的瞬间调用一次。
+ * @param debug 服务端调试标记；仅本机调试模式开启时生效，
+ *   非调试模式下被完全忽略——前台拦截 / 授权 / 双开关 / 60s 节流 / cover
+ *   覆盖全部与现网行为一致
  */
-export function maybeNotifyCry(): void {
-  if (appForeground)
+export function maybeNotifyCry(debug?: CryDebugOptions): void {
+  // 调试通路：仅显式开启调试模式才放行服务端标记
+  const dbg = isDebugMode.value ? debug : undefined;
+  const bypass = dbg?.bypassThrottle === true;
+
+  if (appForeground && dbg?.allowForeground !== true)
     return;
   if (!isNotificationAuthorized())
     return;
@@ -162,18 +185,20 @@ export function maybeNotifyCry(): void {
     return;
 
   const now = Date.now();
-  if (now - lastCryNotifyAt < THROTTLE_MS)
+  if (!bypass && now - lastCryNotifyAt < THROTTLE_MS)
     return;
   lastCryNotifyAt = now;
 
   // #ifdef APP-PLUS
   try {
     uni.createPushMessage({
-      title: '宝宝哭了',
+      title: dbg?.seq ? `[调试 #${dbg.seq}] 宝宝哭了` : '宝宝哭了',
       content: '检测到哭声，点开看看宝宝的状态',
       payload: { type: 'cry' },
-      cover: true, // 覆盖上一条，避免通知栏堆积
+      cover: !dbg?.stackNotify, // 默认覆盖上一条，调试堆叠模式才并行多条
     });
+    if (dbg)
+      incrementDebugNotify();
   }
   catch (e) {
     console.warn('[notify] createPushMessage failed', e);

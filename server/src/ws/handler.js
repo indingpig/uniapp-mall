@@ -1,6 +1,7 @@
 import { WebSocketServer } from 'ws';
 import { STATUS } from '../services/detector.js';
 import { deviceCameBack, deviceWentOffline, pushCry } from '../services/notify.js';
+import { isDebugOverrideActive, recordDebugEvent } from '../services/debugEngine.js';
 import {
   AUTH_MODE,
   extractDeviceTokenFromRequest,
@@ -12,6 +13,7 @@ const clients = new Set();
 let esp32Client = null;           // 设备连接 (单设备)
 let deviceListening = false;      // 设备真实监听状态 (listenState 回执驱动)
 let lastInference = null;         // { label, ts } 设备最新识别结果, 附到 audio 上喂 detector
+let clientSeq = 0;                // 连接自增 id（调试台在线列表展示用）
 
 // 设备指令白名单 (2026-11-30): cmd 透传前校验，拒绝任意指令注入设备。
 // 红线：ota_update 绝不入此白名单——升级只认 /api/baby/ota/trigger（owner +
@@ -110,11 +112,18 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     }
   });
 
-  detector.on('statusChange', ({ from, to, timestamp }) => {
-    broadcast({ type: 'statusChange', from, to, timestamp });
+  detector.on('statusChange', ({ from, to, timestamp, debug }) => {
+    // debug 字段仅调试链路携带，正常业务广播结构保持向后兼容（方案 §4.1）
+    broadcast({ type: 'statusChange', from, to, timestamp, ...(debug ? { debug } : {}) });
     // ntfy 兜底推送（App 被杀后仍能收到系统通知）；App 内本地通知由 App 进程
-    // 自己在收到广播后触发，两条链路互不依赖
-    if (to === STATUS.CRYING) pushCry();
+    // 自己在收到广播后触发，两条链路互不依赖。
+    // 调试链路 bypassThrottle=true 时跳过 60s 节流（连发压测用）
+    if (to === STATUS.CRYING) {
+      const result = pushCry({ bypassThrottle: !!debug?.bypassThrottle });
+      if (debug) {
+        recordDebugEvent('push', `ntfy 哭声推送 → ${result.status}${result.throttleRemainingMs != null && result.status === 'skipped_throttled' ? `（冷却剩余 ${Math.ceil(result.throttleRemainingMs / 1000)}s）` : ''}`, result);
+      }
+    }
     // 失联看门狗: 持续离线超过确认窗口才推（瞬断不打扰），恢复补发一次
     if (to === STATUS.OFFLINE) {
       deviceWentOffline(() => detector.status === STATUS.OFFLINE);
@@ -124,9 +133,12 @@ export function createWSServer(server, detector, dataStore, familyStore) {
   });
 
   // 事件层「有动静」(规范 6/T-07): 睡眠中的短暂声响, 不改主状态——
-  // 落库存为独立事件, /api/history 随 records 一并返回, 时间线单条呈现
-  detector.on('noise', ({ timestamp }) => {
-    dataStore.addEvent('noise', timestamp);
+  // 落库存为独立事件, /api/history 随 records 一并返回, 时间线单条呈现。
+  // 真实路径（feed 判定）恒落库；调试模拟路径默认与历史库隔离，显式声明才写
+  detector.on('noise', ({ timestamp, recordHistory }) => {
+    if (recordHistory !== false) {
+      dataStore.addEvent('noise', timestamp);
+    }
   });
 
   wss.on('connection', (ws, req, familyRole, authToken) => {
@@ -138,6 +150,9 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     // AUTH_MODE=off 时 familyRole = 'device' | 'guest'，其余为 familyStore 角色。
 
     clients.add(ws);
+    // 调试台在线列表标识（内存自增 id + 接入时刻，不落盘）
+    ws.clientId = ++clientSeq;
+    ws.connectedAt = Date.now();
     // 会话内存标记（v1.1.38 审查修复）：改密/登出吊销 familyStore 里的 token 后，
     // 据此把已建立的连接一并踢断。仅存本进程内存，绝不打印到日志或落盘
     ws.authToken = clientType === 'app' ? authToken : null;
@@ -175,6 +190,11 @@ export function createWSServer(server, detector, dataStore, familyStore) {
         }
 
         if (msg.type === 'audio' && clientType === 'esp32') {
+          // 调试接管期间暂停真实帧喂入：真实低音量样本 0.5s 内就会把模拟状态
+          // 冲掉（滑动窗口判定），接管解除后自动恢复（方案 §4.1）
+          if (isDebugOverrideActive()) {
+            return;
+          }
           // ESP32 发来的数据: { type: 'audio', rms: number, peak: number }
           // 附带最近一次设备端模型识别结果 (有监听才产生, 过期视为无)
           const label = lastInference && Date.now() - lastInference.ts < LABEL_FRESH_MS
@@ -344,6 +364,40 @@ export function getOnlineCount() {
  *  而 OTA 指令只能经 WS 下发，以连接为准才不会对着空气发指令 */
 export function isEsp32Connected() {
   return !!(esp32Client && esp32Client.readyState === esp32Client.OPEN);
+}
+
+/* ===== 调试台辅助（方案 §4.1，仅调试链路调用，返回值均脱敏）===== */
+
+/** 当前连接摘要列表（不含 token 等任何凭据） */
+export function getDebugClients() {
+  const list = [];
+  for (const ws of clients) {
+    list.push({
+      id: ws.clientId,
+      clientType: ws === esp32Client ? 'esp32' : 'app',
+      role: ws.authRole,
+      connectedAt: ws.connectedAt,
+      isAlive: ws.isAlive,
+    });
+  }
+  return list;
+}
+
+/** 调试引擎心跳帧广播（只发 App 客户端，结构与真实 volume 帧一致） */
+export function broadcastDebugVolume(frame) {
+  broadcastToApps({ type: 'volume', ...frame });
+}
+
+/** 调试监听态广播：同步模块级真值（晚入 App 的 init 才不会拿到过期开关），
+ *  设备真实 listenState 回执到达时自动覆盖回真值 */
+export function broadcastDebugListenState(listening) {
+  deviceListening = !!listening;
+  broadcastToApps({ type: 'listenState', listening: deviceListening });
+}
+
+/** 当前监听态（调试台快照用） */
+export function getDeviceListening() {
+  return deviceListening;
 }
 
 /** 供 REST 接口向在线设备下发控制指令（仅白名单内）；返回是否发送成功 */

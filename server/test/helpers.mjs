@@ -55,6 +55,8 @@ export function spawnServer({ port, dataDir, env = {} }) {
       DEVICE_TOKEN,
       TZ: 'UTC',
       FAMILY_DATA_FILE: join(dataDir, 'family.json'),
+      // 采样历史库同走临时目录，测试绝不写真实 data/babycry.db
+      BABYCRY_DB_FILE: join(dataDir, 'babycry.db'),
       // 契约用例默认关限流（限流行为由 rate-limit.test.mjs 用小阈值专项覆盖）
       AUTH_RATE_LIMIT_MAX: '0',
       AUTH_RATE_LIMIT_IP_MAX: '0',

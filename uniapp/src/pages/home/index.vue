@@ -17,6 +17,7 @@ import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useBatteryWhitelistPrompt } from '@/hooks/useBatteryWhitelistPrompt';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
 import { fmtDateKey } from '@/utils/babyEvents';
+import { debugDiag, isDebugMode, setDebugMode } from '@/utils/debugMode';
 import {
   extractJoinCode,
   familyErrorMessage,
@@ -47,6 +48,37 @@ const isGuest = computed(() => familyRole.value === 'none');
 /* ------------------------------------------------------------------ */
 
 const { status, volume, device, durationSec, listening, refresh, reconnect, ensureAlive, sendCmd } = useBabyMonitor();
+
+/* ------------------------------------------------------------------ */
+/*  调试诊断条（方案 §5.4）：仅调试模式渲染，显示 WS 活性/末帧耗时/通知数  */
+/* ------------------------------------------------------------------ */
+
+/** 末帧耗时文案（秒）；每秒本地跳动，-1 = 尚未收到任何帧 */
+const debugLastMsgSec = ref(-1);
+let debugTickTimer: ReturnType<typeof setInterval> | null = null;
+
+function debugTick() {
+  debugLastMsgSec.value = debugDiag.value.lastMsgAt > 0
+    ? Math.floor((Date.now() - debugDiag.value.lastMsgAt) / 1000)
+    : -1;
+}
+
+watch(isDebugMode, (v) => {
+  if (v) {
+    debugTick();
+    if (!debugTickTimer)
+      debugTickTimer = setInterval(debugTick, 1000);
+  }
+  else if (debugTickTimer) {
+    clearInterval(debugTickTimer);
+    debugTickTimer = null;
+  }
+}, { immediate: true });
+
+/** 点击诊断条快速关闭调试模式 */
+function closeDebugMode() {
+  setDebugMode(false);
+}
 
 /* ------------------------------------------------------------------ */
 /*  本地数据                                                            */
@@ -677,6 +709,11 @@ onBeforeUnmount(() => {
     clearInterval(offlineTimer);
     offlineTimer = null;
   }
+  // 调试诊断条秒表（reLaunch 卸载页面时防定时器泄漏）
+  if (debugTickTimer) {
+    clearInterval(debugTickTimer);
+    debugTickTimer = null;
+  }
 });
 </script>
 
@@ -698,6 +735,13 @@ onBeforeUnmount(() => {
             <view v-if="hasUnreadBell" class="bell__dot rounded-full bg-coral absolute" />
           </view>
         </view>
+      </view>
+
+      <!-- 调试诊断条（仅调试模式且登录态渲染，点击快速关闭）：WS 活性 / 末帧耗时 / 调试通知数。
+           未登录首屏有自己的吸顶 guest-header，诊断条若渲染会贴顶钻入状态栏 -->
+      <view v-if="isDebugMode && !isGuest" class="debug-bar rounded-lg" @tap="closeDebugMode">
+        <text class="debug-bar__text">DEBUG · WS{{ debugDiag.wsConnected ? '在线' : '断开' }} · 末帧 {{ debugLastMsgSec < 0 ? '—' : `${debugLastMsgSec}s 前` }} · 通知 #{{ debugDiag.debugNotifyCount }}</text>
+        <text class="debug-bar__close">✕</text>
       </view>
 
       <!-- ========= 未登录首屏（设计板 24）：冷启动 role==='none' 整页替换 ========= -->
@@ -1215,6 +1259,27 @@ page {
   &__greeting {
     font-size: 52rpx;
     letter-spacing: 1rpx;
+  }
+}
+
+// 调试诊断条（仅调试模式渲染）：半透明紧凑条，不随内容吸顶
+.debug-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10rpx 20rpx;
+  background: rgba($color-amber, 0.16); // 琥珀低透明度底，与常规状态条区分
+  border: 1px solid rgba($color-amber, 0.45);
+
+  &__text,
+  &__close {
+    font-size: 22rpx;
+    font-family: monospace;
+    color: $color-amber-ink;
+  }
+
+  &__close {
+    padding-left: 16rpx;
   }
 }
 
