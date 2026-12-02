@@ -13,10 +13,15 @@
  * 触发链路：useBabyMonitor 收到进入 crying 的状态转换 → maybeNotifyCry() →
  * App 在后台 + 「哭声提醒」「推送通知」双开 + 距上次通知超过节流窗口才发。
  * 前台时不发系统通知（页面内铃声/状态卡已经承担提醒职责）。
+ *
+ * 单一通知源（2026-12-02 原生壳 WS 秒级推送方案）：Android 保活运行且壳 WS
+ * 在线时本模块整体让权——告警由原生层（uts-keepalive 前台服务）负责，本模块
+ * 只在壳缺失/未连接/非 Android 端兜底。
  */
 
 import { CACHE_KEY } from '@/constants/cache';
 import { incrementDebugNotify, isDebugMode } from '@/utils/debugMode';
+import { isKeepAliveRunning, isKeepAliveWsConnected } from '@/utils/keepalive';
 
 /** 通知节流窗口：哭声状态可能 noise→cry 反复抖动，60s 内不重复打扰 */
 const THROTTLE_MS = 60 * 1000;
@@ -170,6 +175,12 @@ export async function ensureNotificationEnabled(): Promise<boolean> {
  *   覆盖全部与现网行为一致
  */
 export function maybeNotifyCry(debug?: CryDebugOptions): void {
+  // 原生壳让权（方案-原生壳WebSocket秒级推送 §2.3 防双响）：Android 保活运行
+  // 且壳 WS 在线时，告警由原生层单一来源负责（壳侧自带前台门控/总闸/节流四重
+  // 门控与调试堆叠），JS 直接 return。壳不在/未连接/非 Android 端走原逻辑兜底
+  if (isKeepAliveRunning() && isKeepAliveWsConnected())
+    return;
+
   // 调试通路：仅显式开启调试模式才放行服务端标记
   const dbg = isDebugMode.value ? debug : undefined;
   const bypass = dbg?.bypassThrottle === true;
