@@ -32,6 +32,8 @@ export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}
       iconColor: meta.iconColor,
       durationSec: detector.getDurationSec(),
       isOnline: detector.status !== 'offline',
+      // 设备级哭声提醒总闸（v1.1.38）：KeepAliveService 壳轮询的原生告警门控只读消费
+      cryAlertEnabled: familyStore ? familyStore.getDeviceSettings().cryAlertEnabled : true,
     });
   });
 
