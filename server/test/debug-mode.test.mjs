@@ -41,10 +41,11 @@ const debugPost = (base, path, data, token) => requestJson(base, path, {
   body: JSON.stringify(data ?? {}),
 });
 
-/** 打开常驻 App WS 连接并收集消息（联调 statusChange 广播用） */
-function openAppWs(port, ftoken) {
+/** 打开常驻 App WS 连接并收集消息（联调 statusChange 广播用；extraQuery 追加
+ *  mode=alert 等查询参数，验证告警精简通道时传 '&mode=alert'） */
+function openAppWs(port, ftoken, extraQuery = '') {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?ftoken=${encodeURIComponent(ftoken)}`);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?ftoken=${encodeURIComponent(ftoken)}${extraQuery}`);
     const messages = [];
     ws.on('message', (raw) => {
       try {
@@ -303,6 +304,59 @@ describe('debug console full flow', () => {
     }
   });
 
+  it('延迟哭声不被上一轮到期回调取消：立即哭声后马上点延迟 → 两声都触发', async () => {
+    const { ws, messages } = await openAppWs(new URL(server.base).port, ownerToken);
+    try {
+      // 第 1 声立即哭（2s 后自动恢复）；紧接着点「延迟 3s」预设。
+      // 未修复时：第 1 声在 t+2s 的到期回调 clearTimers() 会吞掉 t+3s 的定时哭声
+      let r = await debugPost(server.base, '/api/debug/simulate/cry', { durationSec: 2 }, ownerToken);
+      assert.equal(r.status, 200);
+      r = await debugPost(server.base, '/api/debug/simulate/cry', { durationSec: 1, delaySec: 3 }, ownerToken);
+      assert.equal(r.status, 200);
+      const ok = await waitFor(() => {
+        const cries = messages.filter(m => m.type === 'statusChange' && m.to === 'crying' && m.debug);
+        return cries.length >= 2;
+      }, { timeoutMs: 8000 });
+      assert.ok(ok, '延迟哭声应在旧锁到期后仍正常触发');
+      const cries = messages.filter(m => m.type === 'statusChange' && m.to === 'crying' && m.debug);
+      assert.ok(cries[1].debug.seq > cries[0].debug.seq, '第二声 debug.seq 应递增');
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('alert 精简通道：壳连接收 init/statusChange、不收 volume，调试台标记 app-shell', async () => {
+    const port = new URL(server.base).port;
+    // 壳连接（mode=alert）与常规 App 连接各开一条，对比帧过滤行为
+    const shell = await openAppWs(port, ownerToken, '&mode=alert');
+    const app = await openAppWs(port, ownerToken);
+    try {
+      await new Promise(res => setTimeout(res, 300));
+      const state = await requestJson(server.base, '/api/debug/state', { headers: debugHeaders(ownerToken) });
+      assert.equal(state.status, 200);
+      const { clients } = state.body.data;
+      assert.ok(clients.some(c => c.clientType === 'app-shell'), '调试台应出现 app-shell 客户端');
+      assert.ok(clients.some(c => c.clientType === 'app'), '常规 app 标记不受影响');
+
+      // 高频 volume 帧：壳不收、常规 App 照常收
+      const r = await debugPost(server.base, '/api/debug/simulate/volume', { rms: 250 }, ownerToken);
+      assert.equal(r.status, 200);
+      await new Promise(res => setTimeout(res, 500));
+      assert.ok(!shell.messages.some(m => m.type === 'volume'), '壳连接不得收到 volume 高频帧');
+      assert.ok(app.messages.some(m => m.type === 'volume'), '常规 App 仍应收到 volume');
+
+      // 哭声 statusChange：壳必收（原生壳秒级告警的唯一数据源）；init 建连即发
+      const r2 = await debugPost(server.base, '/api/debug/simulate/cry', { durationSec: 1 }, ownerToken);
+      assert.equal(r2.status, 200);
+      const ok = await waitFor(() => shell.messages.some(m => m.type === 'statusChange' && m.to === 'crying'));
+      assert.ok(ok, '壳连接应收到 statusChange(crying)');
+      assert.ok(shell.messages.some(m => m.type === 'init'), '壳连接应收到 init 帧');
+    } finally {
+      shell.ws.close();
+      app.ws.close();
+    }
+  });
+
   it('多状态切换 / 噪音 / 音量帧 / 监听态 / 释放接管', async () => {
     const stateOf = async () => (await requestJson(server.base, '/api/debug/state', { headers: debugHeaders(ownerToken) })).body.data;
 
@@ -474,20 +528,33 @@ describe('debug notify throttle & release semantics', () => {
   };
 
   it('关闭 bypassThrottle 连发 2 次哭声：第 2 次必须撞冷却（换锁不得清零）', async () => {
-    // 第 1 次：正常投递（黑洞地址同步返回 sent，节流戳记已完成）
+    // push 事件流两类来源：handler 的 dispatch 事件（summary「ntfy 哭声推送 → …」）
+    // 与 notify.js 的异步投递结果事件（summary「ntfy 投递…」，2026-12-02 新增）
+    const pushEvents = () => stateOf().then(s => s.recentEvents.filter(e => e.kind === 'push'));
+    const dispatchEvents = async () =>
+      (await pushEvents()).filter(e => e.summary.startsWith('ntfy 哭声推送'));
+
+    // 第 1 次：正常投递（黑洞地址同步返回 sent，节流戳记在 dispatch 前同步完成）
     let r = await debugPost(server.base, '/api/debug/simulate/cry', { durationSec: 1, bypassThrottle: false }, ownerToken);
     assert.equal(r.status, 200);
     let state = await stateOf();
     assert.ok(state.ntfy.throttleRemainingMs > 0, '第 1 次哭声后应进入 60s 节流');
-    const pushEvents = () => stateOf().then(s => s.recentEvents.filter(e => e.kind === 'push'));
-    assert.equal((await pushEvents()).at(-1)?.detail?.status, 'sent');
+    assert.equal((await dispatchEvents()).at(-1)?.detail?.status, 'sent');
+    // 异步投递结果也应写回事件总线（黑洞地址 → error），SSE 日志完整可观测
+    let deliveryRecorded = false;
+    for (let i = 0; i < 30 && !deliveryRecorded; i++) {
+      const pushes = await pushEvents();
+      deliveryRecorded = pushes.some(e => e.summary.startsWith('ntfy 投递'));
+      if (!deliveryRecorded) await new Promise(res => setTimeout(res, 100));
+    }
+    assert.ok(deliveryRecorded, '异步投递结果应写回调试事件总线');
 
     // 第 2 次（此刻换锁路径会经过 releaseOverride）：冷却必须仍在
     r = await debugPost(server.base, '/api/debug/simulate/cry', { durationSec: 1, bypassThrottle: false }, ownerToken);
     assert.equal(r.status, 200);
     await new Promise(res => setTimeout(res, 200));
-    const pushes = await pushEvents();
-    assert.equal(pushes.at(-1)?.detail?.status, 'skipped_throttled', '第 2 次哭声应被 60s 节流拦截');
+    const dispatches = await dispatchEvents();
+    assert.equal(dispatches.at(-1)?.detail?.status, 'skipped_throttled', '第 2 次哭声应被 60s 节流拦截');
     state = await stateOf();
     assert.ok(state.ntfy.throttleRemainingMs > 0, '节流冷却不得被换锁清零');
   });
