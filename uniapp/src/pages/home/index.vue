@@ -29,7 +29,7 @@ import {
   useFamilyRole,
 } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
-import { ensureKeepAliveSynced } from '@/utils/keepalive';
+import { ensureKeepAliveSynced, getKeepAliveWsState } from '@/utils/keepalive';
 import { isValidServerUrl, resolveServerUrl } from '@/utils/server';
 import { hasLocalPairing, storage } from '@/utils/storage';
 
@@ -55,12 +55,17 @@ const { status, volume, device, durationSec, listening, refresh, reconnect, ensu
 
 /** 末帧耗时文案（秒）；每秒本地跳动，-1 = 尚未收到任何帧 */
 const debugLastMsgSec = ref(-1);
+/** 原生壳 WS 连接态文案（0=断开 1=连接中 2=在线 3=凭据失效） */
+const shellWsText = ref('断开');
 let debugTickTimer: ReturnType<typeof setInterval> | null = null;
+
+const SHELL_WS_TEXTS = ['断开', '连接中', '在线', '凭据失效'] as const;
 
 function debugTick() {
   debugLastMsgSec.value = debugDiag.value.lastMsgAt > 0
     ? Math.floor((Date.now() - debugDiag.value.lastMsgAt) / 1000)
     : -1;
+  shellWsText.value = SHELL_WS_TEXTS[getKeepAliveWsState()] ?? '断开';
 }
 
 watch(isDebugMode, (v) => {
@@ -737,10 +742,10 @@ onBeforeUnmount(() => {
         </view>
       </view>
 
-      <!-- 调试诊断条（仅调试模式且登录态渲染，点击快速关闭）：WS 活性 / 末帧耗时 / 调试通知数。
+      <!-- 调试诊断条（仅调试模式且登录态渲染，点击快速关闭）：WS 活性 / 壳连接态 / 末帧耗时 / 调试通知数。
            未登录首屏有自己的吸顶 guest-header，诊断条若渲染会贴顶钻入状态栏 -->
       <view v-if="isDebugMode && !isGuest" class="debug-bar rounded-lg" @tap="closeDebugMode">
-        <text class="debug-bar__text">DEBUG · WS{{ debugDiag.wsConnected ? '在线' : '断开' }} · 末帧 {{ debugLastMsgSec < 0 ? '—' : `${debugLastMsgSec}s 前` }} · 通知 #{{ debugDiag.debugNotifyCount }}</text>
+        <text class="debug-bar__text">DEBUG · WS{{ debugDiag.wsConnected ? '在线' : '断开' }} · 壳{{ shellWsText }} · 末帧 {{ debugLastMsgSec < 0 ? '—' : `${debugLastMsgSec}s 前` }} · 通知 #{{ debugDiag.debugNotifyCount }}</text>
         <text class="debug-bar__close">✕</text>
       </view>
 
