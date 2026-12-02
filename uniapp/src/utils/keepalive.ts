@@ -13,7 +13,7 @@
  */
 
 // #ifdef APP-PLUS
-import { heartbeat, isRunning, start, stop, updateConfig } from '@/uni_modules/uts-keepalive';
+import { getWsState, heartbeat, isRunning, setDebugMode, setForeground, start, stop, updateConfig } from '@/uni_modules/uts-keepalive';
 // #endif
 import { getFamilyMember, getFamilyOwner } from '@/utils/family';
 import { loadMonitorSettings } from '@/utils/monitorSettings';
@@ -156,6 +156,58 @@ export function isKeepAliveRunning(): boolean {
   // #ifndef APP-PLUS
   return false;
   // #endif
+}
+
+/**
+ * App 前后台同步（方案-原生壳WebSocket秒级推送 §2.3）：App.vue onShow/onHide
+ * 调用。前台时原生壳默认不弹告警（页面 UI 已呈现哭声态），退后台即放行。
+ */
+export function setKeepAliveForeground(fg: boolean): void {
+  // #ifdef APP-PLUS
+  try {
+    setForeground(fg);
+  }
+  catch (e) {
+    console.warn('[keepalive] 前后台同步失败:', e);
+  }
+  // #endif
+}
+
+/**
+ * 本机调试模式同步（与 debugMode 开关一致）：放行原生壳的前台告警与 60s 节流，
+ * 配合 /debug 调试台连发压测。纯内存态，进程重启归零。
+ */
+export function setKeepAliveDebugMode(v: boolean): void {
+  // #ifdef APP-PLUS
+  try {
+    setDebugMode(v);
+  }
+  catch (e) {
+    console.warn('[keepalive] 调试模式同步失败:', e);
+  }
+  // #endif
+}
+
+/**
+ * 原生壳 WS 连接态：0=断开 / 1=连接中 / 2=已连接 / 3=凭据失效。
+ * 首页调试诊断条与后台守护页的「实时连接」行展示用。
+ */
+export function getKeepAliveWsState(): number {
+  // #ifdef APP-PLUS
+  try {
+    return getWsState();
+  }
+  catch { return 0; }
+  // #endif
+
+  // #ifndef APP-PLUS
+  return 0;
+  // #endif
+}
+
+/** 原生壳 WS 是否在线（notify.ts 防双响让权判定：在线时告警由原生层单一来源负责） */
+export function isKeepAliveWsConnected(): boolean {
+  return getKeepAliveWsState() === 2;
 }
 
 /** 收集壳轮询配置：REST 基址 + 家庭 token（member 优先，family.ts:109 同款）+ 本机推送开关 */
