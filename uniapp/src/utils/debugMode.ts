@@ -11,6 +11,7 @@
  */
 
 import { ref } from 'vue';
+import { setKeepAliveDebugMode } from '@/utils/keepalive';
 
 /** 调试模式总开关（默认关闭，重启自动关闭） */
 export const isDebugMode = ref(false);
@@ -34,6 +35,9 @@ export const debugDiag = ref<DebugDiag>({
 
 export function setDebugMode(v: boolean) {
   isDebugMode.value = v;
+  // 同步原生壳（方案-原生壳WebSocket秒级推送 §2.3）：放行壳侧前台告警与 60s
+  // 节流，/debug 连发压测时 JS 已让权、由壳堆叠 [调试 #N] 通知
+  setKeepAliveDebugMode(v);
   if (!v) {
     // 关闭时清零通知计数，诊断条下次出现从 0 开始
     debugDiag.value.debugNotifyCount = 0;
