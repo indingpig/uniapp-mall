@@ -4,17 +4,28 @@
  *
  * API（全部无回调，结果经轮询/通知承载——顶层导出禁 lambda 参数铁律）：
  * - start(serverUrl, familyToken, pushNotify)：启动前台服务并写壳连接配置
- *   （幂等：服务已运行时刷新配置并立即用新凭据重连）
+ *   （幂等：服务已运行时 ACTION_START 重投递刷新配置并立即用新凭据重连）
  * - updateConfig(serverUrl, familyToken, pushNotify)：仅刷新壳连接配置，
  *   不强启/不停服务；凭据变化时立即断旧连新（不再等 30s 体检周期）
  * - stop()：停止前台服务并关闭开机自启门控
  * - heartbeat()：JS 活性上报（诊断兼容保留，时间戳仅供 adb 排障读取）
- * - isRunning()：前台服务是否在运行（被强杀后不会自动回落）
- * - setForeground(fg)：App 前后台切换同步（纯内存态；前台默认不弹告警）
- * - setDebugMode(enabled)：本机调试模式同步（放行前台通知与 60s 节流，纯内存态）
+ * - isRunning()：前台服务真实存活判定（ActivityManager 查 :keepalive 进程 +
+ *   状态文件 PID 核对，被强杀立刻回落；start() 后 1500ms 宽限窗口防 UI 闪断）
+ * - setForeground(fg)：App 前后台切换同步（缓存 + 广播下行；前台默认不弹告警）
+ * - setDebugMode(enabled)：本机调试模式同步（放行前台通知与 60s 节流）
  * - getWsState()：原生 WS 连接态 0=断开 / 1=连接中 / 2=已连接 / 3=凭据失效
+ *   （跨进程只读，不走宽限：壳未真正连上前如实返回 0，notify 让权 fail-safe）
  *
  * Android 实现（utssdk/app-android/）：
+ * - `:keepalive` 独立轻进程（2026-12-03 方案-uts-keepalive独立进程与防杀优化.md）：
+ *   Service/BootReceiver/ReviveReceiver/JobService 全部跑在独立进程（~15MB，
+ *   无 WebView），低内存 LMK 回收不再连坐原生壳 WS；跨进程零 AIDL——下行走
+ *   同包显式广播/Intent（start extras / Ctrl 广播，动态 CtrlReceiver 接收），
+ *   上行走原子状态文件 keepalive_state.txt（{pid,wsState,at}，tmp+rename）+
+ *   ActivityManager 查活；启停总开关 = 哨兵文件 keepalive_enabled.flag（主进程
+ *   同步增删，消除 stopService 与异步广播写开关的竞态；快启快停由服务
+ *   onCreate 最小化初始化 + onStartCommand 首行自查 stopSelf 双防线兜底）；
+ *   baby_keepalive SP 仅 :keepalive 进程独占读写（MODE_MULTI_PROCESS 已废弃）
  * - KeepAliveService 前台服务：IMPORTANCE_MIN 常驻通知 + PARTIAL_WAKE_LOCK +
  *   START_STICKY，类型为 connectedDevice（不受 Android 15 dataSync 6 小时超时
  *   限制，且允许从 BOOT_COMPLETED 启动）
@@ -30,10 +41,17 @@
  *   [调试 #N] 标题与独立通知 ID 堆叠；离开 crying 自动 cancel
  * - 常驻通知三态：active（实时在线）/ reconnecting（网络重连中）/
  *   interrupted（未登录或凭据失效），由原生 WS 连接态事件驱动
- * - BootReceiver：开机/应用更新后拉起服务（受 SharedPreferences 开关门控），
- *   凭据来自 SP，不打开 App 也能直接进入秒级推送
- * - AndroidManifest.xml 声明 service/receiver 与所需权限（含 ACCESS_NETWORK_STATE），
- *   云打包/自定义基座时合并进 APK
+ * - BootReceiver：开机/应用更新后拉起服务（哨兵文件门控），凭据来自 SP，
+ *   不打开 App 也能直接进入秒级推送
+ * - 防杀自救：onTaskRemoved 经 AlarmManager 预约 1.5s 后 KeepAliveReviveReceiver
+ *   拉回（非强停划卡）；KeepAliveJobService 15 分钟周期巡检（setPersisted 跨
+ *   重启），哨兵在而服务未活即拉回——三处后台拉活收口 safeStartKeepAliveService，
+ *   统一捕获 API 31+ 后台启 FGS 的 ForegroundServiceStartNotAllowedException，
+ *   受限机型静默降级不崩溃（强停 stopped=true 场景客户端无解，由阶段二 HMS
+ *   Push 系统通道兜底，见方案-uts-keepalive独立进程与防杀优化.md）
+ * - AndroidManifest.xml 声明 service/receiver（均 android:process=":keepalive"）
+ *   与所需权限（含 ACCESS_NETWORK_STATE、RECEIVE_BOOT_COMPLETED），云打包/
+ *   自定义基座时合并进 APK
  * iOS（utssdk/app-ios/）：无前台服务概念，空桩——App 切后台自然挂起，
  *   系统级提醒由 server 端 ntfy 兜底推送承担（server/src/services/notify.js）。
  *
