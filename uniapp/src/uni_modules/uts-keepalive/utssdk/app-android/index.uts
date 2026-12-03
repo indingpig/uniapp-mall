@@ -41,10 +41,40 @@
  *   Handler 串行在主线程执行（tick/网络回调/JS 线程的请求一律 post 回主线程）；
  *   监听回调在 OkHttp 线程做身份判定（webSocket != activeWs 即旧连接的迟到
  *   回调，精准忽略）——无全局抑制标记，无竞态卡死路径；
- * - BootReceiver：重启后拉起服务，凭据来自 SharedPreferences（token 无 TTL），
- *   不打开 App 也能直接进入秒级推送。
+ * - BootReceiver：重启后拉起服务（哨兵文件门控），凭据来自 SharedPreferences
+ *   （token 无 TTL），不打开 App 也能直接进入秒级推送。
  * 常驻通知三态：active（实时在线）/ reconnecting（网络重连中）/
  * interrupted（已中断），全部由原生 WS 连接态事件驱动。
+ *
+ * `:keepalive` 独立轻进程与跨进程通道（2026-12-03 方案-uts-keepalive独立进程与防杀优化.md）：
+ * - KeepAliveService / BootReceiver / KeepAliveReviveReceiver / KeepAliveJobService
+ *   全部跑在 :keepalive 独立进程（无 WebView/JS 引擎，内存 ~15MB）——低内存 LMK
+ *   回收不再连坐原生壳 WS，主进程崩溃/被杀不影响秒级推送；
+ * - 跨进程后内存完全隔离，指令下行全走同包显式 Intent/广播（零 AIDL）：
+ *   start = startForegroundService 携 ACTION_START 全量 extras；updateConfig /
+ *   setForeground / setDebugMode = 同包显式广播，由运行中的服务动态注册的
+ *   CtrlReceiver（Android 13+ RECEIVER_NOT_EXPORTED）即时接收——服务未跑时
+ *   广播自然 no-op，不误拉起已停服务；
+ * - 配置持久化：baby_keepalive SP 仅 :keepalive 进程独占读写（MODE_MULTI_PROCESS
+ *   已废弃，跨进程读写命中旧缓存）；启停总开关 = filesDir/keepalive_enabled.flag
+ *   哨兵文件（主进程 start/stop 同步增删），BootReceiver / onTaskRemoved /
+ *   ReviveReceiver / JobService / 服务自身全部以 flag.exists() 为拉活门控——
+ *   同步落盘零竞态；快启快停（startForegroundService 已入队后 stop）由服务
+ *   onCreate 最小化初始化 + onStartCommand 首行自查 stopSelf 双防线兜底；
+ * - 状态上行：服务经「写 tmp → renameTo」原子维护 filesDir/keepalive_state.txt
+ *   {pid, wsState, at}（初始化时首次落盘；每次 wsState 变化先更新原子变量再经
+ *   主线程 Handler 串行排队刷盘，现读最新值合并落盘，杜绝多线程并发写坏 tmp/
+ *   乱序覆盖；onDestroy 删）；主进程
+ *   isRunning() = ActivityManager 查 :keepalive 存活 PID + 状态文件 PID 核对
+ *   （被杀瞬间立刻回落 false，修复旧版内存标记假阳性；start() 后 1500ms 宽限
+ *   窗口内宽容返回 true，防设置页闪「已中断」）；getWsState() 不走宽限——壳未
+ *   真正连上前如实返回 0，notify.ts 让权判定 fail-safe；
+ * - 防杀自救：onTaskRemoved 经 AlarmManager.set 预约 1.5s 后 KeepAliveReviveReceiver
+ *   拉回；KeepAliveJobService 15 分钟周期巡检（setPersisted 跨重启），flag 在而
+ *   服务未活即 safeStartKeepAliveService——三处后台拉活收口该统一辅助函数，
+ *   捕获 API 31+ 后台启 FGS 的 ForegroundServiceStartNotAllowedException 与
+ *   ROM 限制异常，受限机型静默降级不崩溃；
+ * - 老版本升级兼容：升级后首次 onLaunch 走 startKeepAlive() 自动补建 flag。
  *
  * service/receiver 声明在插件的 AndroidManifest.xml（云打包合并），类名固定为
  * uts.sdk.modules.utsKeepalive.*（uni_modules 插件 ID 转驼峰规则），Intent 用
@@ -56,6 +86,16 @@ import Intent from 'android.content.Intent';
 import Context from 'android.content.Context';
 import IBinder from 'android.os.IBinder';
 import Build from 'android.os.Build';
+import ActivityManager from 'android.app.ActivityManager';
+import AlarmManager from 'android.app.AlarmManager';
+import SystemClock from 'android.os.SystemClock';
+import Process from 'android.os.Process';
+import JobScheduler from 'android.app.job.JobScheduler';
+import JobInfo from 'android.app.job.JobInfo';
+import JobService from 'android.app.job.JobService';
+import JobParameters from 'android.app.job.JobParameters';
+import ComponentName from 'android.content.ComponentName';
+import IntentFilter from 'android.content.IntentFilter';
 import PowerManager from 'android.os.PowerManager';
 /* 若本行编译报错，改为二进制名 'android.os.PowerManager$WakeLock' */
 import WakeLock from 'android.os.PowerManager.WakeLock';
@@ -77,6 +117,10 @@ import AudioAttributes from 'android.media.AudioAttributes';
 import RingtoneManager from 'android.media.RingtoneManager';
 import Uri from 'android.net.Uri';
 import System from 'java.lang.System';
+import File from 'java.io.File';
+import FileWriter from 'java.io.FileWriter';
+import FileReader from 'java.io.FileReader';
+import BufferedReader from 'java.io.BufferedReader';
 /* 原生 WS：okhttp 为基座内置重打包库（dc.squareup.* 命名空间），不得进 config.json
    （AGENTS.md 铁律：云端 bundleKotlin 的 classpath 只含基座自带 dc.*，原生 okhttp3.*
    会 Unresolved reference——2026-11-24 六连败根因）。org.json 为 Android 框架自带。 */
@@ -119,14 +163,46 @@ const ALERT_TEXT_FRESH = '检测到哭声，点开看看宝宝的状态';
 const ALERT_DEBUG_BASE_ID : Int = 2000;
 const ALERT_DEBUG_ID_SLOTS : Int = 50;
 
-/* SharedPreferences：跨进程存活，Service 被 START_STICKY 重建后仍能读到配置 */
+/* SharedPreferences：跨进程存活，Service 被 START_STICKY 重建后仍能读到配置。
+   仅 :keepalive 进程独占读写（MODE_MULTI_PROCESS 已废弃，跨进程读写命中旧缓存）；
+   主进程的 last_beat 诊断写独立到 baby_keepalive_js，两文件各自单写者 */
 const PREFS_NAME = 'baby_keepalive';
+const PREFS_NAME_JS = 'baby_keepalive_js';
 const KEY_LAST_BEAT = 'last_beat';
-const KEY_ENABLED = 'enabled';
-/* 壳连接配置（JS start()/updateConfig() 写入，BootReceiver 拉起的壳读取） */
+/* 壳连接配置（服务从 ACTION_START extras / Ctrl 广播落盘，BootReceiver 拉起时读取） */
 const KEY_SERVER_URL = 'server_url';
 const KEY_FAMILY_TOKEN = 'family_token';
 const KEY_PUSH_NOTIFY = 'push_notify';
+
+/* ---- 跨进程哨兵与状态文件（2026-12-03 独立进程方案 §2.1）---- */
+/* 启停总开关哨兵：主进程 start/stop 同步增删，全部拉活路径据此门控——
+   异步广播写 SP 会被「stopService 先于广播杀掉动态 receiver」的竞态写丢 */
+const FLAG_FILE_NAME = 'keepalive_enabled.flag';
+/* 服务状态上行文件：原子写（tmp → renameTo），主进程 isRunning/getWsState 只读 */
+const STATE_FILE_NAME = 'keepalive_state.txt';
+const STATE_TMP_NAME = 'keepalive_state.tmp';
+/* 主进程查活的目标进程名后缀（ActivityManager 精确匹配 + 状态文件 PID 核对） */
+const KEEPALIVE_PROCESS_SUFFIX = ':keepalive';
+
+/* 同包显式下行指令（零 AIDL；服务动态注册 CtrlReceiver 接收 CTRL/CTRL_STATE） */
+const ACTION_START = 'uts.sdk.modules.utsKeepalive.action.START';
+const ACTION_CTRL = 'uts.sdk.modules.utsKeepalive.action.CTRL';
+const ACTION_CTRL_STATE = 'uts.sdk.modules.utsKeepalive.action.CTRL_STATE';
+const ACTION_REVIVE = 'uts.sdk.modules.utsKeepalive.action.REVIVE';
+const EXTRA_SERVER_URL = 'serverUrl';
+const EXTRA_FAMILY_TOKEN = 'familyToken';
+const EXTRA_PUSH_NOTIFY = 'pushNotify';
+const EXTRA_FOREGROUND = 'foreground';
+const EXTRA_DEBUG_MODE = 'debugMode';
+
+/* JobScheduler 15 分钟兜底巡检（setPersisted 跨重启；stop() 由主进程同步 cancel） */
+const KEEPALIVE_JOB_ID : Int = 3001;
+let JOB_PERIOD_MS : Long = 900000;
+/* onTaskRemoved 自救拉回预约（AlarmManager.set，1.5s 后 ReviveReceiver 唤醒） */
+let REVIVE_DELAY_MS : Long = 1500;
+const REVIVE_REQ_CODE : Int = 2001;
+/* start() 后的查活宽限：进程 spawn + onCreate 写状态文件前 isRunning 宽容 true */
+const START_GRACE_MS : Long = 1500;
 
 /* 体检 tick：WS 连接态由事件驱动（监听回调/网络回调），tick 只做兜底纠偏 */
 const TICK_MS : Long = 30000;
@@ -151,10 +227,25 @@ let WS_STATE_CONNECTED : Long = 2;
 let WS_STATE_AUTH_BLOCKED : Long = 3;
 const ZERO_LONG : Long = 0;
 
-/* 服务运行标记（同进程内 service 与本模块共享）；服务被系统强杀后不会自动回落 */
+/* 服务运行标记 / 存活服务实例：仅在 :keepalive 进程内有意义（JobService 据此
+   判断兜底拉活；主进程恒 false/null，主进程查活走 findKeepAlivePid + 状态文件） */
 let running : boolean = false;
 /** 存活中的服务实例（连接/通知操作的转发锚点；onDestroy 置空） */
 let serviceRef : KeepAliveService | null = null;
+
+/* ---- 主进程侧缓存（跨进程后 JS 调用的导出函数都跑在主进程）---- */
+/** start() 携带的前后台缓存（App.vue onShow/onHide 同步；冷启 extras 用） */
+let lastForeground = new AtomicBoolean(false);
+/** start() 携带的调试模式缓存（debugMode.ts 同步；冷启 extras 用） */
+let lastDebugMode = new AtomicBoolean(false);
+/** 上次 start() 请求时刻（宽限窗口基准；stop() 清零） */
+let lastStartRequestAt = new AtomicLong(ZERO_LONG);
+
+/** 状态文件解析结果（type 字面量，UTS110111163：对象字面量不用 interface） */
+type KeepAliveStateInfo = {
+  pid : Int,
+  wsState : Long,
+}
 
 /* 壳连接状态（模块级原子变量：WS 回调在 OkHttp 线程、网络回调在框架线程，
    一律经原子变量与 Handler 串行化，不依赖单一线程） */
@@ -213,6 +304,183 @@ function buildWsUrl(serverUrl : string, familyToken : string) : string {
     base = 'ws://' + base.substring(7);
   }
   return base + '/ws?ftoken=' + familyToken + '&mode=alert';
+}
+
+/* ------------------------------------------------------------------ */
+/*  跨进程哨兵 / 状态文件 / 查活（方案-uts-keepalive独立进程 §2.1）      */
+/* ------------------------------------------------------------------ */
+
+/** 哨兵文件是否存在（唯一启停总开关；全部拉活路径与 Services 自身共用） */
+function isKeepAliveFlagOn(ctx : Context) : boolean {
+  try {
+    const f = new File(ctx.getFilesDir(), FLAG_FILE_NAME);
+    return f.exists();
+  }
+  catch (e) {
+    /* 读不到按「已关」处理：监护告警宁可漏拉活也不误复活已停服务 */
+    return false;
+  }
+}
+
+/** 主进程 start()：同步创建哨兵（createNewFile 幂等，已存在时返回 false） */
+function createKeepAliveFlag(ctx : Context) {
+  try {
+    const f = new File(ctx.getFilesDir(), FLAG_FILE_NAME);
+    if (!f.exists()) {
+      f.createNewFile();
+    }
+  }
+  catch (e) {
+    console.log('[keepalive] 创建哨兵文件失败:', e);
+  }
+}
+
+/** 主进程 stop()：同步删除哨兵 + 状态文件，先于 stopService（顺序即竞态防御） */
+function deleteKeepAliveFlagAndState(ctx : Context) {
+  try {
+    const dir = ctx.getFilesDir();
+    new File(dir, FLAG_FILE_NAME).delete();
+    new File(dir, STATE_FILE_NAME).delete();
+  }
+  catch (e) {
+    console.log('[keepalive] 删除哨兵/状态文件失败:', e);
+  }
+}
+
+/** 原子写状态文件（tmp → renameTo）：{pid, wsState, at} 单行 JSON。
+    仅主线程经 ServiceTask(action=2) 调用——多线程并发写同一 tmp 会写坏 JSON、
+    慢线程后落盘还会把最新状态覆写成旧值 */
+function writeStateFile(ctx : Context, st : Long) {
+  let writer : FileWriter | null = null;
+  try {
+    const dir = ctx.getFilesDir();
+    const tmp = new File(dir, STATE_TMP_NAME);
+    const dst = new File(dir, STATE_FILE_NAME);
+    const json = new JSONObject();
+    json.put('pid', Process.myPid());
+    json.put('wsState', st);
+    json.put('at', System.currentTimeMillis());
+    writer = new FileWriter(tmp);
+    writer.write(json.toString());
+    writer.flush();
+    writer.close();
+    writer = null;
+    /* 同目录 renameTo 即 POSIX 原子覆盖（Android/Linux）：直接改名；
+       仅当个别平台因目标已存在返回 false 时才退回「删旧再改名」——
+       绝不能无条件先删，那会人为制造状态文件不存在的读空窗 */
+    if (!tmp.renameTo(dst)) {
+      dst.delete();
+      tmp.renameTo(dst);
+    }
+  }
+  catch (e) {
+    /* 状态文件失败不影响主逻辑；服务内部有 25s ping 探活兜底 */
+  }
+  if (writer != null) {
+    try {
+      writer.close();
+    }
+    catch (e2) { /* 关闭失败无需处理 */ }
+  }
+}
+
+/** 服务 onDestroy 清理状态文件（进程被强杀无 onDestroy 时由 PID 核对兜底） */
+function deleteStateFile(ctx : Context) {
+  try {
+    new File(ctx.getFilesDir(), STATE_FILE_NAME).delete();
+  }
+  catch (e) { /* 删除失败不影响销毁流程 */ }
+}
+
+/** 读状态文件（主进程侧只读）：解析失败/无文件返回 null */
+function readKeepAliveState(ctx : Context) : KeepAliveStateInfo | null {
+  try {
+    const f = new File(ctx.getFilesDir(), STATE_FILE_NAME);
+    if (!f.exists()) {
+      return null;
+    }
+    const reader = new BufferedReader(new FileReader(f));
+    const line = reader.readLine();
+    reader.close();
+    const text = line ?? '';
+    if (text.length == 0) {
+      return null;
+    }
+    const json = new JSONObject(text);
+    const pid = json.optInt('pid');
+    if (pid <= 0) {
+      return null;
+    }
+    const info : KeepAliveStateInfo = { pid: pid, wsState: json.optLong('wsState') };
+    return info;
+  }
+  catch (e) {
+    return null;
+  }
+}
+
+/** 查 :keepalive 存活 PID（getRunningAppProcesses 只返回本应用 UID 的进程，
+    跨应用 PID 复用被进程名精确匹配排除）。查不到/异常返回 0。
+    注意 UTS 把返回类型映射成 Kotlin List：size 是属性不能带括号调用，
+    get(Int) 下标须显式 toInt()（UTS 循环变量是 Number 类型） */
+function findKeepAlivePid(ctx : Context) : Int {
+  let pid : Int = 0;
+  try {
+    const am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager;
+    const processes = am.getRunningAppProcesses();
+    const want = ctx.getPackageName() + KEEPALIVE_PROCESS_SUFFIX;
+    if (processes != null) {
+      const n = processes.size;
+      for (let i = 0; i < n; i++) {
+        let idx : Int = i.toInt();
+        const info = processes.get(idx);
+        if (info != null && info!.processName == want) {
+          pid = info!.pid;
+          break;
+        }
+      }
+    }
+  }
+  catch (e) {
+    /* 查询失败按进程不存在处理：isRunning 保守回 false（不虚报存活） */
+  }
+  return pid;
+}
+
+/**
+ * wsState 统一写入口：原子变量即时更新 + 刷盘经主线程 Handler 串行排队。
+ * WS 回调（OkHttp 线程）/网络回调（框架线程）/JS 线程并发调用也不写坏 tmp、
+ * 不乱序覆盖——刷盘任务现读最新 wsState 合并落盘；onDestroy 用纯 set +
+ * deleteStateFile（running=false 令刷盘任务自弃，不会销毁后写回）。
+ */
+function updateWsState(st : Long) {
+  wsState.set(st);
+  const service = serviceRef;
+  if (service != null) {
+    service.postStateFlush();
+  }
+}
+
+/**
+ * 后台拉活统一辅助（BootReceiver / ReviveReceiver / JobService 三处共用）：
+ * API 31+ 起后台启动前台服务受 ForegroundServiceStartNotAllowedException 限制
+ * （JobService/广播不是官方豁免场景），在电池白名单/自启动放行的机型上生效、
+ * 受限机型静默降级——任何异常都不向上抛，巡检与自救路径绝不崩溃。
+ */
+function safeStartKeepAliveService(ctx : Context) {
+  try {
+    const intent = new Intent();
+    intent.setClassName(ctx.getPackageName(), 'uts.sdk.modules.utsKeepalive.KeepAliveService');
+    if (Build.VERSION.SDK_INT >= 26) {
+      ctx.startForegroundService(intent);
+    }
+    else {
+      ctx.startService(intent);
+    }
+  }
+  catch (e) {
+    console.log('[keepalive] 后台拉活被系统限制（静默降级）:', e);
+  }
 }
 
 /** 点击通知回 App（不传 extras，仅恢复前台）；requestCode 区分常驻/告警两条 PendingIntent */
@@ -413,7 +681,7 @@ function handleWsOpen(webSocket : WebSocket) {
   if (service != null) {
     service.cancelPendingReconnect();
   }
-  wsState.set(WS_STATE_CONNECTED);
+  updateWsState(WS_STATE_CONNECTED);
   refreshPersistentNotification();
 }
 
@@ -506,7 +774,7 @@ function handleWsDown(webSocket : WebSocket, httpCode : Int, closeCode : Int) {
     authBlocked.set(true);
   }
   let st = blocked ? WS_STATE_AUTH_BLOCKED : WS_STATE_DISCONNECTED;
-  wsState.set(st);
+  updateWsState(st);
   refreshPersistentNotification();
   if (!blocked) {
     const service = serviceRef;
@@ -535,6 +803,12 @@ class KeepAliveService extends Service implements Runnable {
   private directTask : ServiceTask | null = null;
   /** 切网监听（onDestroy 反注册防泄漏） */
   private networkCallback : ShellNetworkCallback | null = null;
+  /** 主进程下行动态广播接收器（onDestroy 反注册防泄漏） */
+  private ctrlReceiver : CtrlReceiver | null = null;
+  /** 重活初始化标记（幂等 ensureInitialized；防快启快停再启出现半初始化僵尸） */
+  private initialized : boolean = false;
+  /** 状态文件刷盘任务载体（action=2，主线程串行；见 postStateFlush） */
+  private stateTask : ServiceTask | null = null;
 
   constructor() {
     super();
@@ -543,45 +817,198 @@ class KeepAliveService extends Service implements Runnable {
   override onCreate() {
     super.onCreate();
     ensureNotificationChannels(this);
-    /* 起始态=重连中（诚实）：WS onOpen 后事件驱动切「实时在线」 */
+    /* FGS 合规先行：startForegroundService 之后必须尽快 startForeground（Android 8+
+       5s 内不调即抛 ForegroundServiceDidNotStartInTimeException）——快启快停路径
+       也不例外，只跳过后续重活，绝不能在这里提前 return 掉 startForeground */
     this.startForegroundWithNotification(STATE_RECONNECTING);
-    this.acquireWakeLock();
     running = true;
     serviceRef = this;
-    /* 主线程 Looper 已就绪（Service 生命周期回调都在主线程），可安全 postDelayed。
-       连接生命周期的全部写操作经这两个任务排队回主线程串行执行 */
-    const h = new Handler(Looper.getMainLooper());
-    this.handler = h;
-    this.idleTask = new ServiceTask(this, 0);
-    this.directTask = new ServiceTask(this, 1);
-    /* 启动即连接（含开机自启路径：SP 里有凭据就直接进入秒级推送） */
-    this.startConnect();
-    h.postDelayed(this, TICK_MS);
-    this.registerNetworkWatch();
+    /* 快启快停防御第一道：哨兵已被主进程 stop() 删掉 → 用户已关保活，仅保留
+       FGS 合规（onStartCommand 首行会 stopSelf）。绝不能在这里做半截初始化——
+       「快启→关→再启」窗口由 onStartCommand 的 ensureInitialized 幂等补齐 */
+    if (!isKeepAliveFlagOn(this)) {
+      return;
+    }
+    this.ensureInitialized();
   }
 
   // intent 必须声明可空：START_STICKY 重建时系统投递 null intent，非空声明会被
   // Kotlin 参数判空 intrinsic 判崩（2026-11-24 logcat 实证：进程被杀后系统调度
   // 重启，onStartCommand 连续 NPE「parameter intent is null」，拉活路径失效）。
-  // 本方法不依赖 intent 内容（重建只恢复常驻通知+原生 WS 重连），判空仅防崩溃。
   override onStartCommand(intent : Intent | null, flags : Int, startId : Int) : Int {
+    /* 快启快停防御第二道（首行自查）：startForegroundService 已入队而 stop() 已
+       删哨兵 → 服务此刻被拉起也必须立即干净退出。START_NOT_STICKY：已停服务
+       不接受系统重建 */
+    if (!isKeepAliveFlagOn(this)) {
+      this.stopSelf();
+      return Service.START_NOT_STICKY;
+    }
+    /* 幂等补齐初始化：覆盖「onCreate 时哨兵不在（跳过重活）、onStartCommand 时
+       哨兵已被再次 start() 恢复」的快启→关→再启窗口，杜绝 handler 为 null 导致
+       forceReconnect 空转、服务永久卡「重连中」的半初始化僵尸 */
+    this.ensureInitialized();
+    if (intent != null && intent.getAction() == ACTION_START) {
+      /* JS start() 下行：先落 appForeground/debugMode 与 SP 凭据再建连——首次
+         建连必须带着真实前台态，否则冷启瞬间哭声上升沿会绕过前台门控误弹
+         系统告警（评审 5.3），且避免空 SP 闪「已中断」/旧凭据白建一次连接 */
+      this.applyStart(intent);
+    }
+    else {
+      /* BootReceiver / KeepAliveReviveReceiver / KeepAliveJobService 下行与
+         START_STICKY null intent：SP 里已有凭据（或诚实进中断态），空闲即建连 */
+      this.connectIfIdle();
+    }
     // START_STICKY：极端场景进程被回收后系统尽量重建服务。重建会走 onCreate，
     // 原生 WS 自行重连，秒级推送自动恢复——不依赖 JS 运行时
     return Service.START_STICKY;
+  }
+
+  /**
+   * 重活初始化（幂等，onCreate/onStartCommand 都在主线程调用，无并发）：
+   * WakeLock / Handler / 三个任务载体 / 网络&控制监听 / 初始状态文件 / 体检 tick。
+   * 首次建连不在这里（挪到 onStartCommand）——必须先拿到 ACTION_START extras 里
+   * 的真实前台态与凭据再发起连接。
+   */
+  private ensureInitialized() {
+    if (this.initialized) {
+      return;
+    }
+    this.initialized = true;
+    this.acquireWakeLock();
+    /* 主线程 Looper 已就绪（Service 生命周期回调都在主线程），可安全 postDelayed。
+       连接生命周期与状态刷盘的全部写操作经任务载体排队回主线程串行执行 */
+    const h = new Handler(Looper.getMainLooper());
+    this.handler = h;
+    this.idleTask = new ServiceTask(this, 0);
+    this.directTask = new ServiceTask(this, 1);
+    this.stateTask = new ServiceTask(this, 2);
+    this.registerNetworkWatch();
+    this.registerCtrlWatch();
+    /* 初始状态文件落盘（DISCONNECTED）：主进程此刻可能已在轮询 isRunning/getWsState */
+    const ctx = UTSAndroid.getAppContext();
+    if (ctx != null) {
+      writeStateFile(ctx, wsState.get());
+    }
+    h.postDelayed(this, TICK_MS);
   }
 
   override onBind(intent : Intent | null) : IBinder | null {
     return null;
   }
 
+  /**
+   * 划卡自救（非强停场景）：用户从最近任务划掉卡片时，服务被移除任务连带杀死。
+   * 哨兵还在（用户没关保活）→ 经 AlarmManager.set 预约 1.5s 后 ReviveReceiver
+   * 拉回（不用需特殊权限的 setExact）。华为 iAware 强停（stopped=true）会连
+   * Alarm 一起冻结——那条路客户端无解，由阶段二 HMS Push 系统通道兜底。
+   */
+  override onTaskRemoved(rootIntent : Intent | null) {
+    super.onTaskRemoved(rootIntent);
+    if (!isKeepAliveFlagOn(this)) {
+      return;
+    }
+    try {
+      const am = this.getSystemService(Context.ALARM_SERVICE) as AlarmManager;
+      const reviveIntent = new Intent();
+      reviveIntent.setClassName(this.getPackageName(), 'uts.sdk.modules.utsKeepalive.KeepAliveReviveReceiver');
+      reviveIntent.setAction(ACTION_REVIVE);
+      let piFlags : Int = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
+      const pi = PendingIntent.getBroadcast(this, REVIVE_REQ_CODE, reviveIntent, piFlags);
+      const triggerAt = SystemClock.elapsedRealtime() + REVIVE_DELAY_MS;
+      am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+    }
+    catch (e) {
+      console.log('[keepalive] 划卡自救预约失败:', e);
+    }
+  }
+
+  /** start() 下行（ACTION_START extras）：落 SP 凭据 + 无条件解除吊销并重连 */
+  private applyStart(intent : Intent) {
+    const serverUrl = intent.getStringExtra(EXTRA_SERVER_URL) ?? '';
+    const familyToken = intent.getStringExtra(EXTRA_FAMILY_TOKEN) ?? '';
+    const pushNotify = intent.getBooleanExtra(EXTRA_PUSH_NOTIFY, true);
+    appForeground.set(intent.getBooleanExtra(EXTRA_FOREGROUND, false));
+    debugMode.set(intent.getBooleanExtra(EXTRA_DEBUG_MODE, false));
+    writeShellConfig(this, serverUrl, familyToken, pushNotify);
+    /* 与旧同进程 start() 语义一致：无条件解除 authBlocked（带新凭据重入），
+       立即断旧连新（不等 30s 体检周期） */
+    authBlocked.set(false);
+    reconnectDelayMs.set(ZERO_LONG);
+    this.forceReconnect();
+  }
+
+  /**
+   * updateConfig() 下行（ACTION_CTRL 广播）：凭据变更才解除吊销并重连——
+   * App.vue onHide 每次切后台都会 updateConfig，不能把已被 401 吊销的 token
+   * 反复放行。读不到旧值按「有变化」处理：放行一次多一轮 401 即再停，fail-safe
+   */
+  applyConfig(intent : Intent) {
+    const serverUrl = intent.getStringExtra(EXTRA_SERVER_URL) ?? '';
+    const familyToken = intent.getStringExtra(EXTRA_FAMILY_TOKEN) ?? '';
+    const pushNotify = intent.getBooleanExtra(EXTRA_PUSH_NOTIFY, true);
+    this.applyState(intent);
+    let credsChanged = true;
+    try {
+      const sp = this.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+      const oldUrl = sp.getString(KEY_SERVER_URL, '') ?? '';
+      const oldToken = sp.getString(KEY_FAMILY_TOKEN, '') ?? '';
+      credsChanged = oldUrl != serverUrl || oldToken != familyToken;
+    }
+    catch (e) { /* 读取失败按有变化处理 */ }
+    writeShellConfig(this, serverUrl, familyToken, pushNotify);
+    if (credsChanged) {
+      authBlocked.set(false);
+      reconnectDelayMs.set(ZERO_LONG);
+      this.forceReconnect();
+    }
+  }
+
+  /** setForeground / setDebugMode 下行（ACTION_CTRL_STATE 广播）：纯内存态对齐 */
+  applyState(intent : Intent) {
+    if (intent.hasExtra(EXTRA_FOREGROUND)) {
+      appForeground.set(intent.getBooleanExtra(EXTRA_FOREGROUND, false));
+    }
+    if (intent.hasExtra(EXTRA_DEBUG_MODE)) {
+      debugMode.set(intent.getBooleanExtra(EXTRA_DEBUG_MODE, false));
+    }
+  }
+
+  /** 动态注册主进程下行动作接收器（Android 13+ 必须 RECEIVER_NOT_EXPORTED） */
+  private registerCtrlWatch() {
+    try {
+      const filter = new IntentFilter(ACTION_CTRL);
+      filter.addAction(ACTION_CTRL_STATE);
+      const receiver = new CtrlReceiver(this);
+      this.ctrlReceiver = receiver;
+      if (Build.VERSION.SDK_INT >= 33) {
+        this.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+      }
+      else {
+        this.registerReceiver(receiver, filter);
+      }
+    }
+    catch (e) {
+      console.log('[keepalive] 注册控制广播失败:', e);
+    }
+  }
+
+  private unregisterCtrlWatch() {
+    const r = this.ctrlReceiver;
+    if (r != null) {
+      try {
+        this.unregisterReceiver(r);
+      }
+      catch (e) { /* 已反注册不影响销毁流程 */ }
+      this.ctrlReceiver = null;
+    }
+  }
+
   override onDestroy() {
     const h = this.handler;
     if (h != null) {
-      h.removeCallbacks(this);
-      const idle = this.idleTask;
-      if (idle != null) {
-        h.removeCallbacks(idle);
-      }
+      /* tick/退避重连/立即重连/状态刷盘四个任务连同队列中一切消息一并清空，
+         杜绝销毁后回调（含刷盘任务把状态文件写回来） */
+      h.removeCallbacksAndMessages(null);
       this.handler = null;
     }
     /* 断开 WS：先置 activeWs = null 再 cancel——销毁后迟到的监听回调会被身份
@@ -594,8 +1021,11 @@ class KeepAliveService extends Service implements Runnable {
       }
       catch (e) { /* 连接已在关闭流程中 */ }
     }
+    /* 纯 set 不刷状态文件：服务即将消失，文件由下方 deleteStateFile 统一清理
+       （若在这里走 updateWsState 会在主进程 stop() 删文件后又把文件写回来） */
     wsState.set(WS_STATE_DISCONNECTED);
     this.unregisterNetworkWatch();
+    this.unregisterCtrlWatch();
     try {
       const manager = this.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
       manager.cancel(ALERT_NOTIFICATION_ID);
@@ -605,6 +1035,10 @@ class KeepAliveService extends Service implements Runnable {
     prevCrying.set(false);
     this.releaseWakeLock();
     running = false;
+    this.initialized = false;
+    /* 状态文件清理：正常 stop() 主进程已删（幂等）；系统触发销毁（升级/回收）
+       时在这里删——isRunning 据此立刻回落，开机自启等拉活路径不受影响 */
+    deleteStateFile(this);
     super.onDestroy();
   }
 
@@ -675,7 +1109,7 @@ class KeepAliveService extends Service implements Runnable {
       }
       if (active == null) {
         /* 全部网络都没了：诚实切「重连中」，恢复由 onAvailable 驱动 */
-        wsState.set(WS_STATE_DISCONNECTED);
+        updateWsState(WS_STATE_DISCONNECTED);
         refreshPersistentNotification();
       }
     }
@@ -726,6 +1160,29 @@ class KeepAliveService extends Service implements Runnable {
     }
   }
 
+  /** 状态刷盘请求统一排队回主线程（updateWsState 任意线程调用）：先撤未执行的
+      旧请求再排队——多次状态变化合并为一次落盘，刷盘时现读最新值。
+      不能 private：模块级 updateWsState（编译后同文件顶层函数）要转发调用 */
+  postStateFlush() {
+    const h = this.handler;
+    const t = this.stateTask;
+    if (h != null && t != null) {
+      h.removeCallbacks(t);
+      h.post(t);
+    }
+  }
+
+  /** 状态文件刷盘主体（仅主线程经 stateTask 执行；running=false 即销毁后不写回） */
+  flushStateFile() {
+    if (!running) {
+      return;
+    }
+    const ctx = UTSAndroid.getAppContext();
+    if (ctx != null) {
+      writeStateFile(ctx, wsState.get());
+    }
+  }
+
   /**
    * 建连主体（仅主线程执行——所有入口经 Handler 排队）：
    * ① 先查凭据：无凭据/被吊销 → 切中断态，不折腾旧连接
@@ -749,7 +1206,7 @@ class KeepAliveService extends Service implements Runnable {
       /* 读不到偏好按无凭据处理 */
     }
     if (serverUrl == '' || familyToken == '' || authBlocked.get()) {
-      wsState.set(WS_STATE_AUTH_BLOCKED);
+      updateWsState(WS_STATE_AUTH_BLOCKED);
       this.syncPersistentState();
       return;
     }
@@ -761,11 +1218,11 @@ class KeepAliveService extends Service implements Runnable {
       }
       catch (e) { /* 连接已在关闭流程中 */ }
     }
-    wsState.set(WS_STATE_CONNECTING);
+    updateWsState(WS_STATE_CONNECTING);
     this.syncPersistentState();
     const client = ensureHttpClient();
     if (client == null) {
-      wsState.set(WS_STATE_DISCONNECTED);
+      updateWsState(WS_STATE_DISCONNECTED);
       this.syncPersistentState();
       return;
     }
@@ -864,7 +1321,8 @@ class KeepAliveService extends Service implements Runnable {
 
 /** 服务主线程任务载体：连接生命周期入口统一经 Handler 排队串行执行——
     startConnect 只在主线程跑，杜绝并发建连竞态（无全局抑制标记）。
-    action: 0=connectIfIdle（退避重连用） / 1=startConnect（立即重连用） */
+    action: 0=connectIfIdle（退避重连用） / 1=startConnect（立即重连用） /
+    2=状态文件刷盘（现读最新 wsState；任意线程的 updateWsState 都汇到这里） */
 class ServiceTask implements Runnable {
   private owner : KeepAliveService | null = null;
   private action : Int = 0;
@@ -881,6 +1339,9 @@ class ServiceTask implements Runnable {
     }
     if (this.action == 1) {
       o.startConnect();
+    }
+    else if (this.action == 2) {
+      o.flushStateFile();
     }
     else {
       o.connectIfIdle();
@@ -944,9 +1405,10 @@ class ShellWsListener extends WebSocketListener {
 }
 
 /**
- * 开机 / 应用更新后自启前台服务。
+ * 开机 / 应用更新后自启前台服务（与 KeepAliveService 同在 :keepalive 进程）。
  * 只负责把服务拉起来，不试图拉起 JS——服务 onCreate 即用 SP 里的凭据直连
- * WebSocket，秒级推送不依赖 JS 运行时。
+ * WebSocket，秒级推送不依赖 JS 运行时。开关门控 = 哨兵文件（主进程同步增删，
+ * 跨进程零缓存脏读；替代旧版 SP enabled 键）。
  */
 class BootReceiver extends BroadcastReceiver {
   constructor() {
@@ -955,24 +1417,90 @@ class BootReceiver extends BroadcastReceiver {
 
   override onReceive(context : Context, intent : Intent) {
     try {
-      const sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
       /* 用户手动关掉后台保活后，重启不该再把服务拉起来 */
-      if (!sp.getBoolean(KEY_ENABLED, false)) {
+      if (!isKeepAliveFlagOn(context)) {
         return;
       }
-      const serviceIntent = new Intent();
-      serviceIntent.setClassName(context.getPackageName(), 'uts.sdk.modules.utsKeepalive.KeepAliveService');
       /* BOOT_COMPLETED 属于后台启动前台服务的豁免场景；connectedDevice 类型
-         不在 Android 15 的 BOOT 受限名单里，这里不会抛异常 */
-      if (Build.VERSION.SDK_INT >= 26) {
-        context.startForegroundService(serviceIntent);
-      }
-      else {
-        context.startService(serviceIntent);
-      }
+         不在 Android 15 的 BOOT 受限名单里；API 31+ 异常由 safeStart 统一兜底 */
+      safeStartKeepAliveService(context);
     }
     catch (e) {
       console.log('[keepalive] 开机自启服务失败:', e);
+    }
+  }
+}
+
+/**
+ * onTaskRemoved 预约的划卡自救拉回（静态清单注册于 :keepalive 进程）。
+ * 不走动态 receiver：广播到达时服务多半已死，动态注册随服务销毁即失效。
+ */
+class KeepAliveReviveReceiver extends BroadcastReceiver {
+  constructor() {
+    super();
+  }
+
+  override onReceive(context : Context, intent : Intent) {
+    if (!isKeepAliveFlagOn(context)) {
+      return;
+    }
+    /* 1.5s 前预约的拉回；Android 12+ 后台启 FGS 受限时 safeStart 内静默降级 */
+    safeStartKeepAliveService(context);
+  }
+}
+
+/**
+ * 15 分钟周期兜底巡检（JobScheduler.setPersisted，跨重启重建）：
+ * 哨兵在而服务未活（START_STICKY 重建也被 ROM 吞掉的极端场景）→ 最后防线拉回。
+ * stop() 由主进程同步 cancel(JOB_ID)，不会在用户已关保活后空转。
+ */
+class KeepAliveJobService extends JobService {
+  constructor() {
+    super();
+  }
+
+  override onStartJob(params : JobParameters | null) : boolean {
+    /* serviceRef 是本进程模块变量：进程死亡后归 null，服务被杀未重建亦然。
+       flag 在而服务未活才拉；Android 12+ JobService 非后台启 FGS 豁免场景，
+       ForegroundServiceStartNotAllowedException 由 safeStart 统一静默降级 */
+    if (isKeepAliveFlagOn(this) && serviceRef == null) {
+      safeStartKeepAliveService(this);
+    }
+    if (params != null) {
+      this.jobFinished(params!, false);
+    }
+    return false;
+  }
+
+  override onStopJob(params : JobParameters | null) : boolean {
+    return false;
+  }
+}
+
+/**
+ * 主进程下行动作的动态接收器（由 KeepAliveService 在 onCreate 注册，随服务
+ * 销毁一并失效——服务未跑时 updateConfig/setForeground 广播自然 no-op，
+ * 不会误拉起已停服务）。同包显式广播，Android 13+ RECEIVER_NOT_EXPORTED。
+ */
+class CtrlReceiver extends BroadcastReceiver {
+  private owner : KeepAliveService | null = null;
+
+  /* owner 声明可空：start() 的 tree-shake 保险会 new CtrlReceiver(null) 取类引用 */
+  constructor(owner : KeepAliveService | null) {
+    super();
+    this.owner = owner;
+  }
+
+  override onReceive(context : Context, intent : Intent) {
+    const o = this.owner;
+    if (o == null) {
+      return;
+    }
+    if (intent.getAction() == ACTION_CTRL) {
+      o.applyConfig(intent);
+    }
+    else if (intent.getAction() == ACTION_CTRL_STATE) {
+      o.applyState(intent);
     }
   }
 }
@@ -993,7 +1521,10 @@ function writeShellConfig(ctx : Context, serverUrl : string, familyToken : strin
 }
 
 /**
- * 启动前台服务并记录壳连接配置（幂等：服务已运行时仅刷新配置并立即重连）。
+ * 启动前台服务并记录壳连接配置（幂等：服务已运行时 ACTION_START 重投递即
+ * 刷新配置并立即重连）。主进程侧职责：同步创建哨兵文件 + 调度 Job 巡检 +
+ * startForegroundService 携全量 extras；SP 配置由 :keepalive 进程的服务在
+ * onStartCommand 落盘（baby_keepalive SP 单进程独占写）。
  * serverUrl 为 REST 基址（http(s)://host:port，JS 侧 resolveApiBaseUrl() 产出）；
  * familyToken 为家庭令牌（无 TTL，仅吊销失效）；pushNotify 为本机推送通知开关
  * （只管本机壳告警，绝不改服务端设备总闸）。凭据留空 = 服务照常运行、不连接。
@@ -1003,38 +1534,37 @@ export function start(serverUrl : string, familyToken : string, pushNotify : boo
   if (ctx == null) {
     return;
   }
-  /* 强制保留 KeepAliveService / BootReceiver / ShellWsListener 三个类：bundleKotlin
-     会把「未被导出代码实际引用」的 class tree-shake 掉，只留下 setClassName 与
-     manifest 里的字符串字面量（2026-11-19 实测：产物仅 2966B，类全部消失，
-     重打基座后 startForegroundService 必抛 ClassNotFoundException）。 */
+  /* 强制保留 6 个类：bundleKotlin 会把「未被导出代码实际引用」的 class
+     tree-shake 掉，只留下 setClassName/ComponentName 与 manifest 里的字符串
+     字面量（2026-11-19 实测：产物仅 2966B，类全部消失，重打基座后
+     startForegroundService 必抛 ClassNotFoundException）。ShellWsListener /
+     CtrlReceiver 虽有代码内真实引用，一并显式引用作双保险。 */
   const serviceClass = KeepAliveService().javaClass;
   const bootReceiverClass = BootReceiver().javaClass;
   const wsListenerClass = ShellWsListener().javaClass;
-  if (serviceClass == null || bootReceiverClass == null || wsListenerClass == null) {
+  const ctrlReceiverClass = new CtrlReceiver(null).javaClass;
+  const reviveReceiverClass = KeepAliveReviveReceiver().javaClass;
+  const jobServiceClass = KeepAliveJobService().javaClass;
+  if (serviceClass == null || bootReceiverClass == null || wsListenerClass == null
+    || ctrlReceiverClass == null || reviveReceiverClass == null || jobServiceClass == null) {
     return;
   }
-  /* 记下「用户想要常驻」+ 壳连接配置；BootReceiver 据此判断开机后要不要拉起 */
-  try {
-    const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-    const editor = sp.edit();
-    editor.putBoolean(KEY_ENABLED, true);
-    editor.putLong(KEY_LAST_BEAT, System.currentTimeMillis());
-    editor.apply();
-  }
-  catch (e) {
-    console.log('[keepalive] 写入保活偏好失败:', e);
-  }
-  writeShellConfig(ctx, serverUrl, familyToken, pushNotify);
-  /* 新凭据落盘即解除「吊销停连」，并立即用新凭据重连（方案 §2.3：不等 30s 周期） */
-  authBlocked.set(false);
-  reconnectDelayMs.set(ZERO_LONG);
-  const service = serviceRef;
-  if (service != null) {
-    service.forceReconnect();
-    return;
-  }
+  /* 哨兵先行：同步落盘的启停总开关，BootReceiver/onTaskRemoved/JobService/服务
+     自身全部据此门控（顺序即竞态防御——任何后续动作都建立在「已允许拉活」上） */
+  createKeepAliveFlag(ctx);
+  /* 宽限窗口基准：进程 spawn + onCreate 写状态文件前 isRunning 宽容 true */
+  lastStartRequestAt.set(System.currentTimeMillis());
+  /* 15 分钟兜底巡检（幂等重排；stop() 同步 cancel） */
+  scheduleKeepAliveJob(ctx);
   const intent = new Intent();
   intent.setClassName(ctx.getPackageName(), 'uts.sdk.modules.utsKeepalive.KeepAliveService');
+  intent.setAction(ACTION_START);
+  intent.putExtra(EXTRA_SERVER_URL, serverUrl);
+  intent.putExtra(EXTRA_FAMILY_TOKEN, familyToken);
+  intent.putExtra(EXTRA_PUSH_NOTIFY, pushNotify);
+  /* 前后台/调试态随 extras 过进程（App.vue 冷启先行置位的内存态，防误弹告警） */
+  intent.putExtra(EXTRA_FOREGROUND, lastForeground.get());
+  intent.putExtra(EXTRA_DEBUG_MODE, lastDebugMode.get());
   // 前台启动场景（onLaunch/设置开关），两种 API 都合规；26+ 必须 startForegroundService
   if (Build.VERSION.SDK_INT >= 26) {
     ctx.startForegroundService(intent);
@@ -1044,61 +1574,75 @@ export function start(serverUrl : string, familyToken : string, pushNotify : boo
   }
 }
 
+/** 15 分钟兜底巡检调度（start 调用；JobScheduler 任务按 uid+jobId 幂等覆盖） */
+function scheduleKeepAliveJob(ctx : Context) {
+  try {
+    const js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler;
+    const componentName = new ComponentName(ctx.getPackageName(), 'uts.sdk.modules.utsKeepalive.KeepAliveJobService');
+    const builder = new JobInfo.Builder(KEEPALIVE_JOB_ID, componentName);
+    builder.setPeriodic(JOB_PERIOD_MS);
+    builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
+    if (Build.VERSION.SDK_INT >= 24) {
+      builder.setPersisted(true);
+    }
+    js.schedule(builder.build());
+  }
+  catch (e) {
+    console.log('[keepalive] 调度兜底巡检失败:', e);
+  }
+}
+
 /**
  * 仅刷新壳连接配置，不强启/不停服务（凭据与设置变更的统一收口）。
- * 用于登录/扫码加入后的 token 更新、登出清空、本机 pushNotify 切换等场景——
- * 凭据变化时立即断旧连新（原生 WS 用新凭据重连），不再等 30s 体检周期。
+ * 跨进程后改走同包显式广播（ACTION_CTRL）：运行中的服务动态注册的 CtrlReceiver
+ * 即时接收——凭据变化才解除吊销断旧连新；服务未跑时广播自然 no-op，配置由
+ * 下次 start() 的 extras 携带过去。
  */
 export function updateConfig(serverUrl : string, familyToken : string, pushNotify : boolean) {
   const ctx = UTSAndroid.getAppContext();
   if (ctx == null) {
     return;
   }
-  /* 仅凭据变化时才解除 authBlocked 并重连：App.vue onHide 每次切后台都会走到
-     这里，不能把已被 401 吊销的 token 反复放行。读不到旧值按「有变化」处理——
-     放行一次多一轮 401 即再停，fail-safe 方向正确 */
-  let credsChanged = true;
-  try {
-    const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-    const oldUrl = sp.getString(KEY_SERVER_URL, '') ?? '';
-    const oldToken = sp.getString(KEY_FAMILY_TOKEN, '') ?? '';
-    credsChanged = oldUrl != serverUrl || oldToken != familyToken;
-  }
-  catch (e) { /* 读取失败按有变化处理 */ }
-  writeShellConfig(ctx, serverUrl, familyToken, pushNotify);
-  if (credsChanged) {
-    authBlocked.set(false);
-    reconnectDelayMs.set(ZERO_LONG);
-    const service = serviceRef;
-    if (service != null) {
-      service.forceReconnect();
-    }
-  }
+  const intent = new Intent();
+  intent.setAction(ACTION_CTRL);
+  intent.setPackage(ctx.getPackageName());
+  intent.putExtra(EXTRA_SERVER_URL, serverUrl);
+  intent.putExtra(EXTRA_FAMILY_TOKEN, familyToken);
+  intent.putExtra(EXTRA_PUSH_NOTIFY, pushNotify);
+  intent.putExtra(EXTRA_FOREGROUND, lastForeground.get());
+  intent.putExtra(EXTRA_DEBUG_MODE, lastDebugMode.get());
+  ctx.sendBroadcast(intent);
 }
 
+/**
+ * 停止前台服务并关闭开机自启门控。顺序即竞态防御：先同步删哨兵 + 状态文件
+ * （任何拉活路径此刻起看到的都是「已关」，快启快停由 onStartCommand 首行自查
+ * stopSelf 兜底），再撤 Job 巡检、停服务——完全不依赖动态广播（stopService 经
+ * AMS 直达，可能先于广播杀掉动态 receiver 导致开关写丢、重启复活）。
+ */
 export function stop() {
   const ctx = UTSAndroid.getAppContext();
   if (ctx == null) {
     return;
   }
+  deleteKeepAliveFlagAndState(ctx);
+  lastStartRequestAt.set(ZERO_LONG);
   try {
-    const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-    const editor = sp.edit();
-    editor.putBoolean(KEY_ENABLED, false);
-    editor.apply();
+    const js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler;
+    js.cancel(KEEPALIVE_JOB_ID);
   }
   catch (e) {
-    console.log('[keepalive] 清除保活偏好失败:', e);
+    console.log('[keepalive] 取消兜底巡检失败:', e);
   }
   const intent = new Intent();
   intent.setClassName(ctx.getPackageName(), 'uts.sdk.modules.utsKeepalive.KeepAliveService');
   ctx.stopService(intent);
-  running = false;
 }
 
 /**
  * JS 侧活性汇报（诊断兼容保留）：原生壳已自带秒级 WS 通道，JS 心跳不再是
- * 告警链路的一环；时间戳仅落 SharedPreferences 供 adb 排障读取。
+ * 告警链路的一环；时间戳落独立 SP（baby_keepalive_js，主进程单写者）供 adb
+ * 排障读取——不与 :keepalive 进程独占的 baby_keepalive SP 交叉。
  */
 export function heartbeat() {
   const ctx = UTSAndroid.getAppContext();
@@ -1106,7 +1650,7 @@ export function heartbeat() {
     return;
   }
   try {
-    const sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    const sp = ctx.getSharedPreferences(PREFS_NAME_JS, Context.MODE_PRIVATE);
     const editor = sp.edit();
     editor.putLong(KEY_LAST_BEAT, System.currentTimeMillis());
     editor.apply();
@@ -1116,21 +1660,79 @@ export function heartbeat() {
   }
 }
 
+/**
+ * 前台服务真实存活判定（跨进程只读，不再依赖内存标记——被强杀立刻回落）：
+ * ① ActivityManager 查 :keepalive 存活 PID；② 状态文件 PID 核对 + wsState ≥ 0。
+ * start() 后 1500ms 宽限窗口内（哨兵还在、未 stop）进程尚未完成 onCreate 写
+ * 状态文件时宽容返回 true，防设置页闪「已中断」警告。
+ */
 export function isRunning() : boolean {
-  return running;
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    return false;
+  }
+  const now = System.currentTimeMillis();
+  const reqAt = lastStartRequestAt.get();
+  const since = now - reqAt;
+  if (reqAt != ZERO_LONG && since >= 0 && since < START_GRACE_MS
+    && isKeepAliveFlagOn(ctx)) {
+    return true;
+  }
+  const alivePid = findKeepAlivePid(ctx);
+  if (alivePid == 0) {
+    return false;
+  }
+  const state = readKeepAliveState(ctx);
+  if (state == null) {
+    return false;
+  }
+  return state!.pid == alivePid && state!.wsState >= ZERO_LONG;
 }
 
-/** App 前后台同步（App.vue onShow/onHide 调用；纯内存态，进程重启归 false） */
+/** App 前后台同步（App.vue onShow/onHide 调用）：缓存供下次 start() 冷启 extras
+    携带，并经 ACTION_CTRL_STATE 广播即时同步运行中的服务（前台默认不弹告警） */
 export function setForeground(fg : boolean) {
-  appForeground.set(fg);
+  lastForeground.set(fg);
+  sendCtrlState(EXTRA_FOREGROUND, fg);
 }
 
-/** 本机调试模式同步（调试开关切换时调用；开启后才解析服务端 debug 帧，纯内存态） */
+/** 本机调试模式同步（调试开关切换时调用；开启后才解析服务端 debug 帧） */
 export function setDebugMode(enabled : boolean) {
-  debugMode.set(enabled);
+  lastDebugMode.set(enabled);
+  sendCtrlState(EXTRA_DEBUG_MODE, enabled);
 }
 
-/** 原生 WS 连接态：0=断开 / 1=连接中 / 2=已连接 / 3=凭据失效（诊断条与守护页展示） */
+/** ACTION_CTRL_STATE 广播收口：只带单一状态 extras，服务未跑时自然 no-op */
+function sendCtrlState(key : string, value : boolean) {
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    return;
+  }
+  const intent = new Intent();
+  intent.setAction(ACTION_CTRL_STATE);
+  intent.setPackage(ctx.getPackageName());
+  intent.putExtra(key, value);
+  ctx.sendBroadcast(intent);
+}
+
+/**
+ * 原生 WS 连接态：0=断开 / 1=连接中 / 2=已连接 / 3=凭据失效（诊断条与守护页
+ * 展示）。跨进程只读：进程名 + 状态文件 PID 双校验后才返回文件里的连接态；
+ * 与 isRunning 不同，本函数不走宽限——壳未真正连上前如实返回 0，notify.ts
+ * 的让权判定（isKeepAliveWsConnected）fail-safe，不会误让权。
+ */
 export function getWsState() : number {
-  return wsState.get().toInt();
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    return 0;
+  }
+  const alivePid = findKeepAlivePid(ctx);
+  if (alivePid == 0) {
+    return 0;
+  }
+  const state = readKeepAliveState(ctx);
+  if (state == null || state!.pid != alivePid) {
+    return 0;
+  }
+  return state!.wsState.toInt();
 }

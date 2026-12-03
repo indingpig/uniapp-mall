@@ -13,25 +13,49 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 原生壳 WS 切网自愈：ConnectivityManager.registerNetworkCallback 需要 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- 开机自启：重启后把前台服务拉回来（JS 不会自启，原生壳 WS 用 SP 凭据直连） -->
+    <!-- 开机自启：重启后把前台服务拉回来（JS 不会自启，原生壳 WS 用 SP 凭据直连）；
+         JobInfo.setPersisted(true) 的持久化巡检任务同样要求本权限 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application>
+        <!-- 独立轻进程 :keepalive（2026-12-03 方案-uts-keepalive独立进程与防杀优化.md）：
+             服务与 uni-app 主进程（WebView/JS 引擎 ~213MB）隔离，低内存 LMK 回收
+             不再连坐原生壳 WS；跨进程指令/状态通道设计见 index.uts 头注释 -->
         <service
             android:name="uts.sdk.modules.utsKeepalive.KeepAliveService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice"
+            android:process=":keepalive" />
 
-        <!-- 只收开机完成与应用更新两条系统广播；exported 必须为 true 才能收到系统广播 -->
+        <!-- 只收开机完成与应用更新两条系统广播；exported 必须为 true 才能收到系统广播。
+             拉活门控 = filesDir/keepalive_enabled.flag 哨兵文件（主进程同步增删，
+             跨进程零缓存脏读），不再读 SharedPreferences 的 enabled 键 -->
         <receiver
             android:name="uts.sdk.modules.utsKeepalive.BootReceiver"
             android:exported="true"
-            android:enabled="true">
+            android:enabled="true"
+            android:process=":keepalive">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- onTaskRemoved 预约的 1.5s 自救拉回（AlarmManager 唤醒；仅同包显式
+             PendingIntent 目标，exported=false） -->
+        <receiver
+            android:name="uts.sdk.modules.utsKeepalive.KeepAliveReviveReceiver"
+            android:exported="false"
+            android:enabled="true"
+            android:process=":keepalive" />
+
+        <!-- 15 分钟周期兜底巡检：flag 在而服务未活 → safeStart 拉回。
+             BIND_JOB_SERVICE 是 JobService 组件的系统绑定要求 -->
+        <service
+            android:name="uts.sdk.modules.utsKeepalive.KeepAliveJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:process=":keepalive" />
     </application>
 </manifest>
