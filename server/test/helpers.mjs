@@ -4,7 +4,7 @@
 /* ================================================================== */
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, openSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,10 +42,15 @@ export function removeDataDir(dir) {
  * @param {number} opts.port 随机端口
  * @param {string} opts.dataDir 本次实例专用的临时数据目录
  * @param {object} [opts.env] 追加/覆盖的环境变量
+ * @param {string[]} [opts.nodeArgs] 追加在入口脚本之前的 node 参数（如
+ *   ['--import', 预载桩]）：给子进程注入外部依赖的替身（如 HMS 的 fetch 桩），
+ *   使契约测试绝不触达真实第三方接口
  * @returns {{ child: import('node:child_process').ChildProcess, base: string, close(): void }}
  */
-export function spawnServer({ port, dataDir, env = {} }) {
-  const child = spawn(process.execPath, [join(ROOT, 'src/index.js')], {
+export function spawnServer({ port, dataDir, env = {}, nodeArgs = [] }) {
+  // 子进程 stdout/stderr 落到 dataDir 下（排障可直接看；用完随 dataDir 一起删）
+  const out = openSync(join(dataDir, 'server-stdout.log'), 'a');
+  const child = spawn(process.execPath, [...nodeArgs, join(ROOT, 'src/index.js')], {
     env: {
       ...process.env,
       PORT: String(port),
@@ -62,7 +67,7 @@ export function spawnServer({ port, dataDir, env = {} }) {
       AUTH_RATE_LIMIT_IP_MAX: '0',
       ...env,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', out, out],
   });
   child.on('error', (e) => {
     throw new Error(`server spawn failed: ${e.message}`);
