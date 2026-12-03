@@ -1,7 +1,13 @@
-import { WebSocketServer } from 'ws';
+import { WebSocketServer, WebSocket } from 'ws';
 import { STATUS } from '../services/detector.js';
 import { deviceCameBack, deviceWentOffline, pushCry } from '../services/notify.js';
 import { isDebugOverrideActive, recordDebugEvent } from '../services/debugEngine.js';
+import {
+  ACTIVE_WINDOW_MS,
+  hmsPushEnabled,
+  sendCryNotification,
+  selectOfflineTargets,
+} from '../services/huaweiPush.js';
 import {
   AUTH_MODE,
   extractDeviceTokenFromRequest,
@@ -112,6 +118,67 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     }
   });
 
+  /* ===== HMS 离线推送分发（阶段二，方案-uts-keepalive独立进程 §3.4）===== */
+
+  // 每会话 60s 节流基准（familyToken → 上次成功下发时刻）；壳侧本地节流独立，
+  // 这里的节流只在「离线推送」路径生效，与在线壳 WS 告警互不影响
+  const hmsThrottleAt = new Map();
+  const HMS_THROTTLE_MS = 60_000;
+
+  /** 当前「活跃在线」的会话 token 集合（防双响门控）：任一连接 OPEN 且距最近
+   *  心跳 ≤ ACTIVE_WINDOW_MS。会话 = familyToken（App UI 与壳 mode=alert 连接
+   *  都带 ftoken，ws.authToken 均有值；esp32 连接 authToken 为 null 天然排除） */
+  function activeFamilyTokens() {
+    const now = Date.now();
+    const actives = new Set();
+    for (const ws of clients) {
+      if (ws.authToken && ws.readyState === WebSocket.OPEN
+        && now - (ws.lastAliveAt || 0) <= ACTIVE_WINDOW_MS) {
+        actives.add(ws.authToken);
+      }
+    }
+    return actives;
+  }
+
+  /**
+   * crying 时的 HMS 离线推送：仅对「无活跃在线 WS」的会话下发（检测时刻二选一，
+   * 天然不双响）。遵守设备级 cryAlertEnabled 总闸 + 每会话 60s 节流（调试
+   * bypassThrottle 放行）。80300007 失效 token 自动从 familyStore 剔除。
+   * 全程 fire-and-forget：任何失败只记日志/调试事件，绝不影响主广播链路。
+   */
+  async function dispatchHmsCry(bypassThrottle, debug) {
+    if (!hmsPushEnabled()) return;
+    const cryAlertOn = familyStore.getDeviceSettings?.().cryAlertEnabled !== false;
+    if (!cryAlertOn) return;
+    const targets = selectOfflineTargets(familyStore.getPushTokens('huawei'), [...activeFamilyTokens()]);
+    if (targets.length === 0) return;
+    const now = Date.now();
+    // 并发下发（allSettled）：单个成员的慢/挂请求（8s 超时封顶）不得串行拖死
+    // 其他目标；OAuth 换票经模块内缓存天然复用，并发只会触发一次真实换票
+    const results = await Promise.allSettled(targets.map(async (t) => {
+      const masked = `${t.familyToken.slice(0, 6)}…`; // 日志/调试事件只露前 6 位
+      const last = hmsThrottleAt.get(t.familyToken) ?? 0;
+      if (!bypassThrottle && now - last < HMS_THROTTLE_MS) {
+        return { familyToken: masked, status: 'skipped_throttled' };
+      }
+      const r = await sendCryNotification(t.hmsToken);
+      if (r.status === 'sent') hmsThrottleAt.set(t.familyToken, now);
+      if (r.status === 'pruned') familyStore.clearPushToken(t.familyToken, 'huawei');
+      return { familyToken: masked, status: r.status, code: r.code };
+    }));
+    const settled = results.map((x, i) => {
+      if (x.status === 'fulfilled') return x.value;
+      // sendCryNotification 契约是不抛（返回 failed）；这里防御非契约异常
+      console.error(`[HMS] 目标 ${targets[i]?.familyToken.slice(0, 6)}… 下发异常:`, x.reason?.message ?? x.reason);
+      return { familyToken: `${(targets[i]?.familyToken ?? '').slice(0, 6)}…`, status: 'failed', message: String(x.reason) };
+    });
+    const summary = settled.map(r => `${r.familyToken}:${r.status}${r.code ? `(${r.code})` : ''}`).join(' ');
+    console.log(`[HMS] 离线推送 → ${summary}`);
+    if (debug) {
+      recordDebugEvent('hms', `HMS 离线推送 ${summary}`, settled);
+    }
+  }
+
   detector.on('statusChange', ({ from, to, timestamp, debug }) => {
     // debug 字段仅调试链路携带，正常业务广播结构保持向后兼容（方案 §4.1）
     broadcast({ type: 'statusChange', from, to, timestamp, ...(debug ? { debug } : {}) });
@@ -123,6 +190,11 @@ export function createWSServer(server, detector, dataStore, familyStore) {
       if (debug) {
         recordDebugEvent('push', `ntfy 哭声推送 → ${result.status}${result.throttleRemainingMs != null && result.status === 'skipped_throttled' ? `（冷却剩余 ${Math.ceil(result.throttleRemainingMs / 1000)}s）` : ''}`, result);
       }
+      // HMS 离线推送兜底（阶段二）：App 被华为强停（stopped=true）时由系统
+      // HMS Core 通道弹锁屏告警；与在线壳 WS 检测时刻二选一，天然不双响。
+      // fire-and-forget 必须兜住拒绝：离线推送任何异常都不得波及主广播链路
+      dispatchHmsCry(!!debug?.bypassThrottle, debug)
+        .catch(e => console.error('[HMS] 离线推送异常:', e?.message ?? e));
     }
     // 失联看门狗: 持续离线超过确认窗口才推（瞬断不打扰），恢复补发一次
     if (to === STATUS.OFFLINE) {
@@ -162,9 +234,11 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     // 不渲染波形，省流量省电。req.url 在 upgrade 阶段已成功解析过，此处不会抛
     ws.alertOnly = new URL(req.url, 'http://localhost').searchParams.get('mode') === 'alert';
     // 心跳存活标记：ws 库协议层自动回 pong（ESP32 固件 server_link.cpp 手写了
-    // ping→pong 回执），清扫循环据此识别死连接
+    // ping→pong 回执），清扫循环据此识别死连接。lastAliveAt 另记应用层心跳
+    // 时刻（协议 pong + 应用层 ping 都刷新），防双响门控据此判「活跃在线」
     ws.isAlive = true;
-    ws.on('pong', () => { ws.isAlive = true; });
+    ws.lastAliveAt = Date.now();
+    ws.on('pong', () => { ws.isAlive = true; ws.lastAliveAt = Date.now(); });
     if (clientType === 'esp32') {
       esp32Client = ws;
       // 监听偏好持久化 (2026-11-19 语义调整): 设备 (重)连后自行补发当前
@@ -189,6 +263,7 @@ export function createWSServer(server, detector, dataStore, familyStore) {
         const msg = JSON.parse(raw.toString());
 
         if (msg.type === 'ping') {
+          ws.lastAliveAt = Date.now();
           ws.send(JSON.stringify({ type: 'pong' }));
           return;
         }
