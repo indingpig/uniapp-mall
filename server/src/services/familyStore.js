@@ -241,6 +241,65 @@ class FamilyStore {
     throw new FamilyError(401, '请先登录或扫码加入家庭共享');
   }
 
+  /** ===== 会话级推送 Token（阶段二 HMS 直连，方案-uts-keepalive独立进程 §3.4）=====
+   *  pushTokens 挂在会话记录（owner.tokens[] 项 / member 项）上：登出、改密踢旧
+   *  会话、移除成员、解散家庭时随会话一并消失，绝不给已吊销身份继续推送。 */
+
+  /** 绑定本机当前会话的推送 Token（vendor 目前仅 'huawei'） */
+  setPushToken(familyToken, vendor, token) {
+    const target = this._findSession(familyToken);
+    if (!target) {
+      throw new FamilyError(404, '会话不存在，请重新登录');
+    }
+    if (!target.pushTokens) {
+      target.pushTokens = {};
+    }
+    target.pushTokens[vendor] = { token, updatedAt: Date.now() };
+    this._persist();
+  }
+
+  /** 解绑本机当前会话的推送 Token；原本就没有时返回 false（幂等） */
+  clearPushToken(familyToken, vendor) {
+    const target = this._findSession(familyToken);
+    if (!target?.pushTokens?.[vendor]) return false;
+    delete target.pushTokens[vendor];
+    this._persist();
+    return true;
+  }
+
+  /** 按通道枚举全部会话的推送 Token（下发离线推送用）：
+   *  [{ familyToken, hmsToken }]——familyToken 供防双响门控与会话剔除用 */
+  getPushTokens(vendor) {
+    const out = [];
+    const { owner, members } = this.registry;
+    if (owner && Array.isArray(owner.tokens)) {
+      for (const t of owner.tokens) {
+        const hms = t.pushTokens?.[vendor]?.token;
+        if (hms) out.push({ familyToken: t.token, hmsToken: hms });
+      }
+    }
+    for (const m of members) {
+      const hms = m.pushTokens?.[vendor]?.token;
+      if (hms) out.push({ familyToken: m.token, hmsToken: hms });
+    }
+    return out;
+  }
+
+  /** 按会话 token 定位记录：owner.tokens[] 项（带账号）→ 存量 claim 的 owner → member */
+  _findSession(familyToken) {
+    const { owner } = this.registry;
+    if (owner) {
+      if (hasAccount(owner) && Array.isArray(owner.tokens)) {
+        const t = owner.tokens.find(t => t.token === familyToken);
+        if (t) return t;
+      }
+      else if (owner.token === familyToken) {
+        return owner;
+      }
+    }
+    return this.registry.members.find(m => m.token === familyToken) ?? null;
+  }
+
   /** 角色感知的成员总览；member 不可见待确认邀请（P-02 只读，管理是 owner 的事） */
   overview(auth) {
     this._pruneInvites();
