@@ -219,7 +219,7 @@ pnpm run type-check   # vue-tsc 类型检查
 - 开发者工具**拒绝 UNC 路径**：把 dist 映射成本地符号链接后导入 GUI（一次即可）：
   `mklink /D D:\bc-mp \\wsl.localhost\Ubuntu\home\sheldon\projects\babycryMonitor\uniapp\dist\dev\mp-weixin`
 - 之后全自动：改代码 → vite 重编译 → WSL dist 更新 → IDE 监听 `D:\bc-mp` 自动刷新模拟器
-- mp-weixin 的 appid 是真实小程序 ID（`manifest.config.ts`），预览/真机调试可用；开发者工具需扫码登录
+- mp-weixin 的 appid 从本地环境变量 `VITE_MP_WEIXIN_APPID` 读取（推荐配置在被忽略的 `uniapp/.env.local`，`manifest.config.ts` 动态注入生成 `src/manifest.json`），预览/真机调试可用；开发者工具需扫码登录
 - **别依赖 `cli.bat`**：当前版本（2.02.2609250）CLI 有已知问题：服务端口开着却报「已关闭」、宣称可交互输入 y 确认但实际没有该交互、HTTP `/v2/open` 会把 IDE 搞崩；走 GUI 导入 + 文件监听最稳
 
 ### server（在 `server/` 下执行）

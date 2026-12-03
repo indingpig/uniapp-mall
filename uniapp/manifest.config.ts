@@ -1,4 +1,26 @@
+import { dirname } from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
 import { defineManifestConfig } from '@uni-helper/vite-plugin-uni-manifest';
+import { loadEnv } from 'vite';
+
+// 解析当前构建 mode（优先 --mode/-m 参数，次选 NODE_ENV）
+function resolveEnvMode(): string {
+  const idx = process.argv.findIndex(arg => arg === '--mode' || arg === '-m');
+  if (idx !== -1 && process.argv[idx + 1]) {
+    return process.argv[idx + 1];
+  }
+  const eq = process.argv.find(arg => arg.startsWith('--mode='));
+  if (eq) {
+    return eq.slice('--mode='.length);
+  }
+  return process.env.NODE_ENV === 'production' ? 'production' : 'development';
+}
+
+const configDir = dirname(fileURLToPath(import.meta.url));
+const env = loadEnv(resolveEnvMode(), configDir);
+const mpWeixinAppId = env.VITE_MP_WEIXIN_APPID || process.env.VITE_MP_WEIXIN_APPID || '';
 
 export default defineManifestConfig({
   'name': '宝宝监护器',
@@ -133,7 +155,8 @@ export default defineManifestConfig({
   'quickapp': {},
   /* 小程序特有相关 */
   'mp-weixin': {
-    appid: '',
+    // 从本地环境变量读取（推荐填在被 .gitignore 忽略的 uniapp/.env.local），未配置时留空
+    appid: mpWeixinAppId,
     setting: {
       urlCheck: false,
     },
