@@ -16,6 +16,7 @@ import { onLoad } from '@dcloudio/uni-app';
 import { computed, reactive, ref } from 'vue';
 import { authErrorOf, loginByPassword } from '@/api/auth';
 import { CACHE_KEY } from '@/constants/cache';
+import { showAppModal } from '@/utils/appModal';
 import { applyOwnerAuth } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
 import { ensureKeepAliveSynced } from '@/utils/keepalive';
@@ -95,10 +96,10 @@ async function onSubmit() {
   }
 }
 
-function onForgot() {
+async function onForgot() {
   if (submitting.value)
     return;
-  uni.showModal({
+  await showAppModal({
     title: '忘记密码',
     content: '请联系服务器管理员在服务器上执行密码重置命令恢复访问；重置后所有已登录设备会退出，需用新密码重新登录。',
     showCancel: false,
@@ -192,6 +193,8 @@ function goRegister() {
         <text class="link link--alt" :class="{ 'link--muted': submitting }" @click="goRegister">立即注册</text>
       </view>
     </view>
+
+    <AppModal />
   </view>
 </template>
 

@@ -16,6 +16,7 @@ import { useBabyMonitor } from '@/hooks/useBabyMonitor';
 import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useBatteryWhitelistPrompt } from '@/hooks/useBatteryWhitelistPrompt';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { showAppModal } from '@/utils/appModal';
 import { fmtDateKey } from '@/utils/babyEvents';
 import { debugDiag, isDebugMode, setDebugMode } from '@/utils/debugMode';
 import {
@@ -318,7 +319,7 @@ function onBellTap() {
   goHistory();
 }
 
-function onListenTap() {
+async function onListenTap() {
   // 监听 = 设备端持久偏好 (2026-11-19 语义): 开关写设备 NVS, 不随 App 在线
   // 启停, 状态以 listenState 回执为准。关闭监护会停掉哭声识别与提醒推送,
   // 二次确认防误触
@@ -327,16 +328,15 @@ function onListenTap() {
     return;
   }
   if (listening.value) {
-    uni.showModal({
+    const ok = await showAppModal({
       title: '关闭监护',
       content: '关闭后设备不再识别哭声，也不会推送提醒。确定关闭？',
       confirmText: '关闭监护',
       cancelText: '再想想',
-      success: (res) => {
-        if (res.confirm)
-          sendCmd('listen_off');
-      },
     });
+    if (!ok)
+      return;
+    sendCmd('listen_off');
     return;
   }
   sendCmd('listen_on');
@@ -413,17 +413,15 @@ function onManualJoinTap() {
 }
 
 /** 扫码异常一步恢复：提示原因并提供「重新扫码」，无需退回首页重点（方案 §4） */
-function confirmRescan(message: string) {
-  uni.showModal({
+async function confirmRescan(message: string) {
+  const ok = await showAppModal({
     title: '扫码未成功',
     content: message,
     confirmText: '重新扫码',
     cancelText: '取消',
-    success: ({ confirm }) => {
-      if (confirm)
-        onScanJoinTap();
-    },
   });
+  if (ok)
+    onScanJoinTap();
 }
 
 /** 扫码入口：解析新 payload（join 免确认 / invite 需确认）；旧地址码已升级 */
@@ -608,23 +606,21 @@ async function submitManualJoin() {
 }
 
 /** 受邀加入（邀请码自带称呼，无需再填）：通用确认弹框 */
-function confirmInviteJoin(parsed: { server: string; code: string; name?: string }) {
-  uni.showModal({
+async function confirmInviteJoin(parsed: { server: string; code: string; name?: string }) {
+  const ok = await showAppModal({
     title: '接受邀请',
     content: `接受${parsed.name ? `「${parsed.name}」的` : ''}邀请，加入家庭共享？加入后仅可只读查看`,
     confirmText: '接受',
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      acceptFamilyInvite(parsed.server, parsed.code)
-        .then((result) => {
-          finalizeJoin(result, parsed.server);
-        })
-        .catch((e) => {
-          uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
-        });
-    },
   });
+  if (!ok)
+    return;
+  acceptFamilyInvite(parsed.server, parsed.code)
+    .then((result) => {
+      finalizeJoin(result, parsed.server);
+    })
+    .catch((e) => {
+      uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+    });
 }
 
 /** 统一落地：server 注册成员 → 写本机身份与配对记录 → 成功页（板④） */
@@ -1117,6 +1113,8 @@ onBeforeUnmount(() => {
     </view>
 
     <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载（未登录态隐藏） -->
+
+    <AppModal />
   </view>
 </template>
 

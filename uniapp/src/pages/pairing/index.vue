@@ -6,6 +6,7 @@ import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
 import { useBLE } from '@/hooks/useBLE';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { showAppModal } from '@/utils/appModal';
 import { getIcon } from '@/utils/icons';
 import { isValidServerUrl } from '@/utils/server';
 import { getConnectedSsid, scanWifiQr } from '@/utils/wifi';
@@ -474,8 +475,8 @@ function onOpenAppSettings() {
   uni.openAppAuthorizeSetting();
 }
 
-function onPermissionExplain() {
-  uni.showModal({
+async function onPermissionExplain() {
+  await showAppModal({
     title: '为什么需要蓝牙权限',
     content: '蓝牙与附近设备权限仅用于扫描并连接监护器，不用于定位或收集位置信息。',
     showCancel: false,
@@ -952,6 +953,8 @@ onBeforeUnmount(() => {
         </view>
       </template>
     </view>
+
+    <AppModal />
   </view>
 </template>
 

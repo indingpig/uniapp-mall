@@ -2,6 +2,7 @@
 import type { MonitorSettings } from '@/utils/monitorSettings';
 import { onShow } from '@dcloudio/uni-app';
 import { computed, onBeforeUnmount, ref } from 'vue';
+import { showAppModal } from '@/utils/appModal';
 import { getIcon } from '@/utils/icons';
 import {
   getKeepAliveWsState,
@@ -142,22 +143,20 @@ function onBatteryWhitelistTap() {
 }
 
 /** 自启动引导：确认后按机型跳转（ROM 版本差异大，失败自动降级应用详情页） */
-function onAutoStartTap() {
-  uni.showModal({
+async function onAutoStartTap() {
+  const ok = await showAppModal({
     title: '允许自启动',
     content: '将跳转到系统自启动管理页，允许本应用自启动并关闭省电限制，可大幅降低锁屏后被杀概率',
     confirmText: '去设置',
     cancelText: '暂不',
-    success: ({ confirm }) => {
-      if (confirm)
-        openAutoStartSettings();
-    },
   });
+  if (ok)
+    openAutoStartSettings();
 }
 
 /** 最近任务栏加锁引导（方案 §3 部署清单）：无系统 API 可跳，文字引导一步完成 */
-function onRecentsLockTap() {
-  uni.showModal({
+async function onRecentsLockTap() {
+  await showAppModal({
     title: '最近任务栏加锁',
     content: '打开系统多任务列表，找到宝宝监护器卡片，下拉卡片（华为为点卡片上的锁图标）完成加锁。加锁后家人点「一键清理」不会杀掉守护，白天提醒更稳。',
     confirmText: '知道了',
@@ -290,6 +289,8 @@ function goBack() {
         </AppButton>
       </view>
     </view>
+
+    <AppModal />
   </view>
 </template>
 

@@ -7,6 +7,7 @@ import { fetchDevice, fetchDeviceSettings, fetchStatsSummary, openDeviceProvisio
 import { dissolveFamily, removeFamilyMember } from '@/api/family';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
+import { showAppModal, showAppModalInput } from '@/utils/appModal';
 import { clearFamilyIdentity, familyErrorMessage, getFamilyMember, getFamilyRole } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
 import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
@@ -362,29 +363,26 @@ function goBack() {
 }
 
 /** 重命名（规范 5.5：输入弹框；清空输入 = 恢复默认显示名） */
-function onRename() {
-  uni.showModal({
+async function onRename() {
+  const res = await showAppModalInput({
     title: '重命名设备',
-    editable: true,
     placeholderText: '输入设备名称',
     content: deviceName.value,
-    success: ({ confirm, content }) => {
-      if (!confirm)
-        return;
-      const name = (content || '').trim();
-      if (!name) {
-        nickname.value = '';
-        uni.removeStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE);
-        uni.showToast({ title: '已恢复默认名称', icon: 'none' });
-        return;
-      }
-      if (name === deviceName.value)
-        return;
-      nickname.value = name;
-      uni.setStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE, name);
-      uni.showToast({ title: '已重命名', icon: 'none' });
-    },
   });
+  if (!res.ok)
+    return;
+  const name = res.content.trim();
+  if (!name) {
+    nickname.value = '';
+    uni.removeStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE);
+    uni.showToast({ title: '已恢复默认名称', icon: 'none' });
+    return;
+  }
+  if (name === deviceName.value)
+    return;
+  nickname.value = name;
+  uni.setStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE, name);
+  uni.showToast({ title: '已重命名', icon: 'none' });
 }
 
 /**
@@ -395,46 +393,42 @@ function onRename() {
  * 所有成员同步失效。owner 本机登录身份保留（2026-11-29 白名单方案）——
  * 解除配对后无需重新注册/登录，reLaunch 回首页「去配对设备」态。
  */
-function onUnpair() {
-  uni.showModal({
+async function onUnpair() {
+  const ok = await showAppModal({
     title: '解除配对',
     content: `将清除本机与 ${deviceName.value} 的配对记录及服务器地址，设备本身不受影响；已分享的家庭成员将同步失去访问权限。可随时重新扫描并配对接回。`,
     confirmText: '解除配对',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      // E-14 联动：解散家庭注册表（成员端经 WS familyChanged 收敛）；owner 身份保留
-      dissolveFamily().catch(() => {});
-      clearPairingRecords();
-      uni.showToast({ title: '已解除配对', icon: 'none' });
-      setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
-    },
+    danger: true,
   });
+  if (!ok)
+    return;
+  // E-14 联动：解散家庭注册表（成员端经 WS familyChanged 收敛）；owner 身份保留
+  dissolveFamily().catch(() => {});
+  clearPairingRecords();
+  uni.showToast({ title: '已解除配对', icon: 'none' });
+  setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
 }
 
 /** 成员退出共享（E-13 自助路径）：清成员身份与配对记录，不影响设备与其他成员 */
-function onMemberExit() {
+async function onMemberExit() {
   const me = getFamilyMember();
   if (!me)
     return;
-  uni.showModal({
+  const ok = await showAppModal({
     title: '退出家庭共享',
     content: '退出后将立即失去查看与接收提醒的权限，历史数据不会删除；如需再查看，请让家人重新邀请。',
     confirmText: '退出',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      removeFamilyMember(me.id).then(() => {
-        clearFamilyIdentity();
-        clearPairingRecords();
-        uni.showToast({ title: '已退出家庭共享', icon: 'none' });
-        setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
-      }).catch((e) => {
-        uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
-      });
-    },
+    danger: true,
+  });
+  if (!ok)
+    return;
+  removeFamilyMember(me.id).then(() => {
+    clearFamilyIdentity();
+    clearPairingRecords();
+    uni.showToast({ title: '已退出家庭共享', icon: 'none' });
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }).catch((e) => {
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
   });
 }
 
@@ -633,6 +627,8 @@ function onLeaveTap() {
         </view>
       </view>
     </view>
+
+    <AppModal />
   </view>
 </template>
 

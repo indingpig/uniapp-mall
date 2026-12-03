@@ -20,6 +20,7 @@
  */
 
 import { CACHE_KEY } from '@/constants/cache';
+import { showAppModal } from '@/utils/appModal';
 import { incrementDebugNotify, isDebugMode } from '@/utils/debugMode';
 import { isKeepAliveRunning, isKeepAliveWsConnected } from '@/utils/keepalive';
 
@@ -104,21 +105,16 @@ function requestPostNotifications(): Promise<boolean> {
 }
 
 /** 引导用户去系统设置开启通知；确认并跳转 → true（开关保持打开），取消 → false */
-function guideToSystemSettings(): Promise<boolean> {
-  return new Promise((resolve) => {
-    uni.showModal({
-      title: '通知已被系统关闭',
-      content: '去系统设置中允许本应用发送通知，才能收到哭声提醒',
-      confirmText: '去设置',
-      cancelText: '暂不',
-      success: ({ confirm }) => {
-        if (confirm)
-          uni.openAppAuthorizeSetting();
-        resolve(!!confirm);
-      },
-      fail: () => resolve(false),
-    });
+async function guideToSystemSettings(): Promise<boolean> {
+  const go = await showAppModal({
+    title: '通知已被系统关闭',
+    content: '去系统设置中允许本应用发送通知，才能收到哭声提醒',
+    confirmText: '去设置',
+    cancelText: '暂不',
   });
+  if (go)
+    uni.openAppAuthorizeSetting();
+  return go;
 }
 
 /**
@@ -126,20 +122,18 @@ function guideToSystemSettings(): Promise<boolean> {
  * App 内关闭只停业务推送，若系统通知仍开启，弹确认框引导用户去系统设置
  * 一并关闭；取消则仅保留 App 内关闭。系统通知本来就关着时静默跳过。
  */
-export function guideOffSystemNotification(): void {
+export async function guideOffSystemNotification(): Promise<void> {
   // #ifdef APP-PLUS
   if (!isNotificationAuthorized())
     return;
-  uni.showModal({
+  const go = await showAppModal({
     title: '同时关闭系统通知？',
     content: '仅关闭应用内推送会保留系统通知通道。若想彻底不再收到本应用任何提醒，需在系统设置中一并关闭。',
     confirmText: '去设置',
     cancelText: '仅关闭应用内',
-    success: ({ confirm }) => {
-      if (confirm)
-        uni.openAppAuthorizeSetting();
-    },
   });
+  if (go)
+    uni.openAppAuthorizeSetting();
   // #endif
 }
 

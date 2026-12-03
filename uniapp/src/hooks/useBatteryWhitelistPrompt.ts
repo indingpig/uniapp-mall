@@ -1,5 +1,6 @@
 import { onShow } from '@dcloudio/uni-app';
 import { CACHE_KEY } from '@/constants/cache';
+import { showAppModal } from '@/utils/appModal';
 import { isIgnoringBatteryOptimizations, isKeepAliveAvailable, isKeepAliveEnabled, requestIgnoreBatteryOptimizations } from '@/utils/keepalive';
 import { hasLocalPairing } from '@/utils/storage';
 
@@ -18,7 +19,7 @@ import { hasLocalPairing } from '@/utils/storage';
  * 优化毫无意义，用户也不知道那是干嘛的。
  */
 export function useBatteryWhitelistPrompt() {
-  onShow(() => {
+  onShow(async () => {
     // #ifdef APP-PLUS
     if (!isKeepAliveAvailable() || !isKeepAliveEnabled() || !hasLocalPairing())
       return;
@@ -31,20 +32,19 @@ export function useBatteryWhitelistPrompt() {
     if (isIgnoringBatteryOptimizations())
       return;
 
-    uni.showModal({
+    const go = await showAppModal({
       title: '让监护在后台更稳定',
       content: '关闭本应用的电池优化，锁屏后监护连接才不容易被系统中断。点「去设置」后选择「允许」。',
       confirmText: '去设置',
       cancelText: '暂不',
-      success: ({ confirm }) => {
-        try {
-          uni.setStorageSync(CACHE_KEY.BATTERY_PROMPT_DONE, true);
-        }
-        catch { /* 记不住最多再弹一次，不阻塞 */ }
-        if (confirm)
-          requestIgnoreBatteryOptimizations();
-      },
     });
+    // 「暂不」也记为已提示（监护 App 反复弹系统级授权会很烦）
+    try {
+      uni.setStorageSync(CACHE_KEY.BATTERY_PROMPT_DONE, true);
+    }
+    catch { /* 记不住最多再弹一次，不阻塞 */ }
+    if (go)
+      requestIgnoreBatteryOptimizations();
     // #endif
   });
 }

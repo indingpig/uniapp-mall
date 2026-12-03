@@ -5,6 +5,8 @@ import type { WavStreamSession } from '@/utils/wavStream';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { CACHE_KEY } from '@/constants/cache';
 import { useBLE } from '@/hooks/useBLE';
+import { showAppModal } from '@/utils/appModal';
+import { showAppSheet } from '@/utils/appSheet';
 import {
   agcWindowize,
   buildWav,
@@ -318,14 +320,11 @@ function probeConnect(): Promise<boolean> {
   });
 }
 
-function pickDevice(devices: BLEDevice[]): Promise<BLEDevice> {
-  return new Promise((resolve, reject) => {
-    uni.showActionSheet({
-      itemList: devices.slice(0, 6).map(d => d.name),
-      success: ({ tapIndex }) => resolve(devices[tapIndex]),
-      fail: () => reject(new Error('已取消选择设备')),
-    });
-  });
+async function pickDevice(devices: BLEDevice[]): Promise<BLEDevice> {
+  const tapIndex = await showAppSheet({ items: devices.slice(0, 6).map(d => d.name) });
+  if (tapIndex < 0)
+    throw new Error('已取消选择设备');
+  return devices[tapIndex];
 }
 
 /**
@@ -701,21 +700,19 @@ function addCategory() {
   addLog(`新增分类: ${key}`);
 }
 
-function removeCategory(key: string) {
+async function removeCategory(key: string) {
   if (categories.value.length <= 1)
     return;
-  uni.showModal({
+  const ok = await showAppModal({
     title: '删除分类',
     content: `删除 "${key}"？（已保存的 WAV 文件不受影响）`,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      categories.value = categories.value.filter(c => c.key !== key);
-      if (selectedCat.value === key)
-        selectedCat.value = categories.value[0].key;
-      storage.set(CACHE_KEY.COLLECT_CATEGORIES, categories.value);
-    },
   });
+  if (!ok)
+    return;
+  categories.value = categories.value.filter(c => c.key !== key);
+  if (selectedCat.value === key)
+    selectedCat.value = categories.value[0].key;
+  storage.set(CACHE_KEY.COLLECT_CATEGORIES, categories.value);
 }
 
 /* ==================== 其他 ==================== */
@@ -863,6 +860,9 @@ onBeforeUnmount(() => {
         </text>
       </scroll-view>
     </view>
+
+    <AppModal />
+    <AppSheet />
   </view>
 </template>
 

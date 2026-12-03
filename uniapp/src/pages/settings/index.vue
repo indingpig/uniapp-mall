@@ -10,9 +10,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { logoutAccount } from '@/api/auth';
 import { fetchDevice, fetchDeviceSettings, updateDeviceSettings } from '@/api/baby';
 import { fetchFamilyOverview, removeFamilyMember } from '@/api/family';
-import { colors } from '@/constants/colors';
 import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { showAppModal } from '@/utils/appModal';
 import { isDebugMode, setDebugMode } from '@/utils/debugMode';
 import {
   clearFamilyIdentity,
@@ -335,56 +335,52 @@ function onAccountTap() {
 }
 
 /** 成员退出共享（E-13）：清成员身份与配对记录，回首页未登录态 */
-function onMemberExit() {
+async function onMemberExit() {
   const me = getFamilyMember();
   if (!me)
     return;
-  uni.showModal({
+  const ok = await showAppModal({
     title: '退出家庭共享',
     content: '退出后将立即失去查看与接收提醒的权限，历史数据不会删除；如需再查看，请让家人重新邀请。',
     confirmText: '退出',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      removeFamilyMember(me.id).then(() => {
-        // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
-        clearFamilyIdentity();
-        clearPairingRecords();
-        uni.showToast({ title: '已退出家庭共享', icon: 'none' });
-        setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
-      }).catch((e) => {
-        uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
-      });
-    },
+    danger: true,
+  });
+  if (!ok)
+    return;
+  removeFamilyMember(me.id).then(() => {
+    // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
+    clearFamilyIdentity();
+    clearPairingRecords();
+    uni.showToast({ title: '已退出家庭共享', icon: 'none' });
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }).catch((e) => {
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
   });
 }
 
 /** 底部红字操作卡：所有者「退出登录」/ 成员「退出家庭共享」（方案 §4） */
-function onLogout() {
+async function onLogout() {
   if (familyRole.value === 'member') {
     onMemberExit();
     return;
   }
   if (familyRole.value === 'none')
     return;
-  uni.showModal({
+  const ok = await showAppModal({
     title: '退出登录',
     content: '退出后将清除本机登录身份并吊销当前设备会话，其他已登录设备不受影响；配对记录与服务器地址保留。',
     confirmText: '退出登录',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      // 服务端吊销当前 token；失败不阻断本地收敛（token 已失效时 401 全局收敛兜底）
-      logoutAccount().catch(() => {});
-      // 仅清身份，保留配对记录与服务器地址（方案 §2.5：回到首页未登录态）；
-      // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
-      clearFamilyIdentity();
-      uni.showToast({ title: '已退出登录', icon: 'none' });
-      setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
-    },
+    danger: true,
   });
+  if (!ok)
+    return;
+  // 服务端吊销当前 token；失败不阻断本地收敛（token 已失效时 401 全局收敛兜底）
+  logoutAccount().catch(() => {});
+  // 仅清身份，保留配对记录与服务器地址（方案 §2.5：回到首页未登录态）；
+  // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
+  clearFamilyIdentity();
+  uni.showToast({ title: '已退出登录', icon: 'none' });
+  setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
 }
 
 /* ------------------------------------------------------------------ */
@@ -593,6 +589,8 @@ onBeforeUnmount(() => {
     </view>
 
     <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载 -->
+
+    <AppModal />
   </view>
 </template>
 
