@@ -955,12 +955,6 @@ onBeforeUnmount(() => {
   </view>
 </template>
 
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
-
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
@@ -974,27 +968,12 @@ page {
 /*  导航栏                                                              */
 /* ------------------------------------------------------------------ */
 .navbar {
-  gap: 20rpx;
   // 吸顶（.sticky-top 原子类：sticky/top/z/不透明背景），返回键行固定不随内容滚走。
   // 状态栏避让放进自身 padding —— sticky top:0 吸到的是屏幕最上沿，吸顶后背景盖住
   // 状态栏区域，标题始终在系统状态栏下方
   // 顶部 32rpx = H5 端顶栏呼吸间距（避让变量为 0 时仍离屏幕顶一指宽）；App 端叠加在状态栏避让之上。
   // 用 padding 而非 margin：margin 在盒外会把 min-height 100vh 的页面顶出滚动条
-  padding: calc(var(--status-bar-height) + 32rpx) 0 20rpx;
-
-  &__back {
-    width: 56rpx;
-    height: 56rpx;
-  }
-
-  &__back-icon {
-    width: 40rpx;
-    height: 40rpx;
-  }
-
-  &__title {
-    font-size: 33rpx; // nav-title 17px
-  }
+  @include nav-back-row;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1076,7 +1055,7 @@ page {
 }
 
 .card {
-  padding: 32rpx;
+  @include card-base($shadow: false);
 }
 
 /* ---------- 扫描卡 ---------- */
@@ -1420,9 +1399,7 @@ page {
   &__value {
     display: block;
     max-width: 320rpx;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    @include ellipsis-line;
     font-size: 24rpx;
   }
 
@@ -1624,24 +1601,12 @@ page {
 
 /* ---------- 配对成功弹框（规范 5.4 板 2） ---------- */
 .success-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)：遮罩必须连顶栏一起压暗，否则顶栏「浮」在弹框上
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: $color-mask;
+  // 遮罩必须连顶栏一起压暗，否则顶栏「浮」在弹框上
+  @include mask-overlay;
 }
 
 .success-modal {
-  box-sizing: border-box;
-  width: 590rpx;
-  padding: 48rpx 40rpx 32rpx;
-  border-radius: 32rpx;
-  background-color: $color-card;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  @include dialog-card(590rpx, 48rpx 40rpx 32rpx, 32rpx, $border: false);
 
   &__check {
     width: 124rpx; // 64px
@@ -1692,9 +1657,7 @@ page {
   &__row-value {
     display: block;
     max-width: 380rpx;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    @include ellipsis-line;
     font-size: 25rpx;
     font-weight: 500;
     color: $color-text-primary;
@@ -1713,23 +1676,13 @@ page {
 
 /* ---------- 「其他网络」弹框（完整列表选择器，遮罩/白卡与成功弹框同款） ---------- */
 .net-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 200; // 与成功弹框一致，高于吸顶顶栏
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: $color-mask;
+  // 与成功弹框一致，高于吸顶顶栏
+  @include mask-overlay;
 }
 
 .net-modal {
-  box-sizing: border-box;
-  width: 590rpx; // 与成功弹框同宽
-  padding: 40rpx 32rpx 20rpx;
-  border-radius: 32rpx;
-  background-color: $color-card;
-  display: flex;
-  flex-direction: column;
+  // 与成功弹框同宽
+  @include dialog-card(590rpx, 40rpx 32rpx 20rpx, 32rpx, $border: false, $align-center: false);
 
   &__title {
     font-size: 33rpx; // nav-title 级
@@ -1759,9 +1712,7 @@ page {
     display: block;
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    @include ellipsis-line;
     font-size: 28rpx;
     color: $color-text-primary;
 

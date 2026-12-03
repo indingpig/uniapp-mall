@@ -624,8 +624,7 @@ page {
 }
 
 .page-title {
-  padding: 16rpx 4rpx 0;
-  font-size: 56rpx;
+  @include page-title;
 }
 
 .section__title {

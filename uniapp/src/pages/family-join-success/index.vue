@@ -74,12 +74,6 @@ function goHome() {
   </view>
 </template>
 
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
-
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
@@ -87,7 +81,7 @@ page {
   flex-direction: column;
   padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: calc(var(--status-bar-height) + rpx(20));
-  padding-bottom: calc(40rpx + env(safe-area-inset-bottom)); // CTA 避让全面屏手势条
+  @include pb-safe(40rpx); // CTA 避让全面屏手势条
   min-height: 100vh;
   background-color: $color-bg;
 }

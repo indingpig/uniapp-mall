@@ -293,12 +293,6 @@ function goBack() {
   </view>
 </template>
 
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
-
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
@@ -315,22 +309,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .navbar {
-  gap: 20rpx;
-  padding: calc(var(--status-bar-height) + 32rpx) 0 20rpx;
-
-  &__back {
-    width: 56rpx;
-    height: 56rpx;
-  }
-
-  &__back-icon {
-    width: 40rpx;
-    height: 40rpx;
-  }
-
-  &__title {
-    font-size: 33rpx; // nav-title 17px
-  }
+  @include nav-back-row;
 }
 
 /* ------------------------------------------------------------------ */
@@ -338,8 +317,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .card {
-  padding: 32rpx;
-  box-shadow: $shadow-card;
+  @include card-base;
 }
 
 .card--status {
@@ -493,6 +471,6 @@ page {
 
 .cta-wrap {
   margin-top: auto; // 吸收剩余空间贴底；内容超高时退化为 gap-3 的最小间距
-  padding-bottom: env(safe-area-inset-bottom);
+  @include pb-safe;
 }
 </style>

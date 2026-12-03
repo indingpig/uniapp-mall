@@ -1347,8 +1347,7 @@ page {
 /*  卡片通用                                                            */
 /* ------------------------------------------------------------------ */
 .card {
-  padding: 32rpx;
-  box-shadow: $shadow-card;
+  @include card-base;
 }
 
 .card--status {
@@ -1649,25 +1648,11 @@ page {
 /*  加入弹框（设计板 24 弹框 A/B，基底同配对成功弹框：遮罩白卡）           */
 /* ------------------------------------------------------------------ */
 .mask {
-  position: fixed;
-  inset: 0;
-  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: $color-mask;
+  @include mask-overlay;
 }
 
 .join-dialog {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: rpx(334);
-  padding: rpx(24) rpx(20) rpx(20);
-  background-color: $color-card;
-  border: 1px solid $color-border;
-  border-radius: rpx(20);
+  @include dialog-card(rpx(334), rpx(24) rpx(20) rpx(20), rpx(20));
 
   &__title {
     font-size: rpx(18);
@@ -1697,15 +1682,7 @@ page {
   }
 
   &__input {
-    box-sizing: border-box;
-    width: 100%;
-    height: rpx(48);
-    padding: 0 rpx(14);
-    font-size: rpx(14);
-    color: $color-text-primary;
-    background-color: $color-card;
-    border: 1px solid $color-border;
-    border-radius: rpx(12);
+    @include field-input;
 
     // 加入码：18px/600 等宽字距（设计板 24 弹框 B）
     &--code {
@@ -1810,17 +1787,6 @@ page {
 
 /* 提交中指示器（14px 白色旋转环，按钮置灰防重复提交） */
 .dialog-spinner {
-  width: rpx(14);
-  height: rpx(14);
-  border: rpx(2) solid rgba($color-white, 0.35);
-  border-top-color: $color-white;
-  border-radius: 50%;
-  animation: dialog-spin 0.8s linear infinite;
-}
-
-@keyframes dialog-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  @include spinner-ring;
 }
 </style>

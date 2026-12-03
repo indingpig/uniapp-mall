@@ -665,12 +665,6 @@ const neutralRatio = computed(() =>
   </view>
 </template>
 
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
-
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
@@ -689,8 +683,7 @@ page {
 }
 
 .page-title {
-  padding: 16rpx 4rpx 0;
-  font-size: 56rpx;
+  @include page-title;
 }
 
 /* ---------- 分段控件（h42 r22） ---------- */
@@ -713,7 +706,7 @@ page {
 
 /* ---------- 卡片通用 ---------- */
 .card {
-  padding: 32rpx;
+  @include card-base($shadow: false);
 }
 
 .card__title {

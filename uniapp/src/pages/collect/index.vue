@@ -748,7 +748,7 @@ onBeforeUnmount(() => {
     <!-- 顶部导航行:全局 navigationStyle=custom,自绘返回按钮 -->
     <view class="nav-row flex items-center">
       <view class="nav-row__back flex items-center justify-center" @tap="goBack">
-        <image class="nav-row__icon" :src="getIcon('chevron-left', 'ink')" mode="aspectFit" />
+        <image class="nav-row__back-icon" :src="getIcon('chevron-left', 'ink')" mode="aspectFit" />
       </view>
       <text class="nav-row__title font-bold text-main">哭声数据采集</text>
     </view>
@@ -875,30 +875,14 @@ onBeforeUnmount(() => {
   min-height: 100vh;
   box-sizing: border-box;
   // 覆盖模板 p-3 的底距：日志卡不再贴死屏幕下沿（scoped 特异度高于原子类，同属性勿重复依赖原子类）
-  padding-bottom: calc(28rpx + env(safe-area-inset-bottom));
+  @include pb-safe(28rpx);
 }
 
 .nav-row {
-  gap: 16rpx;
-  // 全局 navigationStyle=custom,顶部让出状态栏
-  // 状态栏避让：Android webview 的 env(safe-area-inset-top) 恒为 0（iOS 刘海才有值），
-  // 必须用 uni-app 内置变量 --status-bar-height（App=真实高度，H5=0，微信小程序=25px）
-  padding-top: calc(var(--status-bar-height) + 8rpx);
-
-  // 透明热区返回键：与账号管理/后台守护/设备详情等二级页统一（无圆底）
-  &__back {
-    width: 56rpx;
-    height: 56rpx;
-  }
-
-  &__icon {
-    width: 40rpx;
-    height: 40rpx;
-  }
-
-  &__title {
-    font-size: 34rpx;
-  }
+  // 状态栏避让：必须用 uni-app 内置变量 --status-bar-height（App=真实高度，H5=0，微信小程序=25px），
+  // Android webview 的 env(safe-area-inset-top) 恒为 0。子元素统一 __back/__back-icon/__title
+  // （与二级页 navbar 同名，模板同步改）
+  @include nav-back-row(16rpx, 8rpx, null, 34rpx);
 }
 
 .card--log {

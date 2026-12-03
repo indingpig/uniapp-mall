@@ -636,12 +636,6 @@ function onLeaveTap() {
   </view>
 </template>
 
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
-
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
@@ -649,7 +643,7 @@ page {
   flex-direction: column;
   padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0; // 状态栏避让移入吸顶 navbar 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
-  padding-bottom: calc(rpx(24) + env(safe-area-inset-bottom)); // 底部说明文字避让全面屏手势条
+  @include pb-safe(rpx(24)); // 底部说明文字避让全面屏手势条
   min-height: 100vh;
   background-color: $color-bg;
 }
@@ -659,23 +653,8 @@ page {
 /* ------------------------------------------------------------------ */
 
 .navbar {
-  gap: 20rpx;
   // 吸顶（.sticky-top 原子类），状态栏避让放进自身 padding（写法同配对页）
-  padding: calc(var(--status-bar-height) + 32rpx) 0 20rpx;
-
-  &__back {
-    width: 56rpx;
-    height: 56rpx;
-  }
-
-  &__back-icon {
-    width: 40rpx;
-    height: 40rpx;
-  }
-
-  &__title {
-    font-size: 33rpx; // nav-title 17px
-  }
+  @include nav-back-row;
 
   &__action {
     margin-left: auto;
@@ -690,8 +669,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .card {
-  padding: 32rpx;
-  box-shadow: $shadow-card;
+  @include card-base;
 }
 
 .card--overview {
@@ -711,9 +689,7 @@ page {
 /* WiFi 行的 SSID 值：单行省略，防长 SSID 挤压「更换」/箭头或换行撑破行高 */
 .row-value--ssid {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @include ellipsis-line;
 }
 
 /* WiFi 行「更换」入口：与 SSID 之间留出间距（list-row 默认零 gap，避免粘连） */
@@ -730,25 +706,11 @@ page {
 /* ------------------------------------------------------------------ */
 
 .mask {
-  position: fixed;
-  inset: 0;
-  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: $color-mask;
+  @include mask-overlay;
 }
 
 .wifi-modal {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: rpx(334);
-  padding: rpx(24) rpx(20) rpx(20);
-  background-color: $color-card;
-  border: 1px solid $color-border;
-  border-radius: rpx(20);
+  @include dialog-card(rpx(334), rpx(24) rpx(20) rpx(20), rpx(20));
   // 严格垂直居中（2026-11-30 真机定稿；设计稿 v1.1.30 原 y380 下移 91px
   // 为露出「更换」入口，真机评估后改回居中，其余不变）
 

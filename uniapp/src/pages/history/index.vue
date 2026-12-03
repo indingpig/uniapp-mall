@@ -243,12 +243,6 @@ const sleepText = computed(() => fmtDuration(sleepMs.value));
   </view>
 </template>
 
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
-
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
@@ -260,7 +254,7 @@ page {
   flex-direction: column;
   overflow: hidden;
   background-color: $color-bg;
-  padding-bottom: calc(160rpx + env(safe-area-inset-bottom)); // 悬浮 TabBar + 手势条一致呼吸距
+  @include pb-safe(160rpx); // 悬浮 TabBar + 手势条一致呼吸距
 }
 
 .navbar {
@@ -276,8 +270,7 @@ page {
 }
 
 .page-title {
-  padding: 16rpx 4rpx 0;
-  font-size: 56rpx;
+  @include page-title;
 }
 
 /* ---------- 日期条 ---------- */

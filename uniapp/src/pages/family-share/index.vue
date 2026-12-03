@@ -527,12 +527,6 @@ function goBack() {
   </view>
 </template>
 
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
-
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
@@ -549,22 +543,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .navbar {
-  gap: 20rpx;
-  padding: calc(var(--status-bar-height) + 32rpx) 0 20rpx;
-
-  &__back {
-    width: 56rpx;
-    height: 56rpx;
-  }
-
-  &__back-icon {
-    width: 40rpx;
-    height: 40rpx;
-  }
-
-  &__title {
-    font-size: 33rpx;
-  }
+  @include nav-back-row($title-size: 33rpx);
 
   &__action {
     margin-left: auto;
@@ -726,24 +705,11 @@ page {
 /* ------------------------------------------------------------------ */
 
 .mask {
-  position: fixed;
-  inset: 0;
-  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: $color-mask;
+  @include mask-overlay;
 }
 
 .dialog {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 590rpx;
-  padding: 48rpx 40rpx 32rpx;
-  border-radius: 32rpx;
-  background-color: $color-card;
+  @include dialog-card(590rpx, 48rpx 40rpx 32rpx, 32rpx, $border: false);
 
   &--invite {
     padding-top: 40rpx;

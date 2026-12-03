@@ -273,7 +273,7 @@ function goLogin() {
   position: relative;
   min-height: 100vh;
   box-sizing: border-box;
-  padding-bottom: calc(rpx(28) + env(safe-area-inset-bottom));
+  @include pb-safe(rpx(28));
 }
 
 /* 返回键（v1.1.29：x16、状态栏下方 y56、40×40 热区 + 24px ic-chevron-left） */
@@ -394,18 +394,7 @@ function goLogin() {
 }
 
 .btn-spinner {
-  width: rpx(14);
-  height: rpx(14);
-  border: rpx(2) solid rgba($color-white, 0.35);
-  border-top-color: $color-white;
-  border-radius: 50%;
-  animation: auth-spin 0.8s linear infinite;
-}
-
-@keyframes auth-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  @include spinner-ring;
 }
 
 .card__alt {
