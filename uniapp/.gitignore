@@ -13,6 +13,9 @@ unpackage
 dist
 *.local
 
+# 由 manifest.config.ts 动态生成（可能注入本地环境变量中的真实 AppID，勿提交）
+src/manifest.json
+
 # Arduino build artifacts
 arduino/**/build/
 *.inob

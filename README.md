@@ -31,7 +31,7 @@ babycryMonitor/
 │   │   └── styles/                  # 全局 SCSS（主题 token + 原子类 utilities.scss）
 │   ├── scripts/                     # 图标/字体构建（gen-icons / gen-iconfont / gen-tabbar-icons，改逻辑改脚本后重跑）
 │   ├── pages.config.ts              # 页面/tabBar 配置（生成 src/pages.json，勿手改）
-│   ├── manifest.config.ts           # 多端配置（生成 src/manifest.json，勿手改；含小程序真实 AppID）
+│   ├── manifest.config.ts           # 多端配置（动态生成 src/manifest.json，勿手改；小程序 AppID 读 VITE_MP_WEIXIN_APPID）
 │   └── disign/                      # UI 设计稿导出 + 图标库（设计源文件，勿改名）
 │
 ├── server/                          # Node.js 后端（Express + ws，ESM）
