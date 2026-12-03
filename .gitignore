@@ -69,3 +69,6 @@ uniapp/_tmp_*
 server/firmware/
 # OTA 发布目标配置（真实 VPS 地址/用户，占位模板见 .ota-publish.env.example）
 .ota-publish.env
+
+# 华为 AGC 配置：含 client_secret/api_key，严禁入库（真值放 server/.env；本文件仅本地留存）
+agconnect-services.json

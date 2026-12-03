@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, execSync } from 'node:child_process';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 /**
  * UTS 插件本地编译自查（云端打包前的守门员）
  *
@@ -135,6 +135,61 @@ process.env.UNI_INPUT_DIR = SRC_DIR;
 const OUT_ROOT = path.join(os.tmpdir(), 'uts-local-check');
 process.env.UNI_OUTPUT_DIR = OUT_ROOT;
 
+/**
+ * 插件级本地编译 classpath：uniapp/.uts-compile-libs/<pluginId>/ 下的 .jar 与
+ * .aar（aar 是 zip，自动抽出 classes.jar 缓存到 OUT_ROOT，aar 内容变化靠
+ * mtime 不变即可，这里按目标 jar 是否存在重抽）。用途：云端才有的第三方 Maven
+ * 依赖（如 HMS push）本地 kotlinc 看不到，把对应 aar 丢进该目录即可本地复现
+ * 云端编译。目录整体 gitignore；严禁改放插件 libs/——会与 config.json 远程
+ * 依赖重复打包进基座（2026-12-03 方案-uts-keepalive独立进程 §3.3）。
+ */
+function pluginJars(pluginId) {
+  const dir = path.join(UNIAPP_DIR, '.uts-compile-libs', pluginId);
+  if (!existsSync(dir)) {
+    return [];
+  }
+  const jars = [];
+  for (const f of readdirSync(dir).sort()) {
+    const full = path.join(dir, f);
+    if (f.endsWith('.jar')) {
+      jars.push(full);
+    }
+    else if (f.endsWith('.aar')) {
+      // aar = zip：先验魔数（PK）——华为仓某些 artifact 直链会返回防爬 HTML
+      const head = readFileSync(full).subarray(0, 2);
+      if (head[0] !== 0x50 || head[1] !== 0x4B) {
+        console.error(`   ⚠ ${f} 不是 zip/aar（疑似防爬 HTML），跳过——本地编译可能缺类`);
+        continue;
+      }
+      const cacheDir = path.join(OUT_ROOT, 'aar-classes', pluginId);
+      const dest = path.join(cacheDir, `${f.slice(0, -4)}.jar`);
+      if (!existsSync(dest)) {
+        mkdirSync(cacheDir, { recursive: true });
+        const cmd = process.platform === 'win32'
+          ? `tar -xOf "${full}" classes.jar > "${dest}"`
+          : `unzip -p '${full}' classes.jar > '${dest}'`;
+        try {
+          execSync(cmd, { stdio: 'pipe' });
+        }
+        catch {
+          // 解压失败（如 aar 内无 classes.jar）：清残留，下方按缺失处理
+        }
+      }
+      if (existsSync(dest) && readFileSync(dest).subarray(0, 2).toString() === 'PK') {
+        jars.push(dest);
+      }
+      else {
+        try {
+          rmSync(dest, { force: true });
+        }
+        catch { /* ignore */ }
+        console.error(`   ⚠ ${f} 内无 classes.jar，跳过——本地编译可能缺类`);
+      }
+    }
+  }
+  return jars;
+}
+
 let failed = 0;
 
 for (const pluginId of plugins) {
@@ -193,8 +248,12 @@ for (const pluginId of plugins) {
     continue;
   }
 
-  // 2) kotlinc 编译（用云端等价的默认 classpath）
-  const cp = defaultJars().join(path.delimiter);
+  // 2) kotlinc 编译（云端等价的默认 classpath + 插件级本地追加 jar）
+  const extraJars = pluginJars(pluginId);
+  if (extraJars.length > 0) {
+    console.log(`   ℹ 本地追加 ${extraJars.length} 个 jar（.uts-compile-libs/${pluginId}/）`);
+  }
+  const cp = [...defaultJars(), ...extraJars].join(path.delimiter);
   const jarOut = path.join(OUT_ROOT, `${pluginId}.jar`);
   // Windows 上 kotlinc.bat 必须经 shell 调起：较新版本 Node 对 .bat 直接
   // execFileSync 会抛 EINVAL，且 e.stdout/e.stderr 为空——旧逻辑落进
