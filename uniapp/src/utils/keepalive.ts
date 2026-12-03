@@ -16,6 +16,7 @@
 import { getWsState, heartbeat, isRunning, setDebugMode, setForeground, start, stop, updateConfig } from '@/uni_modules/uts-keepalive';
 // #endif
 import { getFamilyMember, getFamilyOwner } from '@/utils/family';
+import { syncHmsPushToken, unbindHmsPushToken } from '@/utils/hmsPush';
 import { loadMonitorSettings } from '@/utils/monitorSettings';
 import { resolveApiBaseUrl } from '@/utils/server';
 import { hasLocalPairing } from '@/utils/storage';
@@ -258,9 +259,13 @@ export function syncKeepAliveConfig(): void {
 export function ensureKeepAliveSynced(): void {
   if (isKeepAliveEnabled() && hasLocalPairing()) {
     startKeepAlive();
-    return;
   }
-  syncKeepAliveConfig();
+  else {
+    syncKeepAliveConfig();
+  }
+  // HMS 离线推送 Token 同步（阶段二）：共用身份落盘时机，插件侧幂等 +
+  // 非华为机静默降级，H5/小程序端为空实现（hmsPush.ts 内部条件编译）
+  syncHmsPushToken();
 }
 
 export function stopKeepAlive(): void {
@@ -272,6 +277,8 @@ export function stopKeepAlive(): void {
     console.warn('[keepalive] 停止前台服务失败:', e);
   }
   // #endif
+  // 用户显式退出后台监护：主动解绑本机 HMS 推送 Token（服务端不再下发）
+  unbindHmsPushToken();
 }
 
 /**

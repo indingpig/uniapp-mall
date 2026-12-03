@@ -34,4 +34,6 @@ export const CACHE_KEY = {
   BATTERY_PROMPT_DONE: 'BABY_BATTERY_PROMPT_DONE',
   /** 上次登录手机号（仅用于登录页回填，绝不存密码；方案-登录注册与手机白名单 §4） */
   LAST_LOGIN_PHONE: 'BABY_LAST_LOGIN_PHONE',
+  /** 上次已上报的 HMS Push Token（变化才上报，避免重启后重复打接口；阶段二 HMS 直连） */
+  HMS_LAST_TOKEN: 'BABY_HMS_LAST_TOKEN',
 } as const;

@@ -21,6 +21,7 @@ import {
   getFamilyOwner,
   getFamilyRole,
 } from '@/utils/family';
+import { syncHmsPushToken, unbindHmsPushToken } from '@/utils/hmsPush';
 import { getIcon } from '@/utils/icons';
 import {
   isKeepAliveAvailable,
@@ -120,6 +121,8 @@ async function onPushNotifyChange() {
     persistSettings();
     // 本机推送开关变化即时同步壳轮询配置（兜底态副文/告警门控实时生效）
     syncKeepAliveConfig();
+    // 本机推送关 = 服务端不再对本机下发 HMS 离线推送（阶段二）
+    unbindHmsPushToken();
     guideOffSystemNotification();
     return;
   }
@@ -127,6 +130,8 @@ async function onPushNotifyChange() {
   if (ok) {
     persistSettings();
     syncKeepAliveConfig();
+    // 重新开闸：若此前解绑过，恢复 HMS Token 上报（幂等，非华为机静默跳过）
+    syncHmsPushToken();
     return;
   }
   settings.value.pushNotify = false;

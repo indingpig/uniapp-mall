@@ -1,5 +1,6 @@
 <script setup>
 import { onHide, onLaunch, onShow } from '@dcloudio/uni-app';
+import { syncHmsPushToken } from '@/utils/hmsPush';
 import { isKeepAliveEnabled, setKeepAliveForeground, startKeepAlive, syncKeepAliveConfig } from '@/utils/keepalive';
 import { setAppForeground } from '@/utils/notify';
 import { hasLocalPairing } from '@/utils/storage';
@@ -16,6 +17,10 @@ onLaunch(() => {
   if (isKeepAliveEnabled() && hasLocalPairing()) {
     startKeepAlive();
   }
+  // HMS 离线推送 Token 冷启同步（阶段二）：onLaunch 走的是 startKeepAlive 而
+  // 非 ensureKeepAliveSynced，已登录老用户升级新基座后只有这里能触发首次上报
+  // （幂等；非华为机/未登录静默跳过）
+  syncHmsPushToken();
 });
 
 // 前后台标记：哭声通知只在后台发（前台由页面内铃声/状态卡承担提醒）。
