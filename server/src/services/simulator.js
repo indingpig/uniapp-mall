@@ -1,9 +1,16 @@
 let timer = null;
 
-export function startSimulator(detector, dataStore) {
+/**
+ * 启动内置模拟器。
+ * @param {object} [opts]
+ * @param {() => boolean} [opts.gate] 调试接管期间返回 true：暂停模拟器喂入，
+ *   避免与调试台的模拟状态互殴（debugEngine Override 锁，方案 §4.2）
+ */
+export function startSimulator(detector, dataStore, { gate = null } = {}) {
   let count = 0;
 
   timer = setInterval(() => {
+    if (gate?.()) return;
     count++;
 
     // 模拟不同场景的 RMS 值

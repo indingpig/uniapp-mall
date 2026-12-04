@@ -121,6 +121,62 @@ export class Detector extends EventEmitter {
     this.emit('statusChange', { from: prev, to: newStatus, timestamp: this.lastStatusChange });
   }
 
+  /**
+   * 调试台强制切状态（仅调试链路调用，正常业务只走 feed()）。
+   * 绕过滑动窗口统计直接落到目标态；事件结构向后兼容（debug 字段仅调试路径携带）。
+   * @param {string} newStatus STATUS 枚举值，非法值直接拒绝返回 false
+   * @param {object} [opts]
+   * @param {object|null} [opts.debug] 调试标记，随 statusChange 事件透传给 App
+   *   （如 { seq, bypassThrottle, allowForeground, stackNotify }）
+   * @param {boolean} [opts.bypassCooldown] 忽略 5s 哭闹冷却（高频连发压测用）
+   * @returns {boolean} 是否成功切换
+   */
+  forceStatus(newStatus, { debug = null, bypassCooldown = false } = {}) {
+    if (!Object.values(STATUS).includes(newStatus)) return false;
+    // 非 offline 目标态刷新数据时间，防止 15s 离线看门狗在模拟期间误判；
+    // 目标态本身就是 offline 时保留旧时间戳，让看门狗逻辑自然成立
+    if (newStatus !== STATUS.OFFLINE) this.lastDataTime = Date.now();
+    if (newStatus === STATUS.CRYING) {
+      this.lastCryTime = bypassCooldown ? 0 : Date.now();
+    }
+    const timestamp = Date.now();
+    if (this.status === newStatus) {
+      // 高频连点场景（已 crying 再点一次）：仍发射同态事件给调试链路，
+      // 保证 App 侧每次点击都有清晰的 statusChange 上升沿；正常 _changeStatus 去重不受影响
+      if (debug) {
+        this.emit('statusChange', { from: newStatus, to: newStatus, timestamp, debug });
+      }
+      return true;
+    }
+    const prev = this.status;
+    this.status = newStatus;
+    this.lastStatusChange = timestamp;
+    this.emit('statusChange', {
+      from: prev,
+      to: newStatus,
+      timestamp,
+      ...(debug ? { debug } : {}),
+    });
+    return true;
+  }
+
+  /**
+   * 调试台模拟「有动静」事件（睡眠中的短暂响动，不改主状态）。
+   * @param {object} [opts]
+   * @param {number} [opts.rms] 模拟音量值（真实路径取自最新采样，调试给固定参考值）
+   * @param {boolean} [opts.recordHistory] 是否落 events 表（默认 false，与历史库隔离）
+   */
+  emitNoise({ rms = 130, recordHistory = false } = {}) {
+    const now = Date.now();
+    this.lastNoiseTime = now;
+    this.emit('noise', { timestamp: now, rms, recordHistory });
+  }
+
+  /** 调试接管期间维持数据新鲜度，防止离线看门狗误判（debugEngine 500ms 心跳调用） */
+  markDataFresh() {
+    this.lastDataTime = Date.now();
+  }
+
   _startOfflineWatch() {
     this.offlineTimer = setInterval(() => {
       if (this.status === STATUS.OFFLINE) return;

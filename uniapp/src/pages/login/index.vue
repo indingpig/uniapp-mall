@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 登录页（设计板 22 五态 / 设计规范 v1.1.29 §5.6，方案-登录注册与手机白名单 §4）
+ * 登录页（设计板 22 五态 / 设计规范 v1.1.29 §5.6）
  *
  * 状态：默认 / 校验错误 / 账号或密码错误 / 提交中 / 表单级错误。
  * - 校验错误：字段级就地报错（红框 + 20px 固定槽行内文案），不弹 toast
@@ -16,6 +16,7 @@ import { onLoad } from '@dcloudio/uni-app';
 import { computed, reactive, ref } from 'vue';
 import { authErrorOf, loginByPassword } from '@/api/auth';
 import { CACHE_KEY } from '@/constants/cache';
+import { showAppModal } from '@/utils/appModal';
 import { applyOwnerAuth } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
 import { ensureKeepAliveSynced } from '@/utils/keepalive';
@@ -95,10 +96,10 @@ async function onSubmit() {
   }
 }
 
-function onForgot() {
+async function onForgot() {
   if (submitting.value)
     return;
-  uni.showModal({
+  await showAppModal({
     title: '忘记密码',
     content: '请联系服务器管理员在服务器上执行密码重置命令恢复访问；重置后所有已登录设备会退出，需用新密码重新登录。',
     showCancel: false,
@@ -192,6 +193,8 @@ function goRegister() {
         <text class="link link--alt" :class="{ 'link--muted': submitting }" @click="goRegister">立即注册</text>
       </view>
     </view>
+
+    <AppModal />
   </view>
 </template>
 
@@ -201,7 +204,7 @@ function goRegister() {
   position: relative;
   min-height: 100vh;
   box-sizing: border-box;
-  padding-bottom: calc(rpx(28) + env(safe-area-inset-bottom));
+  @include pb-safe(rpx(28));
 }
 
 /* 返回键（v1.1.29：x16、状态栏下方 y56、40×40 热区 + 24px ic-chevron-left） */
@@ -322,18 +325,7 @@ function goRegister() {
 
 /* 提交中指示器（设计板 22：14px 旋转环，整表禁用防重复提交） */
 .btn-spinner {
-  width: rpx(14);
-  height: rpx(14);
-  border: rpx(2) solid rgba($color-white, 0.35);
-  border-top-color: $color-white;
-  border-radius: 50%;
-  animation: auth-spin 0.8s linear infinite;
-}
-
-@keyframes auth-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  @include spinner-ring;
 }
 
 .card__alt {

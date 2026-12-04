@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, execSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 /**
  * UTS 插件本地编译自查（云端打包前的守门员）
  *
@@ -92,7 +92,11 @@ if (!existsSync(KOTLINC) && !existsSync(`${KOTLINC}.bat`)) {
   console.error(`✗ 找不到 HBuilderX 自带 kotlinc: ${KOTLINC}`);
   process.exit(2);
 }
-const kotlincPath = existsSync(KOTLINC) ? KOTLINC : `${KOTLINC}.bat`;
+/* kotlinc 发行包同时带无扩展名的 Linux shell 脚本和 .bat：Windows 上必须选 .bat
+   （无扩展名脚本 execFileSync 直接 ENOENT，2026-12-02 实证） */
+const kotlincPath = process.platform === 'win32'
+  ? (existsSync(`${KOTLINC}.bat`) ? `${KOTLINC}.bat` : KOTLINC)
+  : (existsSync(KOTLINC) ? KOTLINC : `${KOTLINC}.bat`);
 
 /** UTS 编译的默认 classpath（含 lib.5plus.base-release.jar，okhttp 的 dc.squareup.* 就在里面） */
 function defaultJars() {
@@ -130,6 +134,61 @@ if (plugins.length === 0) {
 process.env.UNI_INPUT_DIR = SRC_DIR;
 const OUT_ROOT = path.join(os.tmpdir(), 'uts-local-check');
 process.env.UNI_OUTPUT_DIR = OUT_ROOT;
+
+/**
+ * 插件级本地编译 classpath：uniapp/.uts-compile-libs/<pluginId>/ 下的 .jar 与
+ * .aar（aar 是 zip，自动抽出 classes.jar 缓存到 OUT_ROOT，aar 内容变化靠
+ * mtime 不变即可，这里按目标 jar 是否存在重抽）。用途：云端才有的第三方 Maven
+ * 依赖（如 HMS push）本地 kotlinc 看不到，把对应 aar 丢进该目录即可本地复现
+ * 云端编译。目录整体 gitignore；严禁改放插件 libs/——会与 config.json 远程
+ * 依赖重复打包进基座（2026-12-03 方案-uts-keepalive独立进程 §3.3）。
+ */
+function pluginJars(pluginId) {
+  const dir = path.join(UNIAPP_DIR, '.uts-compile-libs', pluginId);
+  if (!existsSync(dir)) {
+    return [];
+  }
+  const jars = [];
+  for (const f of readdirSync(dir).sort()) {
+    const full = path.join(dir, f);
+    if (f.endsWith('.jar')) {
+      jars.push(full);
+    }
+    else if (f.endsWith('.aar')) {
+      // aar = zip：先验魔数（PK）——华为仓某些 artifact 直链会返回防爬 HTML
+      const head = readFileSync(full).subarray(0, 2);
+      if (head[0] !== 0x50 || head[1] !== 0x4B) {
+        console.error(`   ⚠ ${f} 不是 zip/aar（疑似防爬 HTML），跳过——本地编译可能缺类`);
+        continue;
+      }
+      const cacheDir = path.join(OUT_ROOT, 'aar-classes', pluginId);
+      const dest = path.join(cacheDir, `${f.slice(0, -4)}.jar`);
+      if (!existsSync(dest)) {
+        mkdirSync(cacheDir, { recursive: true });
+        const cmd = process.platform === 'win32'
+          ? `tar -xOf "${full}" classes.jar > "${dest}"`
+          : `unzip -p '${full}' classes.jar > '${dest}'`;
+        try {
+          execSync(cmd, { stdio: 'pipe' });
+        }
+        catch {
+          // 解压失败（如 aar 内无 classes.jar）：清残留，下方按缺失处理
+        }
+      }
+      if (existsSync(dest) && readFileSync(dest).subarray(0, 2).toString() === 'PK') {
+        jars.push(dest);
+      }
+      else {
+        try {
+          rmSync(dest, { force: true });
+        }
+        catch { /* ignore */ }
+        console.error(`   ⚠ ${f} 内无 classes.jar，跳过——本地编译可能缺类`);
+      }
+    }
+  }
+  return jars;
+}
 
 let failed = 0;
 
@@ -189,33 +248,92 @@ for (const pluginId of plugins) {
     continue;
   }
 
-  // 2) kotlinc 编译（用云端等价的默认 classpath）
-  const cp = defaultJars().join(path.delimiter);
-  const jarOut = path.join(OUT_ROOT, `${pluginId}.jar`);
-  try {
-    execFileSync(kotlincPath, [ktFile, '-cp', cp, '-d', jarOut, '-nowarn'], {
-      stdio: 'pipe',
-      encoding: 'utf8',
-    });
-    console.log('   ✓ Kotlin 编译通过');
+  // 2) kotlinc 编译（云端等价的默认 classpath + 插件级本地追加 jar）
+  const extraJars = pluginJars(pluginId);
+  if (extraJars.length > 0) {
+    console.log(`   ℹ 本地追加 ${extraJars.length} 个 jar（.uts-compile-libs/${pluginId}/）`);
   }
-  catch (e) {
-    const out = `${e.stdout ?? ''}${e.stderr ?? ''}`;
-    // 过滤 warning，只留 error
-    const allErrors = out.split('\n').filter(l => /: error:/.test(l));
-    // 已知假阳性特征：这些符号/类型要靠真机构建的 ExtAPI 注入层才能解析，本脚本不具备。
-    // 判定原则：只匹配「ExtAPI 类型缺失」这一类，绝不吞掉真实错误（如 okhttp 未解析、
-    // Number/Int 不符、catch 语法错）。
-    const EXTAPI_PATTERNS = /UniError|IUniError|errSubject|'errCode' overrides nothing|unresolved reference 'errMsg'|Resolver' was expected|UTSJSONObject', but|UTSJSONObject'\)|expected 'CharacteristicRef', actual 'UTSJSONObject'|Function2<|property must be initialized, be final, or be abstract/;
-    const errors = allErrors.filter(l => !EXTAPI_PATTERNS.test(l));
-    const suppressed = allErrors.length - errors.length;
-
-    if (errors.length === 0) {
-      // 全部是 ExtAPI 假阳性 —— 视为通过，但明确告知
-      console.log(`   ✓ Kotlin 编译通过（忽略 ${suppressed} 条 ExtAPI 假阳性，需云端最终确认）`);
-      continue;
+  const cp = [...defaultJars(), ...extraJars].join(path.delimiter);
+  const jarOut = path.join(OUT_ROOT, `${pluginId}.jar`);
+  // Windows 上 kotlinc.bat 必须经 shell 调起：较新版本 Node 对 .bat 直接
+  // execFileSync 会抛 EINVAL，且 e.stdout/e.stderr 为空——旧逻辑落进
+  // 「无 error 行 = 通过」分支造成假绿（2026-12-02 实证：uts-keepalive 曾被
+  // 误判「编译通过」，实际 kotlinc 从未执行）。shell 模式下 Node 只做
+  // args.join(' ')，含空格路径必须自行加引号。
+  const isWin = process.platform === 'win32';
+  const useShell = isWin && /\.(?:bat|cmd)$/i.test(kotlincPath);
+  const quoteForShell = a => (useShell && /[\s"&|^]/.test(a) ? `"${a}"` : a);
+  const kotlincArgs = [ktFile, '-cp', cp, '-d', jarOut, '-nowarn'];
+  let out = '';
+  let invoked = true;
+  if (useShell) {
+    const line = [kotlincPath, ...kotlincArgs].map(quoteForShell).join(' ');
+    try {
+      out = execSync(line, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
     }
+    catch (e) {
+      invoked = false;
+      out = `${e.stdout ?? ''}${e.stderr ?? ''}`;
+      // 调用层故障（EINVAL/ENOENT 等）判别特征：e.code 存在且输出里没有任何
+      // kotlinc 风格 error 行。必须硬判失败并打印 e.message，严禁假绿
+      if (e.code != null && !/: error:/.test(out)) {
+        console.error(`   ✗ kotlinc 调用失败（code=${e.code}，signal=${e.signal ?? '-'}）：${e.message}`);
+        try {
+          writeFileSync(path.join(OUT_ROOT, `${pluginId}.error.log`), `${e.message}\n${out}`);
+          console.error(`   完整日志: ${path.join(OUT_ROOT, `${pluginId}.error.log`)}`);
+        }
+        catch { /* ignore */ }
+        console.error(`   生成的 Kotlin 保留在: ${ktFile}`);
+        failed++;
+        continue;
+      }
+      // 有 error 行 = kotlinc 真跑了只是编译失败，走下方统一的 error 过滤
+    }
+  }
+  else {
+    try {
+      execFileSync(kotlincPath, kotlincArgs, { stdio: 'pipe', encoding: 'utf8' });
+    }
+    catch (e) {
+      invoked = false;
+      out = `${e.stdout ?? ''}${e.stderr ?? ''}`;
+      if (e.code != null && !/: error:/.test(out)) {
+        console.error(`   ✗ kotlinc 调用失败（code=${e.code}，signal=${e.signal ?? '-'}）：${e.message}`);
+        failed++;
+        continue;
+      }
+    }
+  }
 
+  // 过滤 warning，只留 error
+  const allErrors = out.split('\n').filter(l => /: error:/.test(l));
+  // 已知假阳性特征：这些符号/类型要靠真机构建的 ExtAPI 注入层才能解析，本脚本不具备。
+  // 判定原则：只匹配「ExtAPI 类型缺失」这一类，绝不吞掉真实错误（如 okhttp 未解析、
+  // Number/Int 不符、catch 语法错）。
+  const EXTAPI_PATTERNS = /UniError|IUniError|errSubject|'errCode' overrides nothing|unresolved reference 'errMsg'|Resolver' was expected|UTSJSONObject', but|UTSJSONObject'\)|expected 'CharacteristicRef', actual 'UTSJSONObject'|Function2<|property must be initialized, be final, or be abstract/;
+  const errors = allErrors.filter(l => !EXTAPI_PATTERNS.test(l));
+  const suppressed = allErrors.length - errors.length;
+
+  // 成功判据三重：调用未抛错 + 无真实 error 行 + jar 真的产出了。
+  // jar 不存在 = 编译实际未完成，即使没有任何 error 行也不许判通过
+  if (invoked && errors.length === 0 && existsSync(jarOut)) {
+    console.log(`   ✓ Kotlin 编译通过${suppressed > 0 ? `（忽略 ${suppressed} 条 ExtAPI 假阳性，需云端最终确认）` : ''}，jar: ${jarOut}`);
+    continue;
+  }
+
+  if (!invoked && allErrors.length === 0) {
+    // 进程异常退出且一行 error 都没解析到：输出异常，禁止当通过处理
+    console.error('   ✗ kotlinc 异常退出且未解析到任何 error 行——疑似调用层故障（shell/路径/权限），判定失败');
+  }
+  else if (invoked && errors.length === 0 && !existsSync(jarOut)) {
+    console.error('   ✗ 无 error 行但 jar 未产出——编译实际未完成，判定失败');
+  }
+  else if (errors.length === 0) {
+    // 全部是 ExtAPI 假阳性 —— 提示性通过（ExtAPI 插件本地无 jar 属预期，云端裁决）
+    console.log(`   ✓ Kotlin 编译通过（忽略 ${suppressed} 条 ExtAPI 假阳性，需云端最终确认）`);
+    continue;
+  }
+  else {
     console.error(`   ✗ Kotlin 编译失败（${errors.length} 处真实错误${suppressed ? `，另忽略 ${suppressed} 条 ExtAPI 假阳性` : ''}）：`);
     for (const l of errors.slice(0, 40)) {
       console.error(`     ${l.replace(OUT_ROOT, '<out>')}`);
@@ -223,16 +341,17 @@ for (const pluginId of plugins) {
     if (errors.length > 40) {
       console.error(`     ...还有 ${errors.length - 40} 处`);
     }
-    const raw = path.join(OUT_ROOT, `${pluginId}.error.log`);
-    try {
-      writeFileSync(raw, out);
-      console.error(`   完整日志: ${raw}`);
-    }
-    catch { /* ignore */ }
-    console.error(`   生成的 Kotlin 保留在: ${ktFile}（可直接对照行号）`);
-    failed++;
-    continue;
   }
+
+  const raw = path.join(OUT_ROOT, `${pluginId}.error.log`);
+  try {
+    writeFileSync(raw, out);
+    console.error(`   完整日志: ${raw}`);
+  }
+  catch { /* ignore */ }
+  console.error(`   生成的 Kotlin 保留在: ${ktFile}（可直接对照行号）`);
+  failed++;
+  continue;
 }
 
 console.log('');

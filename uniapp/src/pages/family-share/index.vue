@@ -20,7 +20,8 @@ import {
   removeFamilyMember,
   revokeFamilyInvite,
 } from '@/api/family';
-import { colors } from '@/constants/colors';
+import { showAppModal, showAppModalInput } from '@/utils/appModal';
+import { showAppSheet } from '@/utils/appSheet';
 import {
   avatarInitial,
   buildJoinQrPayload,
@@ -207,27 +208,24 @@ function drawInviteQr() {
 /*  邀请（需对方确认）                                                   */
 /* ------------------------------------------------------------------ */
 
-function onInviteTap() {
-  uni.showModal({
+async function onInviteTap() {
+  const res = await showAppModalInput({
     title: '邀请家人',
-    editable: true,
     placeholderText: '怎么称呼 TA（如：爸爸）',
-    success: ({ confirm, content }) => {
-      if (!confirm)
-        return;
-      const name = (content || '').trim();
-      if (!name) {
-        toast('请输入称呼');
-        return;
-      }
-      createFamilyInvite(name).then((data) => {
-        invite.value = data;
-        refreshAll();
-        nextTick(() => setTimeout(drawInviteQr, 60));
-      }).catch((e) => {
-        toast(familyErrorMessage(e));
-      });
-    },
+  });
+  if (!res.ok)
+    return;
+  const name = res.content.trim();
+  if (!name) {
+    toast('请输入称呼');
+    return;
+  }
+  createFamilyInvite(name).then((data) => {
+    invite.value = data;
+    refreshAll();
+    nextTick(() => setTimeout(drawInviteQr, 60));
+  }).catch((e) => {
+    toast(familyErrorMessage(e));
   });
 }
 
@@ -279,22 +277,20 @@ function confirmRemove() {
 }
 
 /** 待确认行 → 撤销邀请（板④脚注） */
-function onPendingTap(inv: FamilyInviteData) {
-  uni.showModal({
+async function onPendingTap(inv: FamilyInviteData) {
+  const ok = await showAppModal({
     title: '撤销邀请',
     content: `撤销发给「${inv.name}」的待确认邀请？`,
     confirmText: '撤销',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      revokeFamilyInvite(inv.id).then(() => {
-        toast('已撤销邀请');
-        refreshAll();
-      }).catch((e) => {
-        toast(familyErrorMessage(e));
-      });
-    },
+    danger: true,
+  });
+  if (!ok)
+    return;
+  revokeFamilyInvite(inv.id).then(() => {
+    toast('已撤销邀请');
+    refreshAll();
+  }).catch((e) => {
+    toast(familyErrorMessage(e));
   });
 }
 
@@ -302,25 +298,23 @@ function onPendingTap(inv: FamilyInviteData) {
 /*  分享二维码 CTA                                                      */
 /* ------------------------------------------------------------------ */
 
-function onShareQrTap() {
+async function onShareQrTap() {
   if (!joinCode.value)
     return;
   const items = ['复制邀请内容'];
   // #ifdef APP-PLUS
   items.unshift('保存二维码到相册');
   // #endif
-  uni.showActionSheet({
-    itemList: items,
-    success: ({ tapIndex }) => {
-      const label = items[tapIndex];
-      if (label === '复制邀请内容') {
-        copyShareText();
-      }
-      else {
-        saveQrToAlbum();
-      }
-    },
-  });
+  const tapIndex = await showAppSheet({ items });
+  if (tapIndex < 0)
+    return;
+  const label = items[tapIndex];
+  if (label === '复制邀请内容') {
+    copyShareText();
+  }
+  else {
+    saveQrToAlbum();
+  }
 }
 
 /** 扫码加入文本（免确认路径，5 分钟有效）。
@@ -350,30 +344,28 @@ function saveQrToAlbum() {
 /*  member 形态：退出共享（E-13 自助退出路径）                            */
 /* ------------------------------------------------------------------ */
 
-function onExitTap() {
+async function onExitTap() {
   const me = getFamilyMember();
   if (!me)
     return;
-  uni.showModal({
+  const ok = await showAppModal({
     title: '退出家庭共享',
     content: '退出后将立即失去查看与接收提醒的权限，历史数据不会删除；如需再查看，请让家人重新邀请。',
     confirmText: '退出',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      removeFamilyMember(me.id).then(() => {
-        // 修 Bug：成员退出原先漏清配对记录（PAIRED_DEVICE/PAIRED_SERVER_URL）且走
-        // switchTab——导致回首页仍以「已配对无身份」假态出现。清干净后 reLaunch
-        // 回未登录首屏（方案 §2.5）
-        clearFamilyIdentity();
-        clearPairingRecords();
-        toast('已退出家庭共享');
-        setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
-      }).catch((e) => {
-        toast(familyErrorMessage(e));
-      });
-    },
+    danger: true,
+  });
+  if (!ok)
+    return;
+  removeFamilyMember(me.id).then(() => {
+    // 修 Bug：成员退出原先漏清配对记录（PAIRED_DEVICE/PAIRED_SERVER_URL）且走
+    // switchTab——导致回首页仍以「已配对无身份」假态出现。清干净后 reLaunch
+    // 回未登录首屏（方案 §2.5）
+    clearFamilyIdentity();
+    clearPairingRecords();
+    toast('已退出家庭共享');
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }).catch((e) => {
+    toast(familyErrorMessage(e));
   });
 }
 
@@ -524,14 +516,11 @@ function goBack() {
         <text class="dialog__later text-muted" @tap="closeInviteModal">关闭</text>
       </view>
     </view>
+
+    <AppModal />
+    <AppSheet />
   </view>
 </template>
-
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
 
 <style lang="scss" scoped>
 .page {
@@ -549,22 +538,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .navbar {
-  gap: 20rpx;
-  padding: calc(var(--status-bar-height) + 32rpx) 0 20rpx;
-
-  &__back {
-    width: 56rpx;
-    height: 56rpx;
-  }
-
-  &__back-icon {
-    width: 40rpx;
-    height: 40rpx;
-  }
-
-  &__title {
-    font-size: 33rpx;
-  }
+  @include nav-back-row($title-size: 33rpx);
 
   &__action {
     margin-left: auto;
@@ -726,24 +700,11 @@ page {
 /* ------------------------------------------------------------------ */
 
 .mask {
-  position: fixed;
-  inset: 0;
-  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: $color-mask;
+  @include mask-overlay;
 }
 
 .dialog {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 590rpx;
-  padding: 48rpx 40rpx 32rpx;
-  border-radius: 32rpx;
-  background-color: $color-card;
+  @include dialog-card(590rpx, 48rpx 40rpx 32rpx, 32rpx, $border: false);
 
   &--invite {
     padding-top: 40rpx;

@@ -1,0 +1,153 @@
+/**
+ * 跨页面重复样式收口层（通用模式 mixin 集）
+ *
+ * 注入机制：经 vite.config.ts additionalData 以 `@use ... as *` 注入每个
+ * SCSS 编译单元，页面里直接 @include，零 import。与 page-layout/state/
+ * list-item/section 同类。
+ *
+ * ⚠️ 本文件必须保持零顶层 CSS 输出（只允许 mixin/@function）：additionalData
+ * 会把内容前置到每个 style 块，任何真实 CSS 都会在每个组件里重复输出一遍。
+ * 带真实 CSS 的全局类只能放 utilities.scss（App.vue 引入一次）。
+ *
+ * 提取口径（2026-12-03 全量扫描）：只收「逐字或参数可覆盖」的重复块；
+ * 同名不同义（login/register 的 .card 认证大卡、settings/stats 的大标题
+ * .navbar）不在此列，页面专属大段样式（pairing 步骤条/wifi 选择器、home
+ * 音量滑条等）不强行抽象。
+ */
+
+@use '@/styles/uni.scss' as *;
+
+/* ---------- 遮罩 ---------- */
+
+/// 全屏遮罩（弹框/动作条统一口径）：z-200 高于吸顶顶栏(.sticky-top z-100)，
+/// $color-mask 压暗。$bottom=true 内容贴底（底部动作条），否则 flex 居中（弹框）。
+@mixin mask-overlay($bottom: false) {
+  position: fixed;
+  inset: 0;
+  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
+  display: flex;
+  background-color: $color-mask;
+  @if $bottom {
+    flex-direction: column;
+    justify-content: flex-end;
+  } @else {
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+/* ---------- 弹框白卡 ---------- */
+
+/// 弹框白卡基底（flex 列布局、内容水平居中）。两档口径：
+/// - 确认/输入小卡（A 族）：dialog-card(rpx(334), rpx(24) rpx(20) rpx(20), rpx(20))
+/// - 展示大卡（B 族）：dialog-card(590rpx, 48rpx 40rpx 32rpx, 32rpx, $border: false)
+/// $align-center=false 用于顶部对齐的列表型弹框（配对页网络列表）。
+@mixin dialog-card($width, $padding, $radius, $border: true, $align-center: true) {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  @if $align-center {
+    align-items: center;
+  }
+  width: $width;
+  padding: $padding;
+  background-color: $color-card;
+  @if $border {
+    border: 1px solid $color-border;
+  }
+  border-radius: $radius;
+}
+
+/// 弹框输入框基底：h48 + 发丝线描边（join-dialog__input / name-field__input 同款；
+/// AppModal 的输入框亦同源）。变体（加密码 h52 字距档等）在页面用嵌套覆盖。
+@mixin field-input($height: rpx(48), $font-size: rpx(14), $radius: rpx(12)) {
+  box-sizing: border-box;
+  width: 100%;
+  height: $height;
+  padding: 0 rpx(14);
+  font-size: $font-size;
+  color: $color-text-primary;
+  background-color: $color-card;
+  border: 1px solid $color-border;
+  border-radius: $radius;
+}
+
+/* ---------- 加载指示 ---------- */
+
+/// 按钮内旋转环（提交中指示器，14px 白环）。keyframes 随 @include 展开进
+/// 各页 scoped 块，经 scoped hash 隔离互不冲突。
+@mixin spinner-ring($size: rpx(14)) {
+  width: $size;
+  height: $size;
+  border: rpx(2) solid rgba($color-white, 0.35);
+  border-top-color: $color-white;
+  border-radius: 50%;
+  animation: app-spin 0.8s linear infinite;
+
+  @keyframes app-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+
+/* ---------- 导航 ---------- */
+
+/// 二级页返回键导航行（模板配 .flex.items-center 原子类与 .sticky-top 吸顶）。
+/// 标准档：gap 20 / 状态栏避让 +32rpx / 底 20 / 标题 33rpx（nav-title 17px）。
+/// 调试页紧凑档：nav-back-row(16rpx, 8rpx, null, 34rpx)。
+/// 右侧动作（&__action，绿字右推）仅部分页面有，留在页面内定义。
+@mixin nav-back-row($gap: 20rpx, $pad-top: 32rpx, $pad-bottom: 20rpx, $title-size: 33rpx) {
+  gap: $gap;
+  @if $pad-bottom {
+    padding: calc(var(--status-bar-height) + $pad-top) 0 $pad-bottom;
+  } @else {
+    padding-top: calc(var(--status-bar-height) + $pad-top);
+  }
+
+  &__back {
+    width: 56rpx;
+    height: 56rpx;
+  }
+
+  &__back-icon {
+    width: 40rpx;
+    height: 40rpx;
+  }
+
+  &__title {
+    font-size: $title-size;
+  }
+}
+
+/* ---------- 容器 ---------- */
+
+/// 白卡容器基底：p32 + 可选卡片投影（login/register 的认证大卡与此无关，勿混用）。
+@mixin card-base($shadow: true) {
+  padding: 32rpx;
+  @if $shadow {
+    box-shadow: $shadow-card;
+  }
+}
+
+/// 内页大标题（设置/统计/历史三页同款）。
+@mixin page-title {
+  padding: 16rpx 4rpx 0;
+  font-size: 56rpx;
+}
+
+/* ---------- 文字 ---------- */
+
+/// 单行省略三件套（配合页面的 min-width:0 / max-width 使用）。
+@mixin ellipsis-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 安全区 ---------- */
+
+/// 底部安全区避让：内容高度 + env(safe-area-inset-bottom)（仅用于底部）。
+@mixin pb-safe($extra: 0rpx) {
+  padding-bottom: calc(#{$extra} + env(safe-area-inset-bottom));
+}

@@ -72,6 +72,9 @@ export function getFamilyRole(): FamilyRole {
 export function clearFamilyIdentity(): void {
   storage.remove(CACHE_KEY.FAMILY_OWNER);
   storage.remove(CACHE_KEY.FAMILY_MEMBER);
+  // HMS 推送上报指纹绑定会话（阶段二）：身份清除后指纹必须失效——同一台手机
+  // 重新登录拿到新 familyToken 时，即使 hmsToken 未变也要重新上报新会话
+  storage.remove(CACHE_KEY.HMS_LAST_TOKEN);
   syncFamilyRole();
 }
 

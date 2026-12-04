@@ -2,8 +2,10 @@
 import type { MonitorSettings } from '@/utils/monitorSettings';
 import { onShow } from '@dcloudio/uni-app';
 import { computed, onBeforeUnmount, ref } from 'vue';
+import { showAppModal } from '@/utils/appModal';
 import { getIcon } from '@/utils/icons';
 import {
+  getKeepAliveWsState,
   isIgnoringBatteryOptimizations,
   isKeepAliveAvailable,
   isKeepAliveRunning,
@@ -30,6 +32,15 @@ const batteryWhitelisted = ref(true);
 /** 前台服务实时状态：onShow / 开关切换后重查 */
 const keepAliveRunning = ref(false);
 
+/** 原生壳 WS 连接态文案（快照）：0=断开 1=连接中 2=在线 3=凭据失效 */
+const shellWsText = ref('断开');
+
+/** 统一刷新壳连接文案：onShow / 开关切换重查落定时同步，避免文案滞后（评审 5.4） */
+function refreshShellWsText() {
+  const wsState = getKeepAliveWsState();
+  shellWsText.value = wsState === 2 ? '在线' : wsState === 1 ? '连接中' : wsState === 3 ? '凭据失效' : '断开';
+}
+
 /** 启动过渡态（审查修复）：开启/重启服务到重查落定之间按乐观运行态展示，
  *  否则 keepAlive 已翻 true 而 keepAliveRunning 还没重查的 300ms 里会被
  *  误算成 interrupted——状态卡闪琥珀告警 + 底部弹出「重新开启守护」CTA */
@@ -54,6 +65,7 @@ function scheduleRunningRecheck(onSettled?: () => void) {
   guardRecheckTimer = setTimeout(() => {
     guardRecheckTimer = null;
     keepAliveRunning.value = isKeepAliveRunning();
+    refreshShellWsText();
     guardPending.value = false;
     onSettled?.();
   }, 300);
@@ -74,6 +86,7 @@ function refreshAll() {
   settings.value = loadMonitorSettings();
   batteryWhitelisted.value = isIgnoringBatteryOptimizations();
   keepAliveRunning.value = isKeepAliveRunning();
+  refreshShellWsText();
 }
 
 onBeforeUnmount(cancelRunningRecheck);
@@ -98,6 +111,8 @@ function onKeepAliveChange() {
     keepAliveRunning.value = false;
     // 关闭时三态必为 off，无 interrupted 误报风险，直接落定即可
     cancelRunningRecheck();
+    // 关闭即断壳连接，「实时连接」文案同步落「断开」，不等下次 onShow
+    refreshShellWsText();
   }
 }
 
@@ -128,16 +143,24 @@ function onBatteryWhitelistTap() {
 }
 
 /** 自启动引导：确认后按机型跳转（ROM 版本差异大，失败自动降级应用详情页） */
-function onAutoStartTap() {
-  uni.showModal({
+async function onAutoStartTap() {
+  const ok = await showAppModal({
     title: '允许自启动',
     content: '将跳转到系统自启动管理页，允许本应用自启动并关闭省电限制，可大幅降低锁屏后被杀概率',
     confirmText: '去设置',
     cancelText: '暂不',
-    success: ({ confirm }) => {
-      if (confirm)
-        openAutoStartSettings();
-    },
+  });
+  if (ok)
+    openAutoStartSettings();
+}
+
+/** 最近任务栏加锁引导（方案 §3 部署清单）：无系统 API 可跳，文字引导一步完成 */
+async function onRecentsLockTap() {
+  await showAppModal({
+    title: '最近任务栏加锁',
+    content: '打开系统多任务列表，找到宝宝监护器卡片，下拉卡片（华为为点卡片上的锁图标）完成加锁。加锁后家人点「一键清理」不会杀掉守护，白天提醒更稳。',
+    confirmText: '知道了',
+    showCancel: false,
   });
 }
 
@@ -190,10 +213,10 @@ function goBack() {
           </text>
           <text class="status-desc text-secondary block">
             {{ guardState === 'running'
-              ? '锁屏后仍能收到哭声提醒，无需保持应用在前台'
+              ? '原生实时连接，哭声提醒秒级到达，无需保持应用在前台'
               : (guardState === 'interrupted'
                 ? '系统清理了后台服务，实时提醒可能延迟或漏报'
-                : '开启后可在锁屏时维持实时连接') }}
+                : '开启后锁屏也能秒级收到哭声提醒') }}
           </text>
         </view>
       </view>
@@ -225,6 +248,17 @@ function goBack() {
             {{ keepAliveRunning ? '运行中' : '未运行' }}
           </text>
         </view>
+        <!-- 原生壳实时连接（方案-原生壳WebSocket秒级推送 §2.3）：秒级告警链路的真状态 -->
+        <view class="row">
+          <text class="row-title text-main">实时连接</text>
+          <view class="flex-1" />
+          <text
+            class="row-value"
+            :class="shellWsText === '在线' ? 'row-value--ok' : (shellWsText === '凭据失效' || shellWsText === '断开' ? 'row-value--warn' : 'row-value--muted')"
+          >
+            {{ shellWsText }}
+          </text>
+        </view>
         <view class="row" @tap="onAutoStartTap">
           <text class="row-title text-main">允许自启动</text>
           <view class="flex-1" />
@@ -232,12 +266,20 @@ function goBack() {
           <text class="row-value row-value--muted">去设置</text>
           <image class="row-chevron" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
         </view>
+        <view class="row" @tap="onRecentsLockTap">
+          <text class="row-title text-main">最近任务加锁</text>
+          <view class="flex-1" />
+          <!-- 系统无 API 查询/设置加锁状态，恒为中性动作，不伪造状态 -->
+          <text class="row-value row-value--muted">去设置</text>
+          <image class="row-chevron" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
+        </view>
       </view>
 
       <!-- ========= 说明卡（三态统一文案） ========= -->
       <view class="notes rounded-lg">
-        <text class="notes__line block">被系统清理后，仅在已配置云端推送时可改由推送送达；建议保持守护开启以维持实时连接。</text>
-        <text class="notes__line block">重启手机后守护自动切 30 秒轮询兜底哭声提醒，打开 App 恢复实时连接。</text>
+        <text class="notes__line block">守护开启后 App 原生实时连接直达服务器，哭声提醒秒级到达，锁屏、切其他应用都有效。</text>
+        <text class="notes__line block">重启手机后守护自动恢复实时连接，无需打开 App。</text>
+        <text class="notes__line block">建议在系统多任务列表为宝宝监护器加锁，防止「一键清理」误杀守护。</text>
       </view>
 
       <!-- ========= 底部主 CTA：仅中断态显示 ========= -->
@@ -247,14 +289,10 @@ function goBack() {
         </AppButton>
       </view>
     </view>
+
+    <AppModal />
   </view>
 </template>
-
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
 
 <style lang="scss" scoped>
 .page {
@@ -272,22 +310,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .navbar {
-  gap: 20rpx;
-  padding: calc(var(--status-bar-height) + 32rpx) 0 20rpx;
-
-  &__back {
-    width: 56rpx;
-    height: 56rpx;
-  }
-
-  &__back-icon {
-    width: 40rpx;
-    height: 40rpx;
-  }
-
-  &__title {
-    font-size: 33rpx; // nav-title 17px
-  }
+  @include nav-back-row;
 }
 
 /* ------------------------------------------------------------------ */
@@ -295,8 +318,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .card {
-  padding: 32rpx;
-  box-shadow: $shadow-card;
+  @include card-base;
 }
 
 .card--status {
@@ -450,6 +472,6 @@ page {
 
 .cta-wrap {
   margin-top: auto; // 吸收剩余空间贴底；内容超高时退化为 gap-3 的最小间距
-  padding-bottom: env(safe-area-inset-bottom);
+  @include pb-safe;
 }
 </style>

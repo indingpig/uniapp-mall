@@ -5,7 +5,7 @@
 > 已收口的历史交接文档已于 2026-11-28 删除归档（git 历史可找回）；结论蒸馏进本文与 AGENTS.md。
 > ⚠️ 本文 IP/令牌均为占位符，安全约束见 AGENTS.md。
 
-## 0. 三十秒看懂现状（2026-11-28 深夜）
+## 0. 三十秒看懂现状（2026-11-28 快照，未续写；最新进度以 `todo-产品.md` 与 `todolist.md` 为准——11-30 已割接生产 VPS + wss，12-01~03 OTA / 壳推送 / HMS 陆续落地）
 
 | 维度 | 状态 |
 |---|---|
@@ -22,47 +22,25 @@
 
 主线（真机验证鉴权）已闭环，无阻塞项：
 
-### 🔴 待实现：登录 / 注册 + 手机白名单（2026-11-28 方案定稿）
+### ✅ 已收口（原 §1 主线，2026-12-04 核销）
 
-- **方案全文：`方案-登录注册与手机白名单.md`**（背景与决策、目标行为、server 设计、接口契约与业务码、限流、测试用例、App 逐文件改动、施工顺序、验证清单、上线步骤）
-- 已定决策：手机号 + 密码，不发短信；白名单之外注册还要邀请码（所有者本人首次注册填服务器后台口令）；所有者在白名单里用 `号码:owner` 标出，有且仅一个；忘记密码走「所有者移除后，拿新邀请码重新注册」
-- 现状：App 端登录/注册页已按设计规范 v1.1.28 建好但未接线（`uniapp/src/pages/login`、`pages/register`、`components/AppField.vue`、`api/auth.ts`）；server 没有 `/api/auth`。实现方照方案 §5 的施工顺序做，验证清单在 §6
-- 涉及下线：`POST /api/family/claim`、`/join`、`/join-code`、`/invites/:code/accept`（先到先得 / 凭码加入，与白名单矛盾）
-
-### 🟡 换海外服务器（约 12-14 前）
-
-- 迁移操作照抄 11-27 文档 §2.2（Caddy + git sparse-checkout）；**目标规格 1 vCPU / 1 GB / 20 GB**（资源核算见方案文档 §7）
-- TLS 三障碍换国外机后自动消失两个（ICP 备案 / Let's Encrypt 裸 IP），**固件 wss 改造绕不开**（`server_link.cpp` 拒绝 wss、无 TLS 栈，估 2-3h + 真机内存实测）
+- ~~登录 / 注册 + 手机白名单~~ —— 已上线（2026-11-29~12-01，server2 生产可用；原方案文档随 12-04 文档清理归档 git 历史，接口契约以《方案-接口状态码与业务码设计.md》为准）
+- ~~换海外服务器~~ —— 完成（2026-11-30 割接 RackNerd `babycry-server2`：Caddy + CF + wss + systemd 降权；旧腾讯云 12-14 到期退役，**勿再误部署**）
 
 ### 🟢 长期挂账（非阻塞）
 
 | # | 项 | 说明 |
 |---|---|---|
 | 1 | episode 聚合推送 | `notify.js` 无分段聚合，哭 10 分钟推多条 ntfy（评审 P1-1） |
-| 2 | 配网页默认服务器 URL 硬编码 | `todo-配网安全.md` |
-| 3 | 后台保活功能回归 | 基座含保活代码但功能清单从未系统性真机回归；`server/.env` 的 `NTFY_ENABLED` 仍未配置 |
+| 3 | 后台保活链路真机收尾 | 壳 WS/壳轮询/ntfy/HMS 离线推送四层验收通过（2026-12-04，todolist.md「哭声推送通知」节）；剩 DEVICE_REMINDER 权益申请 + 阶段一手测 4 项 + ntfy 手机订阅 |
 | 4 | 旧录音微窟窿 | 11-24 前录的长音频带 0.4% 嗅探缺口 |
 | 5 | 鸿蒙端缺口 | `uts-keepalive` / `uts-wavrec` 无 `app-harmony` 实现 |
-| 6 | 401 客户端文案分层 | 「网络不通 vs 身份失效」的提示区分（方案文档 §3 文案规则剩余项） |
+| 6 | 401 客户端文案分层 | 「网络不通 vs 身份失效」提示区分；规则精神：认证失败走 403 业务码**绝不用 401**（见《方案-接口状态码与业务码设计.md》，原方案文档已清理） |
 | 7 | 固件稳态堆内存偏紧（11-19 实证） | 长稳 `[Heap] listening` free=35340 **min=8512**，349 帧 `run_classifier` 出现 1 次 `failed to allocate tensor arena`（大声事件与 WS 活动叠加的瞬时高峰，次帧自愈，~0.3% 单帧丢失、哭声检测最坏延迟 1s）。三条内存杠杆按代价排序（均未实施）：①EI arena 预分配（库内 malloc/free 无干净钩子，难）②BLE deinit（释放 ~50K，但采集页 BLE 读 DeviceInfo 依赖它，需先把采集寻址改走 server API 下发设备 IP）③`WS_RING_SECONDS` 2→1（省 32K，采集推流更易 lost）。**触发线：连续 arena 失败或 min <5K 再动手；期间 30s [Heap] 巡检持续观察** |
 
 - 紧急恢复后门：服务器 `.env` 加 `AUTH_MODE=off` 重启（用完改回 enforce）
 
-### 🟡 第二优先（约 12-14 前）：换国外服务器 + TLS
-
-- 迁移操作照抄 11-27 文档 §2.2（Caddy + git sparse-checkout）；**目标规格 1 vCPU / 1 GB / 20 GB**（资源核算见方案文档 §7）
-- TLS 三障碍换国外机后自动消失两个（ICP 备案 / Let's Encrypt 裸 IP），**固件 wss 改造绕不开**（`server_link.cpp` 拒绝 wss、无 TLS 栈，估 2-3h + 真机内存实测）
-
-### 🟢 长期挂账（非阻塞）
-
-| # | 项 | 说明 |
-|---|---|---|
-| 1 | episode 聚合推送 | `notify.js` 无分段聚合，哭 10 分钟推多条 ntfy（评审 P1-1） |
-| 2 | 配网页默认服务器 URL 硬编码 | `todo-配网安全.md` |
-| 3 | 后台保活功能回归 | 基座含保活代码但功能清单从未系统性真机回归；`server/.env` 的 `NTFY_ENABLED` 仍未配置 |
-| 4 | 旧录音微窟窿 | 11-24 前录的长音频带 0.4% 嗅探缺口 |
-| 5 | 鸿蒙端缺口 | `uts-keepalive` / `uts-wavrec` 无 `app-harmony` 实现 |
-| 6 | 401 的客户端语义分层 | 已做清身份+引导（今天）；更细的「网络不通 vs 身份失效」文案区分待做（方案文档 §3 文案规则） |
+> 注：本节原有一份重复的「换国外服务器 + 长期挂账」块（复制残留），2026-12-04 随文档清理一并去重。
 
 ## 2. 已被推翻的旧结论（别按老方案做）
 
@@ -106,6 +84,8 @@
   静态随机地址（`applyBleIdentity`），手机对新地址只能全新发现。**以后增删特征值：改表 +
   版本号 +1，两件事一起做**
 - 新特征值一律 append 到服务表末尾（别插中间平移句柄——早上还实证过旧缓存写错属性）
+- **固件重刷 / GATT 表变更后出现诡异写入**（URL 特征收到密码值、SSID 写入缺席等灵异现象）：
+  先删手机侧配对记录（bond）强制重新配对，再查代码——手机缓存的句柄表失真是第一嫌疑（2026-11-12 实录）
 - 配网四写顺序：SSID → Password → **Device Token** → Server URL（固件把收到 URL 当凭据齐全的触发点）
 - 板子报 `error:server_auth` = 令牌被 server 握手期拒绝（已停止重连）→ 查高级设置 DEVICE_TOKEN
   与服务器 `.env`；重配对或重启恢复。`error:ssid` = SSID 非法（App 写错特征值的防御线）
@@ -164,25 +144,51 @@ GIT_SSH_COMMAND=/tmp/git-ssh-relay.sh git push "ssh://git@ssh.github.com:443/ind
 
 - **改完 UTS 插件先本地自查**：`cd uniapp && node scripts/check-uts.mjs`；产物命名 `baby-monitor_v<版本>_<yyyymmdd>.apk` 入 `unpackage/release/android/`
 
-### server 运维（详见 11-27 文档 §7；SSH 已加固仅密钥）
+### server 运维（2026-11-30 起生产 = `babycry-server2`；旧腾讯云 `babycry-server` 12-14 到期退役，**勿再误部署**）
 
 ```bash
-ssh babycry-server    # ~/.ssh/config alias（地址见本机 config，不入库）
-sudo systemctl status babycry / journalctl -u babycry -f
-cd /opt/babycry/app && git pull && cd server && pnpm test && sudo systemctl restart babycry
-# 服务器 pull 遇 TLS 重置 → 加 gh-proxy 前缀（见上）
+ssh babycry-server2            # RackNerd，root 直登无 sudo，SSH 端口 4090（~/.ssh/config alias）
+systemctl status babycry / journalctl -u babycry -f
+# 发版 = 拷贝式（git archive → 解包 /opt/babycry/server），非 git pull：
+#   1) 先备份：cp -r /opt/babycry/server /opt/babycry/backup/server-<ts>
+#   2) git archive HEAD | ssh -p 4090 babycry-server2 'tar -x -C /opt/babycry/server'
+#   3) 有依赖变化才 pnpm install；随后 cd /opt/babycry/server && pnpm test && systemctl restart babycry
+# OTA 固件目标 = server2:/opt/babycry/server/firmware（scripts/publish-firmware.mjs，.ota-publish.env 已配别名与端口；
+#   注意 env 显式填 22 会覆盖别名端口致超时，留空即用别名端口）
+# ntfy 自托管同机（127.0.0.1:2586 + caddy 路由，topic 等同密码不入库）；
+#   注意：NTFY_PRIORITY 必须是数字 1~5（ntfy JSON 发布模式不收 'high' 字符串，会 40024），
+#   notify.js 已做字符串名→数字映射兜底（2026-12-04 修复）
+# HMS 三项 env（HUAWEI_APP_ID/CLIENT_ID/CLIENT_SECRET）server2 已配齐（HUAWEI_PUSH_ENABLED=true、
+#   TEST_MODE=false 普通通道每日 5 条，DEVICE_REMINDER 权益申请后自然解除）；
+#   全链路验收通过 2026-12-04（详见 todolist.md「哭声推送通知」节）
 ```
+
+### WSL 开发机固件烧录路线（原 `todo-配网安全.md` 调试注意，2026-12-04 迁入）
+
+- **编译在 WSL**：`~/.local/bin/pio`（pip --user 装的 PlatformIO）；EI 库在 `~/ArduinoProject/libraries`（`lib_extra_dirs` 第三条）
+- **烧录在 Windows**：WSL 构建的 `firmware.bin` 拷到 Windows 侧临时目录，用
+  `.platformio\penv\Scripts\python.exe`（自带 pyserial）跑 `tool-esptoolpy\esptool.py`，
+  **只烧 app**：`write_flash 0x10000 firmware.bin`（bootloader/分区表不动）
+- **PIO 工具链国内下载慢**：走 Windows 侧代理设 `HTTPS_PROXY`；大包用 curl 分块 +
+  `pio pkg install -t file://` 本地装，装完**手改 `.piopm` 补 `spec.owner`**（否则 pio 不认会重新下载）
+- **烧录后瞬态假死**（SYN 发得出、SYN-ACK 收不进的单向丢包）：用 esptool 跑一次进出下载模式
+  （如 `chip_id`）再开串口即恢复
+- **WSL server 供板子连接**：portproxy `0.0.0.0:3001 → <WSL IP>:3001`（**WSL 重启后 IP 会变，
+  需重新 netsh set**）+ 防火墙放行规则（TCP 3001 入站）；3001 被僵尸 node 占用时 netstat 查两个监听者
 
 ## 5. 文档索引
 
 | 文档 | 什么时候看 |
 |---|---|
-| [交接-2026-11-27-server上云与鉴权落地.md](交接-2026-11-27-server上云与鉴权落地.md) | 部署方式与鉴权设计的完整记录（WS 握手 401 为 11-28 增量） |
+| [todo-产品.md](todo-产品.md) | 产品路线图与实时进度（P0-P2、能力基线、进行中） |
+| [todolist.md](todolist.md) | 施工单（配网/遥测/工程债细节）与待真机验证项 |
+| [待验证清单-2026-12-02.md](待验证清单-2026-12-02.md) | 壳推送/保活验收清单与条件态补验 |
 | [方案-接口状态码与业务码设计.md](方案-接口状态码与业务码设计.md) | 接口契约唯一真值（已实施已部署）；动 REST/WS 错误返回或请求层时必读 |
-| [方案-server上云与安全加固.md](方案-server上云与安全加固.md) | 风险分析与长期方案（部署细节已被 11-27 取代） |
-| [todo-配网安全.md](todo-配网安全.md) | 配网挂账（含默认 URL 硬编码） |
+| [方案-壳轮询哭声提醒.md](方案-壳轮询哭声提醒.md) / [方案-uts-keepalive独立进程与防杀优化.md](方案-uts-keepalive独立进程与防杀优化.md) / [方案-原生壳WebSocket秒级推送升级计划.md](方案-原生壳WebSocket秒级推送升级计划.md) | P0-1 推送链路三层方案（P0-1 收口后随清理惯例归档） |
+| [方案-开发自测Web调试台与Debugger模式.md](方案-开发自测Web调试台与Debugger模式.md) | 调试台用法与四层防线（真机验收后归档） |
+| [Edge_Impulse_数据采集指南.md](Edge_Impulse_数据采集指南.md) | 哭声模型重训练的数据采集（配合 12-02 拍板：板载直录为主） |
 | [AGENTS.md](AGENTS.md) | 施工约定全集（UTS 避坑、3.x/PSRAM 坑、Git 安全约束） |
-| git 历史 | 已收口的 9 份交接文档（2026-11-28 清理）：`git log --diff-filter=D --name-only -- '交接-*'` |
+| git 历史 | 已收口文档：11-28 清理 9 份交接 + **12-04 清理 12 份**（OTA 计划 / 登录注册方案 / 设置改版 v1.1.38 / 样式巡检计划 / 上云方案×2 / todo-配网安全 / todo-20261130 / wifi-switching 方案 / 插件市场调研 / 设计需求 v1.1.29 / report）：`git log --diff-filter=D --name-only -- '*.md'` |
 
 ## 6. 接手自检
 

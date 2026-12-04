@@ -428,12 +428,6 @@ function goFamilyShare() {
   </view>
 </template>
 
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
-
 <style lang="scss" scoped>
 .page {
   box-sizing: border-box;
@@ -450,22 +444,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .navbar {
-  gap: 20rpx;
-  padding: calc(var(--status-bar-height) + 32rpx) 0 20rpx;
-
-  &__back {
-    width: 56rpx;
-    height: 56rpx;
-  }
-
-  &__back-icon {
-    width: 40rpx;
-    height: 40rpx;
-  }
-
-  &__title {
-    font-size: 33rpx; // nav-title 17px
-  }
+  @include nav-back-row;
 }
 
 /* ------------------------------------------------------------------ */
@@ -473,8 +452,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .card {
-  padding: 32rpx;
-  box-shadow: $shadow-card;
+  @include card-base;
 }
 
 .identity {
@@ -566,25 +544,11 @@ page {
 /* ------------------------------------------------------------------ */
 
 .mask {
-  position: fixed;
-  inset: 0;
-  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: $color-mask;
+  @include mask-overlay;
 }
 
 .dialog {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: rpx(334);
-  padding: rpx(24) rpx(20) rpx(20);
-  background-color: $color-card;
-  border: 1px solid $color-border;
-  border-radius: rpx(20);
+  @include dialog-card(rpx(334), rpx(24) rpx(20) rpx(20), rpx(20));
 
   &__title {
     font-size: rpx(18);
@@ -627,15 +591,7 @@ page {
   margin-top: rpx(14);
 
   &__input {
-    box-sizing: border-box;
-    width: 100%;
-    height: rpx(48);
-    padding: 0 rpx(14);
-    font-size: rpx(14);
-    color: $color-text-primary;
-    background-color: $color-card;
-    border: 1px solid $color-border;
-    border-radius: rpx(12);
+    @include field-input;
   }
 
   // 行内错误槽固定 20px：有无错误都不跳高

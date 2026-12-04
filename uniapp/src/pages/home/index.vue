@@ -16,7 +16,9 @@ import { useBabyMonitor } from '@/hooks/useBabyMonitor';
 import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useBatteryWhitelistPrompt } from '@/hooks/useBatteryWhitelistPrompt';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { showAppModal } from '@/utils/appModal';
 import { fmtDateKey } from '@/utils/babyEvents';
+import { debugDiag, isDebugMode, setDebugMode } from '@/utils/debugMode';
 import {
   extractJoinCode,
   familyErrorMessage,
@@ -28,7 +30,7 @@ import {
   useFamilyRole,
 } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
-import { ensureKeepAliveSynced } from '@/utils/keepalive';
+import { ensureKeepAliveSynced, getKeepAliveWsState } from '@/utils/keepalive';
 import { isValidServerUrl, resolveServerUrl } from '@/utils/server';
 import { hasLocalPairing, storage } from '@/utils/storage';
 
@@ -47,6 +49,42 @@ const isGuest = computed(() => familyRole.value === 'none');
 /* ------------------------------------------------------------------ */
 
 const { status, volume, device, durationSec, listening, refresh, reconnect, ensureAlive, sendCmd } = useBabyMonitor();
+
+/* ------------------------------------------------------------------ */
+/*  调试诊断条（方案 §5.4）：仅调试模式渲染，显示 WS 活性/末帧耗时/通知数  */
+/* ------------------------------------------------------------------ */
+
+/** 末帧耗时文案（秒）；每秒本地跳动，-1 = 尚未收到任何帧 */
+const debugLastMsgSec = ref(-1);
+/** 原生壳 WS 连接态文案（0=断开 1=连接中 2=在线 3=凭据失效） */
+const shellWsText = ref('断开');
+let debugTickTimer: ReturnType<typeof setInterval> | null = null;
+
+const SHELL_WS_TEXTS = ['断开', '连接中', '在线', '凭据失效'] as const;
+
+function debugTick() {
+  debugLastMsgSec.value = debugDiag.value.lastMsgAt > 0
+    ? Math.floor((Date.now() - debugDiag.value.lastMsgAt) / 1000)
+    : -1;
+  shellWsText.value = SHELL_WS_TEXTS[getKeepAliveWsState()] ?? '断开';
+}
+
+watch(isDebugMode, (v) => {
+  if (v) {
+    debugTick();
+    if (!debugTickTimer)
+      debugTickTimer = setInterval(debugTick, 1000);
+  }
+  else if (debugTickTimer) {
+    clearInterval(debugTickTimer);
+    debugTickTimer = null;
+  }
+}, { immediate: true });
+
+/** 点击诊断条快速关闭调试模式 */
+function closeDebugMode() {
+  setDebugMode(false);
+}
 
 /* ------------------------------------------------------------------ */
 /*  本地数据                                                            */
@@ -281,7 +319,7 @@ function onBellTap() {
   goHistory();
 }
 
-function onListenTap() {
+async function onListenTap() {
   // 监听 = 设备端持久偏好 (2026-11-19 语义): 开关写设备 NVS, 不随 App 在线
   // 启停, 状态以 listenState 回执为准。关闭监护会停掉哭声识别与提醒推送,
   // 二次确认防误触
@@ -290,16 +328,15 @@ function onListenTap() {
     return;
   }
   if (listening.value) {
-    uni.showModal({
+    const ok = await showAppModal({
       title: '关闭监护',
       content: '关闭后设备不再识别哭声，也不会推送提醒。确定关闭？',
       confirmText: '关闭监护',
       cancelText: '再想想',
-      success: (res) => {
-        if (res.confirm)
-          sendCmd('listen_off');
-      },
     });
+    if (!ok)
+      return;
+    sendCmd('listen_off');
     return;
   }
   sendCmd('listen_on');
@@ -376,17 +413,15 @@ function onManualJoinTap() {
 }
 
 /** 扫码异常一步恢复：提示原因并提供「重新扫码」，无需退回首页重点（方案 §4） */
-function confirmRescan(message: string) {
-  uni.showModal({
+async function confirmRescan(message: string) {
+  const ok = await showAppModal({
     title: '扫码未成功',
     content: message,
     confirmText: '重新扫码',
     cancelText: '取消',
-    success: ({ confirm }) => {
-      if (confirm)
-        onScanJoinTap();
-    },
   });
+  if (ok)
+    onScanJoinTap();
 }
 
 /** 扫码入口：解析新 payload（join 免确认 / invite 需确认）；旧地址码已升级 */
@@ -571,23 +606,21 @@ async function submitManualJoin() {
 }
 
 /** 受邀加入（邀请码自带称呼，无需再填）：通用确认弹框 */
-function confirmInviteJoin(parsed: { server: string; code: string; name?: string }) {
-  uni.showModal({
+async function confirmInviteJoin(parsed: { server: string; code: string; name?: string }) {
+  const ok = await showAppModal({
     title: '接受邀请',
     content: `接受${parsed.name ? `「${parsed.name}」的` : ''}邀请，加入家庭共享？加入后仅可只读查看`,
     confirmText: '接受',
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      acceptFamilyInvite(parsed.server, parsed.code)
-        .then((result) => {
-          finalizeJoin(result, parsed.server);
-        })
-        .catch((e) => {
-          uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
-        });
-    },
   });
+  if (!ok)
+    return;
+  acceptFamilyInvite(parsed.server, parsed.code)
+    .then((result) => {
+      finalizeJoin(result, parsed.server);
+    })
+    .catch((e) => {
+      uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+    });
 }
 
 /** 统一落地：server 注册成员 → 写本机身份与配对记录 → 成功页（板④） */
@@ -677,6 +710,11 @@ onBeforeUnmount(() => {
     clearInterval(offlineTimer);
     offlineTimer = null;
   }
+  // 调试诊断条秒表（reLaunch 卸载页面时防定时器泄漏）
+  if (debugTickTimer) {
+    clearInterval(debugTickTimer);
+    debugTickTimer = null;
+  }
 });
 </script>
 
@@ -698,6 +736,13 @@ onBeforeUnmount(() => {
             <view v-if="hasUnreadBell" class="bell__dot rounded-full bg-coral absolute" />
           </view>
         </view>
+      </view>
+
+      <!-- 调试诊断条（仅调试模式且登录态渲染，点击快速关闭）：WS 活性 / 壳连接态 / 末帧耗时 / 调试通知数。
+           未登录首屏有自己的吸顶 guest-header，诊断条若渲染会贴顶钻入状态栏 -->
+      <view v-if="isDebugMode && !isGuest" class="debug-bar rounded-lg" @tap="closeDebugMode">
+        <text class="debug-bar__text">DEBUG · WS{{ debugDiag.wsConnected ? '在线' : '断开' }} · 壳{{ shellWsText }} · 末帧 {{ debugLastMsgSec < 0 ? '—' : `${debugLastMsgSec}s 前` }} · 通知 #{{ debugDiag.debugNotifyCount }}</text>
+        <text class="debug-bar__close">✕</text>
       </view>
 
       <!-- ========= 未登录首屏（设计板 24）：冷启动 role==='none' 整页替换 ========= -->
@@ -1068,6 +1113,8 @@ onBeforeUnmount(() => {
     </view>
 
     <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载（未登录态隐藏） -->
+
+    <AppModal />
   </view>
 </template>
 
@@ -1218,6 +1265,27 @@ page {
   }
 }
 
+// 调试诊断条（仅调试模式渲染）：半透明紧凑条，不随内容吸顶
+.debug-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10rpx 20rpx;
+  background: rgba($color-amber, 0.16); // 琥珀低透明度底，与常规状态条区分
+  border: 1px solid rgba($color-amber, 0.45);
+
+  &__text,
+  &__close {
+    font-size: 22rpx;
+    font-family: monospace;
+    color: $color-amber-ink;
+  }
+
+  &__close {
+    padding-left: 16rpx;
+  }
+}
+
 /* 静音态徽章（设计稿 20）：header 琥珀胶囊 */
 .mute-badge {
   padding: 8rpx 20rpx;
@@ -1277,8 +1345,7 @@ page {
 /*  卡片通用                                                            */
 /* ------------------------------------------------------------------ */
 .card {
-  padding: 32rpx;
-  box-shadow: $shadow-card;
+  @include card-base;
 }
 
 .card--status {
@@ -1579,25 +1646,11 @@ page {
 /*  加入弹框（设计板 24 弹框 A/B，基底同配对成功弹框：遮罩白卡）           */
 /* ------------------------------------------------------------------ */
 .mask {
-  position: fixed;
-  inset: 0;
-  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: $color-mask;
+  @include mask-overlay;
 }
 
 .join-dialog {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: rpx(334);
-  padding: rpx(24) rpx(20) rpx(20);
-  background-color: $color-card;
-  border: 1px solid $color-border;
-  border-radius: rpx(20);
+  @include dialog-card(rpx(334), rpx(24) rpx(20) rpx(20), rpx(20));
 
   &__title {
     font-size: rpx(18);
@@ -1627,15 +1680,7 @@ page {
   }
 
   &__input {
-    box-sizing: border-box;
-    width: 100%;
-    height: rpx(48);
-    padding: 0 rpx(14);
-    font-size: rpx(14);
-    color: $color-text-primary;
-    background-color: $color-card;
-    border: 1px solid $color-border;
-    border-radius: rpx(12);
+    @include field-input;
 
     // 加入码：18px/600 等宽字距（设计板 24 弹框 B）
     &--code {
@@ -1740,17 +1785,6 @@ page {
 
 /* 提交中指示器（14px 白色旋转环，按钮置灰防重复提交） */
 .dialog-spinner {
-  width: rpx(14);
-  height: rpx(14);
-  border: rpx(2) solid rgba($color-white, 0.35);
-  border-top-color: $color-white;
-  border-radius: 50%;
-  animation: dialog-spin 0.8s linear infinite;
-}
-
-@keyframes dialog-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  @include spinner-ring;
 }
 </style>

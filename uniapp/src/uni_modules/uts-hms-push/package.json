@@ -1,0 +1,99 @@
+{
+  "id": "uts-hms-push",
+  "displayName": "宝宝监护器华为离线推送（HMS Push Kit Token）",
+  "version": "1.0.0",
+  "description": "轻量 HMS Push 客户端：仅负责初始化与获取 Push Token（阻塞调用跑工作线程，全轮询 API），Token 上报与消息下发由现有 Node.js server 直连华为 REST API 承担；非华为机（无 HMS Core）静默降级不影响启动",
+  "repository": "",
+  "keywords": [
+    "hms",
+    "push",
+    "华为推送"
+  ],
+  "engines": {
+    "HBuilderX": "^3.95"
+  },
+  "dcloudext": {
+    "type": "uts",
+    "sale": {
+      "regular": {
+        "price": "0.00"
+      },
+      "sourcecode": {
+        "price": "0.00"
+      }
+    },
+    "contact": {},
+    "declaration": {
+      "ads": "无",
+      "data": "仅获取设备 Push Token 用于离线告警下发，不采集其他数据",
+      "permissions": "依赖 com.huawei.hms:push（config.json 声明远程依赖）+ 插件内置 AndroidManifest.xml 的 meta-data 公开 AppID"
+    },
+    "npmurl": "",
+    "darkmode": "x",
+    "i18n": "x",
+    "widescreen": "x"
+  },
+  "uni_modules": {
+    "dependencies": [],
+    "encrypt": [],
+    "platforms": {
+      "cloud": {
+        "tcb": "x",
+        "aliyun": "x",
+        "alipay": "x"
+      },
+      "client": {
+        "uni-app": {
+          "vue": {
+            "vue2": "-",
+            "vue3": {
+              "extVersion": "1.0.0",
+              "minVersion": ""
+            }
+          },
+          "web": {
+            "safari": "x",
+            "chrome": "x"
+          },
+          "app": {
+            "vue": {
+              "extVersion": "1.0.0",
+              "minVersion": ""
+            },
+            "nvue": {
+              "extVersion": "1.0.0",
+              "minVersion": ""
+            },
+            "android": {
+              "extVersion": "1.0.0",
+              "minVersion": "21"
+            },
+            "ios": {
+              "extVersion": "1.0.0",
+              "minVersion": "12"
+            },
+            "harmony": {
+              "extVersion": "1.0.0",
+              "minVersion": ""
+            }
+          },
+          "mp": {
+            "weixin": "x",
+            "alipay": "x",
+            "toutiao": "x",
+            "baidu": "x",
+            "kuaishou": "x",
+            "jd": "x",
+            "lark": "x",
+            "xhs": "x",
+            "qq": "x"
+          },
+          "quickapp": {
+            "huawei": "x",
+            "union": "x"
+          }
+        }
+      }
+    }
+  }
+}

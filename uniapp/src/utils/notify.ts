@@ -13,12 +13,34 @@
  * 触发链路：useBabyMonitor 收到进入 crying 的状态转换 → maybeNotifyCry() →
  * App 在后台 + 「哭声提醒」「推送通知」双开 + 距上次通知超过节流窗口才发。
  * 前台时不发系统通知（页面内铃声/状态卡已经承担提醒职责）。
+ *
+ * 单一通知源（2026-12-02 原生壳 WS 秒级推送方案）：Android 保活运行且壳 WS
+ * 在线时本模块整体让权——告警由原生层（uts-keepalive 前台服务）负责，本模块
+ * 只在壳缺失/未连接/非 Android 端兜底。
  */
 
 import { CACHE_KEY } from '@/constants/cache';
+import { showAppModal } from '@/utils/appModal';
+import { incrementDebugNotify, isDebugMode } from '@/utils/debugMode';
+import { isKeepAliveRunning, isKeepAliveWsConnected } from '@/utils/keepalive';
 
 /** 通知节流窗口：哭声状态可能 noise→cry 反复抖动，60s 内不重复打扰 */
 const THROTTLE_MS = 60 * 1000;
+
+/**
+ * 服务端调试台随 statusChange 下发的 debug 标记（方案 §5.2）。
+ * 仅当本机调试模式开启时生效；否则整个参数被忽略，行为与现网一致。
+ */
+export interface CryDebugOptions {
+  /** 调试序号：通知标题显示 [调试 #N] */
+  seq?: number;
+  /** 跳过 60s 节流（连发压测用） */
+  bypassThrottle?: boolean;
+  /** 允许前台也弹系统通知（默认前台静默，靠页面铃声/状态卡） */
+  allowForeground?: boolean;
+  /** false = cover 覆盖上一条；true = 通知栏堆叠多条 */
+  stackNotify?: boolean;
+}
 
 let appForeground = true;
 let lastCryNotifyAt = 0;
@@ -83,21 +105,16 @@ function requestPostNotifications(): Promise<boolean> {
 }
 
 /** 引导用户去系统设置开启通知；确认并跳转 → true（开关保持打开），取消 → false */
-function guideToSystemSettings(): Promise<boolean> {
-  return new Promise((resolve) => {
-    uni.showModal({
-      title: '通知已被系统关闭',
-      content: '去系统设置中允许本应用发送通知，才能收到哭声提醒',
-      confirmText: '去设置',
-      cancelText: '暂不',
-      success: ({ confirm }) => {
-        if (confirm)
-          uni.openAppAuthorizeSetting();
-        resolve(!!confirm);
-      },
-      fail: () => resolve(false),
-    });
+async function guideToSystemSettings(): Promise<boolean> {
+  const go = await showAppModal({
+    title: '通知已被系统关闭',
+    content: '去系统设置中允许本应用发送通知，才能收到哭声提醒',
+    confirmText: '去设置',
+    cancelText: '暂不',
   });
+  if (go)
+    uni.openAppAuthorizeSetting();
+  return go;
 }
 
 /**
@@ -105,20 +122,18 @@ function guideToSystemSettings(): Promise<boolean> {
  * App 内关闭只停业务推送，若系统通知仍开启，弹确认框引导用户去系统设置
  * 一并关闭；取消则仅保留 App 内关闭。系统通知本来就关着时静默跳过。
  */
-export function guideOffSystemNotification(): void {
+export async function guideOffSystemNotification(): Promise<void> {
   // #ifdef APP-PLUS
   if (!isNotificationAuthorized())
     return;
-  uni.showModal({
+  const go = await showAppModal({
     title: '同时关闭系统通知？',
     content: '仅关闭应用内推送会保留系统通知通道。若想彻底不再收到本应用任何提醒，需在系统设置中一并关闭。',
     confirmText: '去设置',
     cancelText: '仅关闭应用内',
-    success: ({ confirm }) => {
-      if (confirm)
-        uni.openAppAuthorizeSetting();
-    },
   });
+  if (go)
+    uni.openAppAuthorizeSetting();
   // #endif
 }
 
@@ -149,9 +164,22 @@ export async function ensureNotificationEnabled(): Promise<boolean> {
 
 /**
  * 哭声后台通知（含节流与双开关判定）。在状态转换进入 crying 的瞬间调用一次。
+ * @param debug 服务端调试标记；仅本机调试模式开启时生效，
+ *   非调试模式下被完全忽略——前台拦截 / 授权 / 双开关 / 60s 节流 / cover
+ *   覆盖全部与现网行为一致
  */
-export function maybeNotifyCry(): void {
-  if (appForeground)
+export function maybeNotifyCry(debug?: CryDebugOptions): void {
+  // 原生壳让权（方案-原生壳WebSocket秒级推送 §2.3 防双响）：Android 保活运行
+  // 且壳 WS 在线时，告警由原生层单一来源负责（壳侧自带前台门控/总闸/节流四重
+  // 门控与调试堆叠），JS 直接 return。壳不在/未连接/非 Android 端走原逻辑兜底
+  if (isKeepAliveRunning() && isKeepAliveWsConnected())
+    return;
+
+  // 调试通路：仅显式开启调试模式才放行服务端标记
+  const dbg = isDebugMode.value ? debug : undefined;
+  const bypass = dbg?.bypassThrottle === true;
+
+  if (appForeground && dbg?.allowForeground !== true)
     return;
   if (!isNotificationAuthorized())
     return;
@@ -162,18 +190,20 @@ export function maybeNotifyCry(): void {
     return;
 
   const now = Date.now();
-  if (now - lastCryNotifyAt < THROTTLE_MS)
+  if (!bypass && now - lastCryNotifyAt < THROTTLE_MS)
     return;
   lastCryNotifyAt = now;
 
   // #ifdef APP-PLUS
   try {
     uni.createPushMessage({
-      title: '宝宝哭了',
+      title: dbg?.seq ? `[调试 #${dbg.seq}] 宝宝哭了` : '宝宝哭了',
       content: '检测到哭声，点开看看宝宝的状态',
       payload: { type: 'cry' },
-      cover: true, // 覆盖上一条，避免通知栏堆积
+      cover: !dbg?.stackNotify, // 默认覆盖上一条，调试堆叠模式才并行多条
     });
+    if (dbg)
+      incrementDebugNotify();
   }
   catch (e) {
     console.warn('[notify] createPushMessage failed', e);

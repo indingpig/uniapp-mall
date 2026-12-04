@@ -10,9 +10,10 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { logoutAccount } from '@/api/auth';
 import { fetchDevice, fetchDeviceSettings, updateDeviceSettings } from '@/api/baby';
 import { fetchFamilyOverview, removeFamilyMember } from '@/api/family';
-import { colors } from '@/constants/colors';
 import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { showAppModal } from '@/utils/appModal';
+import { isDebugMode, setDebugMode } from '@/utils/debugMode';
 import {
   clearFamilyIdentity,
   familyErrorMessage,
@@ -20,6 +21,7 @@ import {
   getFamilyOwner,
   getFamilyRole,
 } from '@/utils/family';
+import { syncHmsPushToken, unbindHmsPushToken } from '@/utils/hmsPush';
 import { getIcon } from '@/utils/icons';
 import {
   isKeepAliveAvailable,
@@ -119,6 +121,8 @@ async function onPushNotifyChange() {
     persistSettings();
     // 本机推送开关变化即时同步壳轮询配置（兜底态副文/告警门控实时生效）
     syncKeepAliveConfig();
+    // 本机推送关 = 服务端不再对本机下发 HMS 离线推送（阶段二）
+    unbindHmsPushToken();
     guideOffSystemNotification();
     return;
   }
@@ -126,6 +130,8 @@ async function onPushNotifyChange() {
   if (ok) {
     persistSettings();
     syncKeepAliveConfig();
+    // 重新开闸：若此前解绑过，恢复 HMS Token 上报（幂等，非华为机静默跳过）
+    syncHmsPushToken();
     return;
   }
   settings.value.pushNotify = false;
@@ -216,6 +222,30 @@ function onAboutTap() {
     devTaps = 0;
     uni.showToast({ title: '已开启开发者选项', icon: 'none' });
   }
+}
+
+/**
+ * 调试模式（方案-开发自测Web调试台与Debugger模式.md §5.4）：
+ * 开启后服务端调试台的 bypassThrottle 标记才会被本地通知通路采纳
+ * （60s 节流旁路 + 前台弹窗 + 序号堆叠），并显示首页诊断条。
+ * 纯内存态，重启 App 自动归零。
+ */
+function onDebugModeChange(v: boolean) {
+  setDebugMode(v);
+  uni.showToast({ title: v ? '调试模式已开启' : '调试模式已关闭', icon: 'none' });
+}
+
+/** 复制 owner Token 供 Web 调试台鉴权（页面不展示明文、不打印 console） */
+function copyDebugToken() {
+  const token = getFamilyOwner()?.token;
+  if (!token) {
+    uni.showToast({ title: '无可用 Token', icon: 'none' });
+    return;
+  }
+  uni.setClipboardData({
+    data: token,
+    success: () => uni.showToast({ title: '已复制，请勿外泄', icon: 'none' }),
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -310,56 +340,52 @@ function onAccountTap() {
 }
 
 /** 成员退出共享（E-13）：清成员身份与配对记录，回首页未登录态 */
-function onMemberExit() {
+async function onMemberExit() {
   const me = getFamilyMember();
   if (!me)
     return;
-  uni.showModal({
+  const ok = await showAppModal({
     title: '退出家庭共享',
     content: '退出后将立即失去查看与接收提醒的权限，历史数据不会删除；如需再查看，请让家人重新邀请。',
     confirmText: '退出',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      removeFamilyMember(me.id).then(() => {
-        // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
-        clearFamilyIdentity();
-        clearPairingRecords();
-        uni.showToast({ title: '已退出家庭共享', icon: 'none' });
-        setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
-      }).catch((e) => {
-        uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
-      });
-    },
+    danger: true,
+  });
+  if (!ok)
+    return;
+  removeFamilyMember(me.id).then(() => {
+    // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
+    clearFamilyIdentity();
+    clearPairingRecords();
+    uni.showToast({ title: '已退出家庭共享', icon: 'none' });
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }).catch((e) => {
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
   });
 }
 
 /** 底部红字操作卡：所有者「退出登录」/ 成员「退出家庭共享」（方案 §4） */
-function onLogout() {
+async function onLogout() {
   if (familyRole.value === 'member') {
     onMemberExit();
     return;
   }
   if (familyRole.value === 'none')
     return;
-  uni.showModal({
+  const ok = await showAppModal({
     title: '退出登录',
     content: '退出后将清除本机登录身份并吊销当前设备会话，其他已登录设备不受影响；配对记录与服务器地址保留。',
     confirmText: '退出登录',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      // 服务端吊销当前 token；失败不阻断本地收敛（token 已失效时 401 全局收敛兜底）
-      logoutAccount().catch(() => {});
-      // 仅清身份，保留配对记录与服务器地址（方案 §2.5：回到首页未登录态）；
-      // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
-      clearFamilyIdentity();
-      uni.showToast({ title: '已退出登录', icon: 'none' });
-      setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
-    },
+    danger: true,
   });
+  if (!ok)
+    return;
+  // 服务端吊销当前 token；失败不阻断本地收敛（token 已失效时 401 全局收敛兜底）
+  logoutAccount().catch(() => {});
+  // 仅清身份，保留配对记录与服务器地址（方案 §2.5：回到首页未登录态）；
+  // 家庭角色响应式同步由 clearFamilyIdentity 内联完成
+  clearFamilyIdentity();
+  uni.showToast({ title: '已退出登录', icon: 'none' });
+  setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
 }
 
 /* ------------------------------------------------------------------ */
@@ -549,11 +575,27 @@ onBeforeUnmount(() => {
             <text class="row-value text-secondary">Edge Impulse 训练数据</text>
             <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
           </view>
+          <!-- 调试模式：配合 server /debug 调试台验证推送全链路（方案 §5.4） -->
+          <view class="row">
+            <view class="row-body flex-1">
+              <text class="row-title text-main block">调试模式（高频推送）</text>
+              <text class="row-desc text-secondary block">绕过 60 秒推送节流并显示诊断条，重启自动关闭</text>
+            </view>
+            <AppSwitch v-model="isDebugMode" @change="onDebugModeChange" />
+          </view>
+          <view v-if="familyRole === 'owner'" class="row" @tap="copyDebugToken">
+            <text class="row-title text-main">复制调试 Token</text>
+            <view class="flex-1" />
+            <text class="row-value text-secondary">供 Web 调试台使用</text>
+            <image class="row-arrow" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
+          </view>
         </view>
       </view>
     </view>
 
     <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载 -->
+
+    <AppModal />
   </view>
 </template>
 
@@ -585,8 +627,7 @@ page {
 }
 
 .page-title {
-  padding: 16rpx 4rpx 0;
-  font-size: 56rpx;
+  @include page-title;
 }
 
 .section__title {

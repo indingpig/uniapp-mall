@@ -16,7 +16,7 @@ export interface VolumeData {
   timestamp: number;
 }
 
-/** OTA 升级运行态（方案-OTA远程固件升级施工计划.md §3.2，阶段 1） */
+/** OTA 升级运行态 */
 export interface OtaStateData {
   state: 'idle' | 'triggered' | 'downloading' | 'rebooting' | 'done' | 'failed';
   targetVersion: string | null;
@@ -138,4 +138,20 @@ export interface StatsSummary {
 
 export function fetchStatsSummary(): Promise<StatsSummary> {
   return http.get<StatsSummary>('/api/stats/summary').then(res => res.data);
+}
+
+/* ===== 推送 Token 上报（阶段二 HMS 直连，方案-uts-keepalive独立进程 §3.4）===== */
+
+export interface PushTokenBindResult {
+  bound: boolean;
+}
+
+/** 上报本机 HMS Push Token（绑到当前会话；登出/改密踢会话/移除成员时服务端随会话清掉） */
+export function reportPushToken(token: string): Promise<PushTokenBindResult> {
+  return http.post<PushTokenBindResult>('/api/baby/push-token', { vendor: 'huawei', token }).then(res => res.data);
+}
+
+/** 解绑本机推送 Token（关闭本机推送总闸/登出时主动调用；幂等） */
+export function unbindPushToken(): Promise<{ removed: boolean }> {
+  return http.delete<{ removed: boolean }>('/api/baby/push-token').then(res => res.data);
 }

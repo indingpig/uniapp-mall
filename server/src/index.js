@@ -17,14 +17,20 @@ import {
   closeConnectionsByToken,
   sendOtaCommandToEsp32,
   isEsp32Connected,
+  getDebugClients,
+  broadcastDebugVolume,
+  broadcastDebugListenState,
+  getDeviceListening,
 } from './ws/handler.js';
-import { logNotifyConfig } from './services/notify.js';
+import { initDebugEngine, isDebugOverrideActive, recordDebugEvent } from './services/debugEngine.js';
+import { logNotifyConfig, setNotifyDebugRecorder } from './services/notify.js';
 import { createBabyRoutes } from './routes/baby.js';
 import { createOtaRoutes } from './routes/ota.js';
 import { createHistoryRoutes } from './routes/history.js';
 import { createStatsRoutes } from './routes/stats.js';
 import { createFamilyRoutes } from './routes/family.js';
 import { createAuthRoutes } from './routes/auth.js';
+import { createDebugRoutes, debugGateState, debugPageHandler } from './routes/debug.js';
 import { requireFamilyToken, logAuthConfig } from './services/auth.js';
 import { logAccountConfig } from './services/accounts.js';
 import { ApiError } from './services/errors.js';
@@ -86,6 +92,38 @@ app.use('/api/auth', createAuthRoutes(familyStore, {
   closeConnectionsByToken,
 }));
 
+// ===== 开发调试台（方案-开发自测Web调试台与Debugger模式.md）=====
+// 四重防线：①NODE_ENV=production 硬熔断 ②DEBUG_MODE + DEBUG_KEY≥16 双 env 总闸
+// ③来源 IP 限内网 ④X-Debug-Key + owner token + 失败限流。详见 routes/debug.js。
+// 挂载必须在 /api 404 兜底之前；未挂载时 /debug 与 /api/debug/* 物理不存在。
+const debugGate = debugGateState();
+if (debugGate.enabled) {
+  initDebugEngine({
+    detector,
+    dataStore,
+    volumeBroadcaster: broadcastDebugVolume,
+    listenBroadcaster: broadcastDebugListenState,
+  });
+  // 推送链路（ntfy 异步结果/离线/恢复）回写调试事件总线，SSE 日志完整可观测
+  setNotifyDebugRecorder(recordDebugEvent);
+  app.get('/debug', debugPageHandler);
+  app.use('/api/debug', createDebugRoutes({
+    detector,
+    familyStore,
+    getDebugClients,
+    isEsp32Connected,
+    getDeviceListening,
+    notifyDeviceSettingsChanged,
+  }));
+  console.log(`[Debug] 调试台已挂载: http://localhost:${PORT}/debug （仅本机/内网，凭 X-Debug-Key + owner token）`);
+} else {
+  if (process.env.NODE_ENV === 'production' && (process.env.DEBUG_MODE === 'true' || process.env.DEBUG_KEY)) {
+    console.warn('[Debug] ⚠️ NODE_ENV=production：调试台被硬熔断，忽略 DEBUG_MODE/DEBUG_KEY 配置');
+  } else if (process.env.DEBUG_MODE === 'true' || process.env.DEBUG_KEY) {
+    console.warn(`[Debug] 调试台未挂载：${debugGate.reason}`);
+  }
+}
+
 // ===== 错误契约（方案-接口状态码与业务码设计.md）=====
 // 未知 /api/* 一律 JSON 404（旧默认是 HTML 的 "Cannot GET /x"，还会在
 // NODE_ENV 未设为 production 时把 err.stack 原文返回给客户端）。
@@ -114,10 +152,10 @@ const server = createServer(app);
 // WebSocket
 const wss = createWSServer(server, detector, dataStore, familyStore);
 
-// 模拟器
+// 模拟器（调试接管期间由 gate 暂停喂入，避免与模拟状态互殴）
 const useSimulator = process.env.NO_SIMULATOR !== 'true';
 if (useSimulator) {
-  startSimulator(detector, dataStore);
+  startSimulator(detector, dataStore, { gate: isDebugOverrideActive });
   console.log('[Simulator] Started (set NO_SIMULATOR=true to disable)');
 }
 

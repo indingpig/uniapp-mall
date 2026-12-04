@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- uts-hms-push 插件内置清单：云打包/自定义基座构建时随插件合并进 APK。
+     package 按规范填插件包名（非应用包名）：uts-hms-push → uts.sdk.modules.utsHmsPush -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.dcloud.uni_modules.utsHmsPush">
+
+    <application>
+        <!-- HMS Push 取 Token 的应用标识（方案 §3.3：meta-data 喂 appid，
+             免 agconnect-services.json 与 agcp 插件；appid= 前缀为 HMS SDK 强制要求。
+             仅公开 AppID，不含任何 client_secret） -->
+        <meta-data
+            android:name="com.huawei.hms.client.appid"
+            android:value="appid=120100525" />
+    </application>
+</manifest>

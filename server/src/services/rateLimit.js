@@ -1,5 +1,5 @@
 /* ================================================================== */
-/*  限流（方案-登录注册与手机白名单.md §3.6，express-rate-limit）          */
+/*  限流（express-rate-limit） */
 /*                                                                     */
 /*  规则 1（/api/auth/login & /api/auth/register）：双层 15 分钟窗口 ——    */
 /*         「IP + 手机号」上限 AUTH_RATE_LIMIT_MAX + 按 IP 上限 IP_MAX     */

@@ -1,8 +1,10 @@
 import type { BabyStatusData, DeviceData, VolumeData } from '@/api/baby';
+import type { CryDebugOptions } from '@/utils/notify';
 import { onBeforeUnmount, onMounted, readonly, ref, watch } from 'vue';
 import { fetchBabyStatus, fetchDevice, fetchVolume } from '@/api/baby';
 import { STATUS_META, toCardState } from '@/constants/babyStatus';
 import { colors } from '@/constants/colors';
+import { isDebugMode, recordDebugMessage, setDebugWsConnected } from '@/utils/debugMode';
 import { clearFamilyIdentity, getFamilyMember, getFamilyOwner, getFamilyRole } from '@/utils/family';
 import { pingKeepAlive, syncKeepAliveConfig } from '@/utils/keepalive';
 import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
@@ -48,6 +50,9 @@ interface WsMessage {
   memberId?: string;
   // error 消息 (成员发设备指令被拒等)
   message?: string;
+  // 服务端调试台随 statusChange 下发的调试标记（仅 statusChange 帧携带；
+  // App 端调试模式关闭时被 maybeNotifyCry 完全忽略，方案 §5.3）
+  debug?: CryDebugOptions;
   // init 帧: 当前 OTA 升级运行态（OTA 阶段 1，升级中打开的 App 立即可见）
   otaState?: {
     state: 'idle' | 'triggered' | 'downloading' | 'rebooting' | 'done' | 'failed';
@@ -128,10 +133,15 @@ export function useBabyMonitor() {
     }
   }
 
-  /** 状态将要转换进 crying 的瞬间发后台通知（必须在 applyStatus 之前判 prev） */
-  function notifyOnCryTransition(next?: string) {
-    if (next === 'crying' && status.value.status !== 'crying')
-      maybeNotifyCry();
+  /**
+   * 状态将要转换进 crying 的瞬间发后台通知（必须在 applyStatus 之前判 prev）。
+   * 调试模式 + 服务端 bypassThrottle 时：同态重入（crying→crying 连发）也放行，
+   * 让调试台连发压测每发都能弹通知；正常路径仍以「非 crying → crying」为准
+   */
+  function notifyOnCryTransition(next?: string, debug?: CryDebugOptions) {
+    const debugBypass = isDebugMode.value && debug?.bypassThrottle === true;
+    if (next === 'crying' && (status.value.status !== 'crying' || debugBypass))
+      maybeNotifyCry(debug);
   }
 
   /**
@@ -233,12 +243,14 @@ export function useBabyMonitor() {
       wsActive = true;
       stopPolling();
       startPing();
+      setDebugWsConnected(true); // 调试诊断条（调试模式关闭时仅写内存，零副作用）
     });
 
     socket.onMessage((res: { data: string | ArrayBuffer }) => {
       lastDataOkAt = Date.now();
       try {
         const msg: WsMessage = JSON.parse(res.data as string);
+        recordDebugMessage(msg.status || msg.to);
         switch (msg.type) {
           case 'init':
             if (msg.status) {
@@ -258,12 +270,14 @@ export function useBabyMonitor() {
             break;
           case 'statusChange':
             if (msg.to) {
-              notifyOnCryTransition(msg.to);
+              notifyOnCryTransition(msg.to, msg.debug);
               durationSec.value = 0;
               applyStatus(msg.to);
             }
             break;
           case 'volume':
+            // volume 帧不走调试高频通知通路（只有 statusChange 帧携带 debug 标记），
+            // 保持普通 cry 上升沿语义
             notifyOnCryTransition(msg.status);
             applyVolume(msg.rms || 0, msg.peak || 0, msg.status);
             break;
@@ -291,6 +305,7 @@ export function useBabyMonitor() {
       stopPing();
       startPolling();
       scheduleReconnect();
+      setDebugWsConnected(false);
     });
 
     socket.onError((err: { errMsg?: string }) => {
@@ -305,6 +320,7 @@ export function useBabyMonitor() {
       catch { /* ignore */ }
       wsActive = false;
       scheduleReconnect();
+      setDebugWsConnected(false);
     });
   }
 
@@ -394,6 +410,8 @@ export function useBabyMonitor() {
       socket = null;
     }
     wsActive = false;
+    // 主动关闭也同步调试诊断条连接态（onClose 回调不一定触发）
+    setDebugWsConnected(false);
   }
 
   /**

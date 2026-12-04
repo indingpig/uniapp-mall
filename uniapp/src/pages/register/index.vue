@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 注册页（设计板 23 四态 / 设计规范 v1.1.29 §5.6，方案-登录注册与手机白名单 §4）
+ * 注册页（设计板 23 四态 / 设计规范 v1.1.29 §5.6）
  *
  * 状态：默认 / 校验错误 / 手机号已注册 / 口令或白名单错误。
  * - 字段规则：称呼非空 ≤12 字；手机号 11 位（自动清洗空格横线）；后台口令非空；
@@ -273,7 +273,7 @@ function goLogin() {
   position: relative;
   min-height: 100vh;
   box-sizing: border-box;
-  padding-bottom: calc(rpx(28) + env(safe-area-inset-bottom));
+  @include pb-safe(rpx(28));
 }
 
 /* 返回键（v1.1.29：x16、状态栏下方 y56、40×40 热区 + 24px ic-chevron-left） */
@@ -394,18 +394,7 @@ function goLogin() {
 }
 
 .btn-spinner {
-  width: rpx(14);
-  height: rpx(14);
-  border: rpx(2) solid rgba($color-white, 0.35);
-  border-top-color: $color-white;
-  border-radius: 50%;
-  animation: auth-spin 0.8s linear infinite;
-}
-
-@keyframes auth-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  @include spinner-ring;
 }
 
 .card__alt {

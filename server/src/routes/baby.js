@@ -88,6 +88,30 @@ export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}
     ok(res, familyStore.getDeviceSettings());
   });
 
+  // ===== 推送 Token 上报（阶段二 HMS 直连，方案-uts-keepalive独立进程 §3.4）=====
+
+  /** 绑定本机当前会话的 HMS Push Token（owner/member 均可）。pushTokens 挂在
+   *  会话记录上：登出/改密踢会话/移除成员/解散家庭时随会话一并消失，绝不给
+   *  已吊销身份继续推送。token 做长度与字符集校验（HMS token 为 Base64-ish
+   *  长串，字符集含 Base64 的 +/=），防注入与误传。 */
+  router.post('/push-token', (req, res) => {
+    const { vendor, token } = req.body || {};
+    if (vendor !== 'huawei') {
+      throw new ApiError(400, '暂仅支持 huawei 推送通道', 'BAD_VENDOR');
+    }
+    if (typeof token !== 'string' || token.length < 16 || token.length > 4096
+      || !/^[A-Za-z0-9_:\-.+/=]+$/.test(token)) {
+      throw new ApiError(400, 'token 格式不合法', 'BAD_TOKEN');
+    }
+    familyStore.setPushToken(req.get('x-family-token'), vendor, token);
+    ok(res, { bound: true });
+  });
+
+  /** 解绑本机当前会话的推送 Token（本机关闭推送总闸/登出时主动调用；幂等） */
+  router.delete('/push-token', (req, res) => {
+    ok(res, { removed: familyStore.clearPushToken(req.get('x-family-token'), 'huawei') });
+  });
+
   router.post('/settings', ownerGuard, (req, res) => {
     const { cryAlertEnabled } = req.body || {};
     if (typeof cryAlertEnabled !== 'boolean') {

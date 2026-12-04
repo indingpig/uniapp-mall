@@ -7,6 +7,7 @@ import { fetchDevice, fetchDeviceSettings, fetchStatsSummary, openDeviceProvisio
 import { dissolveFamily, removeFamilyMember } from '@/api/family';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
+import { showAppModal, showAppModalInput } from '@/utils/appModal';
 import { clearFamilyIdentity, familyErrorMessage, getFamilyMember, getFamilyRole } from '@/utils/family';
 import { getIcon } from '@/utils/icons';
 import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
@@ -129,7 +130,7 @@ function loadLocalRecords() {
 const settings = ref<MonitorSettings>(loadMonitorSettings());
 
 /* ------------------------------------------------------------------ */
-/*  OTA 固件升级（方案-OTA远程固件升级施工计划.md 阶段 3）                */
+/*  OTA 固件升级 */
 /*  进度以 1.5s 轮询 /device 的 otaState 为准（切页回来无缝续接），      */
 /*  WS otaProgress 广播不做跨页事件总线，实现更简单稳定                  */
 /* ------------------------------------------------------------------ */
@@ -362,29 +363,26 @@ function goBack() {
 }
 
 /** 重命名（规范 5.5：输入弹框；清空输入 = 恢复默认显示名） */
-function onRename() {
-  uni.showModal({
+async function onRename() {
+  const res = await showAppModalInput({
     title: '重命名设备',
-    editable: true,
     placeholderText: '输入设备名称',
     content: deviceName.value,
-    success: ({ confirm, content }) => {
-      if (!confirm)
-        return;
-      const name = (content || '').trim();
-      if (!name) {
-        nickname.value = '';
-        uni.removeStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE);
-        uni.showToast({ title: '已恢复默认名称', icon: 'none' });
-        return;
-      }
-      if (name === deviceName.value)
-        return;
-      nickname.value = name;
-      uni.setStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE, name);
-      uni.showToast({ title: '已重命名', icon: 'none' });
-    },
   });
+  if (!res.ok)
+    return;
+  const name = res.content.trim();
+  if (!name) {
+    nickname.value = '';
+    uni.removeStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE);
+    uni.showToast({ title: '已恢复默认名称', icon: 'none' });
+    return;
+  }
+  if (name === deviceName.value)
+    return;
+  nickname.value = name;
+  uni.setStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE, name);
+  uni.showToast({ title: '已重命名', icon: 'none' });
 }
 
 /**
@@ -395,46 +393,42 @@ function onRename() {
  * 所有成员同步失效。owner 本机登录身份保留（2026-11-29 白名单方案）——
  * 解除配对后无需重新注册/登录，reLaunch 回首页「去配对设备」态。
  */
-function onUnpair() {
-  uni.showModal({
+async function onUnpair() {
+  const ok = await showAppModal({
     title: '解除配对',
     content: `将清除本机与 ${deviceName.value} 的配对记录及服务器地址，设备本身不受影响；已分享的家庭成员将同步失去访问权限。可随时重新扫描并配对接回。`,
     confirmText: '解除配对',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      // E-14 联动：解散家庭注册表（成员端经 WS familyChanged 收敛）；owner 身份保留
-      dissolveFamily().catch(() => {});
-      clearPairingRecords();
-      uni.showToast({ title: '已解除配对', icon: 'none' });
-      setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
-    },
+    danger: true,
   });
+  if (!ok)
+    return;
+  // E-14 联动：解散家庭注册表（成员端经 WS familyChanged 收敛）；owner 身份保留
+  dissolveFamily().catch(() => {});
+  clearPairingRecords();
+  uni.showToast({ title: '已解除配对', icon: 'none' });
+  setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
 }
 
 /** 成员退出共享（E-13 自助路径）：清成员身份与配对记录，不影响设备与其他成员 */
-function onMemberExit() {
+async function onMemberExit() {
   const me = getFamilyMember();
   if (!me)
     return;
-  uni.showModal({
+  const ok = await showAppModal({
     title: '退出家庭共享',
     content: '退出后将立即失去查看与接收提醒的权限，历史数据不会删除；如需再查看，请让家人重新邀请。',
     confirmText: '退出',
-    confirmColor: colors.danger,
-    success: ({ confirm }) => {
-      if (!confirm)
-        return;
-      removeFamilyMember(me.id).then(() => {
-        clearFamilyIdentity();
-        clearPairingRecords();
-        uni.showToast({ title: '已退出家庭共享', icon: 'none' });
-        setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
-      }).catch((e) => {
-        uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
-      });
-    },
+    danger: true,
+  });
+  if (!ok)
+    return;
+  removeFamilyMember(me.id).then(() => {
+    clearFamilyIdentity();
+    clearPairingRecords();
+    uni.showToast({ title: '已退出家庭共享', icon: 'none' });
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }).catch((e) => {
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
   });
 }
 
@@ -633,14 +627,10 @@ function onLeaveTap() {
         </view>
       </view>
     </view>
+
+    <AppModal />
   </view>
 </template>
-
-<style lang="scss">
-page {
-  background-color: $color-bg;
-}
-</style>
 
 <style lang="scss" scoped>
 .page {
@@ -649,7 +639,7 @@ page {
   flex-direction: column;
   padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0; // 状态栏避让移入吸顶 navbar 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
-  padding-bottom: calc(rpx(24) + env(safe-area-inset-bottom)); // 底部说明文字避让全面屏手势条
+  @include pb-safe(rpx(24)); // 底部说明文字避让全面屏手势条
   min-height: 100vh;
   background-color: $color-bg;
 }
@@ -659,23 +649,8 @@ page {
 /* ------------------------------------------------------------------ */
 
 .navbar {
-  gap: 20rpx;
   // 吸顶（.sticky-top 原子类），状态栏避让放进自身 padding（写法同配对页）
-  padding: calc(var(--status-bar-height) + 32rpx) 0 20rpx;
-
-  &__back {
-    width: 56rpx;
-    height: 56rpx;
-  }
-
-  &__back-icon {
-    width: 40rpx;
-    height: 40rpx;
-  }
-
-  &__title {
-    font-size: 33rpx; // nav-title 17px
-  }
+  @include nav-back-row;
 
   &__action {
     margin-left: auto;
@@ -690,8 +665,7 @@ page {
 /* ------------------------------------------------------------------ */
 
 .card {
-  padding: 32rpx;
-  box-shadow: $shadow-card;
+  @include card-base;
 }
 
 .card--overview {
@@ -711,9 +685,7 @@ page {
 /* WiFi 行的 SSID 值：单行省略，防长 SSID 挤压「更换」/箭头或换行撑破行高 */
 .row-value--ssid {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @include ellipsis-line;
 }
 
 /* WiFi 行「更换」入口：与 SSID 之间留出间距（list-row 默认零 gap，避免粘连） */
@@ -730,25 +702,11 @@ page {
 /* ------------------------------------------------------------------ */
 
 .mask {
-  position: fixed;
-  inset: 0;
-  z-index: 200; // 高于吸顶顶栏(.sticky-top z-100)
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: $color-mask;
+  @include mask-overlay;
 }
 
 .wifi-modal {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: rpx(334);
-  padding: rpx(24) rpx(20) rpx(20);
-  background-color: $color-card;
-  border: 1px solid $color-border;
-  border-radius: rpx(20);
+  @include dialog-card(rpx(334), rpx(24) rpx(20) rpx(20), rpx(20));
   // 严格垂直居中（2026-11-30 真机定稿；设计稿 v1.1.30 原 y380 下移 91px
   // 为露出「更换」入口，真机评估后改回居中，其余不变）
 

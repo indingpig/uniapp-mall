@@ -15,7 +15,7 @@ uni.hideTabBar();
 // #endif
 
 // 自定义 TabBar 按登录态显隐：未登录首屏（设计板 24）为纯净引导页，
-// 防止误点历史/统计空页（方案-登录注册与手机白名单 §5.2）
+// 防止误点历史/统计空页
 const familyRole = useFamilyRole();
 </script>
 
