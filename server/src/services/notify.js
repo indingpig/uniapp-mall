@@ -16,7 +16,14 @@ const NTFY_ENABLED = process.env.NTFY_ENABLED === 'true';
 const NTFY_URL = (process.env.NTFY_URL || 'https://ntfy.sh').replace(/\/+$/, '');
 const NTFY_TOPIC = process.env.NTFY_TOPIC || '';
 const NTFY_TOKEN = process.env.NTFY_TOKEN || '';
-const NTFY_PRIORITY = process.env.NTFY_PRIORITY || 'high';
+// ntfy JSON 发布模式的 priority 必须是数字 1~5（字符串名仅 HTTP 头模式支持，
+// 传 "high" 会 40024 "body must be valid JSON"——2026-12-04 实测）；
+// 兼容 env 写字符串名（high/max/min…），数字越界或未知名一律回落 3
+const NTFY_PRIORITY_NAME = { min: 1, low: 2, default: 3, high: 4, max: 5, urgent: 5 };
+const ntfyPriorityNumber = Number(process.env.NTFY_PRIORITY);
+const NTFY_PRIORITY = Number.isInteger(ntfyPriorityNumber) && ntfyPriorityNumber >= 1 && ntfyPriorityNumber <= 5
+  ? ntfyPriorityNumber
+  : NTFY_PRIORITY_NAME[String(process.env.NTFY_PRIORITY || 'high').toLowerCase()] ?? 3;
 
 /** 节流窗口：状态 noise→cry 反复抖动时，60s 内不重复推送（与 App 侧通知节流对齐） */
 const CRY_THROTTLE_MS = Number(process.env.NTFY_CRY_THROTTLE_MS) || 60_000;
