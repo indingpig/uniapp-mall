@@ -16,7 +16,7 @@ export interface VolumeData {
   timestamp: number;
 }
 
-/** OTA 升级运行态（方案-OTA远程固件升级施工计划.md §3.2，阶段 1） */
+/** OTA 升级运行态 */
 export interface OtaStateData {
   state: 'idle' | 'triggered' | 'downloading' | 'rebooting' | 'done' | 'failed';
   targetVersion: string | null;

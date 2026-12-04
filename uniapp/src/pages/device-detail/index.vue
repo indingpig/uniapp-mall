@@ -130,7 +130,7 @@ function loadLocalRecords() {
 const settings = ref<MonitorSettings>(loadMonitorSettings());
 
 /* ------------------------------------------------------------------ */
-/*  OTA 固件升级（方案-OTA远程固件升级施工计划.md 阶段 3）                */
+/*  OTA 固件升级 */
 /*  进度以 1.5s 轮询 /device 的 otaState 为准（切页回来无缝续接），      */
 /*  WS otaProgress 广播不做跨页事件总线，实现更简单稳定                  */
 /* ------------------------------------------------------------------ */

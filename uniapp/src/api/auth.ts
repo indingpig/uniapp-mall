@@ -5,7 +5,7 @@ import { resolveBuiltinApiBaseUrl } from '@/utils/server';
 import { joinURL } from '@/utils/tools';
 
 /* ------------------------------------------------------------------ */
-/*  登录 / 注册 / 登出 API（方案-登录注册与手机白名单.md §3.4，v1.1.29）  */
+/*  登录 / 注册 / 登出 API  */
 /*                                                                     */
 /*  POST /api/auth/register         { name, phone, password, setupCode } */
 /*  POST /api/auth/login            { phone, password }                  */

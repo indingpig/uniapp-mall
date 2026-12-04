@@ -1,5 +1,5 @@
 /* ================================================================== */
-/*  设备远程换网契约测试（wifi-switching-optimization-plan.md §4.7.3）     */
+/*  设备远程换网契约测试 */
 /*                                                                      */
 /*  覆盖：open-provision 无 token 401、member 403、设备离线 503、         */
 /*        owner 在线 200 且模拟 ESP32 收到 open_provision 指令、          */

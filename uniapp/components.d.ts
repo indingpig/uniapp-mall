@@ -13,5 +13,6 @@ declare module 'vue' {
     AppSheet: typeof import('./src/components/AppSheet.vue')['default']
     AppSwitch: typeof import('./src/components/AppSwitch.vue')['default']
     CustomTabBar: typeof import('./src/components/CustomTabBar.vue')['default']
+    UniLoadMore: typeof import('@dcloudio/uni-ui/lib/uni-load-more/uni-load-more.vue')['default']
   }
 }
