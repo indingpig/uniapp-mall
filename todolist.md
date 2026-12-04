@@ -102,9 +102,10 @@
 - [ ] **家庭共享:单设备多观众(2026-11-10 决策落地拆解)**
   - [x] 加入机制(方案一 MVP)已实现(工作区,2026-11-10):App 空态「加入家庭监护」(App 扫码/非 App 手填)+设置页「分享给家人」**二维码弹框**(uqrcodejs 生成,遮罩白卡对齐配对页规范,含复制地址);`utils/server.ts` 单一地址解析(配对/加入地址优先,env 兜底,WS+REST 同源),useBabyMonitor 暴露 `reconnect()`;lint/type-check 零错,H5 全流程冒烟通过(加入→空态切正常页→离线态渲染→分享弹框+QR 渲染);设置页设备卡未配对占位态+未配对时家庭共享节整体隐藏(`hasLocalPairing()` 统一口径,storage.ts);join 密钥留后续
   - [x] 实时分发免开发:server `broadcastToApps` 本就广播给全部 app 连接,多观众天然支持(H5 单端已验,双端同屏待同网实测)
-  - [ ] **哭声推送通知(核心诉求)** — **三层方案施工完成(2026-12-02~03),剩部署与真机联调**(方案:`方案-壳轮询哭声提醒.md`+`方案-uts-keepalive独立进程与防杀优化.md`,验收清单:`待验证清单-2026-12-02.md` E 节)
-    - ✅ 已落地:壳原生 WS 秒级推送(uts-keepalive `:keepalive` 独立进程+哨兵门控+Job 巡检,杀主进程存活)→ 壳 30s 轮询兜底(stale-only,WS 活时静默)→ ntfy 自托管兜底(server2 已部署);HMS Push Kit 离线推送施工完成(server 传输层/分发门控/Token 生命周期 + uts-hms-push 插件,测试 147/147 绿,已提交至 `117f058`)
-    - ⬜ 剩余:重打含 HMS 插件基座 → server2 部署(.env 填 HUAWEI_APP_ID/CLIENT_ID/CLIENT_SECRET)→ P30 联调(强停后触发哭声→华为锁屏告警);DEVICE_REMINDER 权益待确认(联调 TEST_MODE=true);阶段一 P30 手测 4 项(划卡拉回/快启快停/关开关重启不复活/1.5s 宽限不闪琥珀条);ntfy 手机订阅(topic 查 server2 env,等同密码不入文档)
+  - [ ] **哭声推送通知(核心诉求)** — **四层方案全链路验收通过(2026-12-04)**(方案:`方案-壳轮询哭声提醒.md`+`方案-uts-keepalive独立进程与防杀优化.md`,验收清单:`待验证清单-2026-12-02.md` E 节)
+    - ✅ 已落地:壳原生 WS 秒级推送(uts-keepalive `:keepalive` 独立进程+哨兵门控+Job 巡检,杀主进程存活)→ 壳 30s 轮询兜底(stale-only,WS 活时静默)→ ntfy 自托管兜底(server2 已部署)→ HMS Push Kit 离线推送(穿透强停,server 传输层/分发门控/Token 生命周期 + uts-hms-push 插件,测试 147/147 绿,已提交至 `117f058`)
+    - ✅ HMS 全链路验收(2026-12-04,生产 server2):自定义基座(含 uts-hms-push)云端打包成功并解包五项验证(P30 实装);P30 真机 Token 获取上报成功(114 字符落 family.json);四项端到端全绿——在线防双响/强停 50s 离线下发 `sent`+通知到达/60s 节流 `skipped_throttled`/总闸解绑清 token。踩坑已记:① getToken `907135700` 真凶=HMS Core 本地负缓存(AGC 指纹/服务开通/网络全对也白搭),设置清 HMS Core 缓存即愈;② `HUAWEI_PUSH_TEST_MODE=true` 的测试消息只投递「AGC 登记的测试设备」,未登记设备云端 `sent` 但静默丢弃——已切 `TEST_MODE=false` 走普通通道(每日 5 条,验收够用)
+    - ⬜ 剩余:DEVICE_REMINDER 自分类权益申请(AGC 后台人工,通过后解除每日 5 条,server2 已提前切 false 就绪);阶段一 P30 手测 4 项(划卡拉回/快启快停/关开关重启不复活/1.5s 宽限不闪琥珀条);ntfy 手机订阅(topic 查 server2 env,等同密码不入文档);ntfy 投递 HTTP 400 待修(服务 health 200 但发布 400,自建 ntfy.mr-banana.win,2026-12-04 发现)
   - [x] 远程访问 — 完成(2026-11-30 割接):server 部署 VPS(systemd 降权+Caddy+CF,生产域名 wss),设备与 App 全流程真机验证(详见 `todo-产品.md` P0-3)
   - [x] server 24h 常驻形态 — 完成(同上,VPS systemd 常驻,dev Mac 不再承担)
 - [ ] **真实设备身份与注册表(三端)** — **部分完成(2026-11-30,即改进点 8)**:固件建连上报 deviceInfo(SSID/IP/RSSI/FW_VERSION)、server 存档并经 `/api/baby/device` 出真数据已落地。2026-11-09 旧现状留档:server `routes/baby.js /device` 的 name 仍硬编码「ESP32 婴儿监护器」(2026-12-04 核对),`ws/handler.js` 单槽位(`esp32Client`)、身份=URL 含 'esp32'、无设备列表——单设备决策下可接受;配对产物仍只有设备 NVS 凭据 + 手机本地 `PAIRED_DEVICE`(仅名字)

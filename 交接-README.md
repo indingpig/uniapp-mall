@@ -32,7 +32,7 @@
 | # | 项 | 说明 |
 |---|---|---|
 | 1 | episode 聚合推送 | `notify.js` 无分段聚合，哭 10 分钟推多条 ntfy（评审 P1-1） |
-| 3 | 后台保活链路真机收尾 | 壳轮询/壳 WS/HMS 验收进行中（见 todo-产品 P0-1「剩余」） |
+| 3 | 后台保活链路真机收尾 | 壳 WS/壳轮询/ntfy/HMS 离线推送四层验收通过（2026-12-04，todolist.md「哭声推送通知」节）；剩 DEVICE_REMINDER 权益申请 + 阶段一手测 4 项 + ntfy 手机订阅 |
 | 4 | 旧录音微窟窿 | 11-24 前录的长音频带 0.4% 嗅探缺口 |
 | 5 | 鸿蒙端缺口 | `uts-keepalive` / `uts-wavrec` 无 `app-harmony` 实现 |
 | 6 | 401 客户端文案分层 | 「网络不通 vs 身份失效」提示区分；规则精神：认证失败走 403 业务码**绝不用 401**（见《方案-接口状态码与业务码设计.md》，原方案文档已清理） |
@@ -156,7 +156,11 @@ systemctl status babycry / journalctl -u babycry -f
 # OTA 固件目标 = server2:/opt/babycry/server/firmware（scripts/publish-firmware.mjs，.ota-publish.env 已配别名与端口；
 #   注意 env 显式填 22 会覆盖别名端口致超时，留空即用别名端口）
 # ntfy 自托管同机（127.0.0.1:2586 + caddy 路由，topic 等同密码不入库）；
-# HMS 三项 env（HUAWEI_APP_ID/CLIENT_ID/CLIENT_SECRET）待部署 HMS 时填
+#   注意：NTFY_PRIORITY 必须是数字 1~5（ntfy JSON 发布模式不收 'high' 字符串，会 40024），
+#   notify.js 已做字符串名→数字映射兜底（2026-12-04 修复）
+# HMS 三项 env（HUAWEI_APP_ID/CLIENT_ID/CLIENT_SECRET）server2 已配齐（HUAWEI_PUSH_ENABLED=true、
+#   TEST_MODE=false 普通通道每日 5 条，DEVICE_REMINDER 权益申请后自然解除）；
+#   全链路验收通过 2026-12-04（详见 todolist.md「哭声推送通知」节）
 ```
 
 ### WSL 开发机固件烧录路线（原 `todo-配网安全.md` 调试注意，2026-12-04 迁入）
