@@ -30,6 +30,14 @@ export const authMode = AUTH_MODE;
 export const deviceTokenConfigured = DEVICE_TOKEN.length > 0;
 
 /**
+ * 取设备令牌本体（仅供 ownerGuard 保护的 /api/baby/device-token 下发用）。
+ * 调用方必须先过 owner 鉴权 —— 本函数本身不做任何权限判断。
+ */
+export function getDeviceToken() {
+  return DEVICE_TOKEN;
+}
+
+/**
  * 校验设备令牌。用等长比较避免时序侧信道。
  * @returns {boolean}
  */

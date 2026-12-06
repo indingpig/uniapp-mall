@@ -16,6 +16,7 @@
 #include "collect_page_html.h"
 #include "server_url.h"
 #include "ble_provision.h"
+#include "local_ota.h"
 #include "wifi_connect.h"
 
 /* ================================================================== */
@@ -377,10 +378,30 @@ static bool serveHttp(WiFiClient& c) {
 
   int eol = req.indexOf('\r');
   String firstLine = (eol >= 0) ? req.substring(0, eol) : req;
+
+  // 方法 + 路径（局域网直推 OTA 需要区分 GET/POST，其余路由沿用旧逻辑）
+  String method = "";
   int sp = firstLine.indexOf(' ');
+  if (sp > 0) method = firstLine.substring(0, sp);
   String fullPath = (sp >= 0) ? firstLine.substring(sp + 1) : "/";
   sp = fullPath.indexOf(' ');
   if (sp >= 0) fullPath = fullPath.substring(0, sp);
+
+  /* 局域网直推 OTA（备选升级通道，见 local_ota.h 头注释）：
+   * 鉴权由端点内部用设备令牌做（不走 isCollectWindowOpen 门禁）——
+   * DEVICE_TOKEN 是 owner 持有的设备所有权凭证，与 wss 设备通道同一把钥匙，
+   * 用它直接卡刷写权限，避免「每次升级都要按 BOOT 键开窗」这种不可用交互。
+   * 门禁/窗口之外的唯一入口，故放在 route() 之前单独分流。 */
+  if (fullPath.startsWith("/ota/")) {
+    String otaPath = fullPath;
+    int qpos = otaPath.indexOf('?');
+    if (qpos >= 0) otaPath = otaPath.substring(0, qpos);
+    // 请求头已全部读入 req；body 若已有部分进缓冲，由端点自己从 socket 续读
+    localOtaHandleUpload(c, method, otaPath, req, nullptr, 0);
+    c.flush();
+    delay(10);
+    return false;
+  }
 
   // WebSocket 升级
   String upgrade = getHeader(req, "Upgrade");
@@ -452,6 +473,10 @@ bool collectServerIsClientActive() {
 }
 
 void collectServerLoop() {
+  // 局域网直推会话自愈：对端消失（App 崩溃/切后台/断网）且没发 abort 时，
+  // 到点自动中止并恢复 WS 与推理门禁，避免板子永久卡在 busy
+  localOtaLoop();
+
   // 新 HTTP / WS 连接
   WiFiClient c = s_server.available();
   if (c) {

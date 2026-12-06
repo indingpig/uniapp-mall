@@ -12,6 +12,7 @@ type _LocationUrl =
   "/pages/device-detail/index" |
   "/pages/family-join-success/index" |
   "/pages/family-share/index" |
+  "/pages/firmware/index" |
   "/pages/history/index" |
   "/pages/login/index" |
   "/pages/pairing/index" |

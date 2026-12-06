@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import type { DeviceData, OtaStateData } from '@/api/baby';
+import type { DeviceData } from '@/api/baby';
 import type { MonitorSettings } from '@/utils/monitorSettings';
-import { onHide, onShow } from '@dcloudio/uni-app';
-import { computed, onBeforeUnmount, reactive, ref } from 'vue';
-import { fetchDevice, fetchDeviceSettings, fetchStatsSummary, openDeviceProvision, triggerFirmwareOta, updateDeviceSettings } from '@/api/baby';
+import { onShow } from '@dcloudio/uni-app';
+import { computed, ref } from 'vue';
+import { fetchDevice, fetchDeviceSettings, fetchStatsSummary, openDeviceProvision, updateDeviceSettings } from '@/api/baby';
 import { dissolveFamily, removeFamilyMember } from '@/api/family';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
@@ -38,12 +38,17 @@ const deviceName = computed(() => nickname.value || pairedName.value || device.v
 
 const isOnline = computed(() => device.value.isOnline);
 
+/** 上次在线固件版本（本地缓存）：离线时 17 行展示「上次版本」（规范 §5.10①） */
+const lastFwVersion = ref('');
+
 function loadDevice() {
   fetchDevice().then((d) => {
     device.value = d;
-    // 切页/切后台回来：otaState 续接进度（审查 P1——此前只停轮询不续接,
-    // 进度框因 otaBusy 卡死点遮罩也关不掉）
-    applyOtaState(d.otaState);
+    // 在线拿到有效版本即落缓存：33 固件版本页离线态「上次版本」的数据源（§5.10①）
+    if (d.isOnline && d.fwVersion) {
+      lastFwVersion.value = d.fwVersion;
+      uni.setStorageSync(CACHE_KEY.LAST_FW_VERSION, d.fwVersion);
+    }
   }).catch(() => {});
 }
 
@@ -121,6 +126,7 @@ function loadLocalRecords() {
   const paired = uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE);
   pairedName.value = paired && typeof paired === 'object' && paired.name ? paired.name : '';
   isMember.value = getFamilyRole() === 'member';
+  lastFwVersion.value = (uni.getStorageSync(CACHE_KEY.LAST_FW_VERSION) as string) || '';
 }
 
 /* ------------------------------------------------------------------ */
@@ -130,171 +136,44 @@ function loadLocalRecords() {
 const settings = ref<MonitorSettings>(loadMonitorSettings());
 
 /* ------------------------------------------------------------------ */
-/*  OTA 固件升级 */
-/*  进度以 1.5s 轮询 /device 的 otaState 为准（切页回来无缝续接），      */
-/*  WS otaProgress 广播不做跨页事件总线，实现更简单稳定                  */
+/*  OTA 固件升级（v1.1.41 收口：升级流程整体收敛至 33 固件版本详情页，    */
+/*  本页只保留入口与「升级中」状态展示——原先内嵌的确认/进度两枚弹框、    */
+/*  1.5s 轮询与触发逻辑全部迁入 pages/firmware/index.vue）               */
 /* ------------------------------------------------------------------ */
 
-const ota = reactive({
-  confirming: false, // 确认框（目标版本/说明/勿断电提示）
-  running: false, // 进度弹框
-  state: 'idle' as OtaStateData['state'],
-  percent: 0,
-  error: null as string | null,
-  version: '',
-  notes: '',
-  triggering: false, // 触发请求防重入
-});
-let otaPollTimer: ReturnType<typeof setInterval> | null = null;
-
-/** 琥珀更新条（仅所有者显示，成员视角隐藏）：绑定 /device 返回的可用更新 */
+/** 可用固件更新（仅所有者消费，成员视角恒 null）：驱动「新版本」徽章与 33 页数据 */
 const firmwareUpdate = computed(() => (!isMember.value ? device.value.firmwareUpdate ?? null : null));
 
-/** 服务端失败码 → 用户可读文案 */
-const otaErrorText = computed(() => {
-  const map: Record<string, string> = {
-    device_no_response: '设备未响应升级指令',
-    reboot_timeout: '设备重启后未回连，请检查设备电源与网络',
-    download_aborted: '固件下载中断',
-    sha256_mismatch: '固件校验失败，设备已拒绝刷写并恢复监护',
-    content_length_mismatch: '固件下载校验失败',
-    device_reported_failure: '设备报告升级失败',
-    sha256_selftest: '设备哈希模块自检失败',
-  };
-  if (!ota.error)
-    return '升级失败，请稍后重试';
-  return map[ota.error] ?? `升级失败（${ota.error}）`;
+/** 升级进行中（triggered/downloading/rebooting）：「固件版本」行右值切进度文案（§5.10④） */
+const otaRunning = computed(() => {
+  const s = device.value.otaState;
+  return !!s && (s.state === 'triggered' || s.state === 'downloading' || s.state === 'rebooting');
 });
 
-const otaPhaseText = computed(() => {
-  switch (ota.state) {
-    case 'triggered':
-      return '指令已下发，等待设备响应…';
-    case 'downloading':
-      return `下载固件中 ${ota.percent}%`;
-    case 'rebooting':
-      return '校验通过，设备重启中…';
-    case 'done':
-      return '升级成功';
-    case 'failed':
-      return otaErrorText.value;
-    default:
-      return '准备中…';
-  }
+const otaLabel = computed(() => {
+  const s = device.value.otaState;
+  if (!s)
+    return '';
+  return s.state === 'rebooting' ? '重启中' : `升级中 ${s.percent}%`;
 });
 
-const otaBusy = computed(() => ota.state === 'triggered' || ota.state === 'downloading' || ota.state === 'rebooting');
+/** 「固件版本」行右值：升级中进度 > 版本号（离线回落上次版本缓存） > -- */
+const fwRowText = computed(() => {
+  if (!isMember.value && otaRunning.value)
+    return otaLabel.value;
+  const v = device.value.fwVersion || lastFwVersion.value;
+  return v ? `v${v}` : '--';
+});
 
-function stopOtaPoll() {
-  if (otaPollTimer) {
-    clearInterval(otaPollTimer);
-    otaPollTimer = null;
-  }
-}
+/** 有更新琥珀徽章：升级中不叠显（行右值已切升级进度） */
+const showUpdateBadge = computed(() => !!firmwareUpdate.value && !otaRunning.value);
 
-/**
- * OTA 运行态统一入口（审查 P1）：loadDevice 与轮询共用。
- * - 进行中（含切页/切后台回来的续接）：同步状态并确保弹框与轮询在跑
- * - 落定且弹框开着：停轮询并按既有逻辑 toast / 留给失败态重试按钮
- * - 成员视角不接管（更新条与进度弹框都仅所有者可见）
- */
-function applyOtaState(s?: OtaStateData | null) {
-  if (!s || isMember.value)
+/** 「固件版本」行跳 33 固件版本详情页（成员不可进入，P-02；唯一固件更新入口，
+ *  琥珀更新条已于 2026-12-04 真机验收拍板移除） */
+function goFirmware() {
+  if (isMember.value)
     return;
-  if (s.state === 'triggered' || s.state === 'downloading' || s.state === 'rebooting') {
-    ota.state = s.state;
-    ota.percent = s.percent;
-    ota.error = s.error;
-    if (s.targetVersion)
-      ota.version = s.targetVersion;
-    ota.running = true;
-    if (!otaPollTimer)
-      startOtaPoll();
-    return;
-  }
-  // idle: 服务端已复位（如设备重启后状态归零），直接收起弹框不再轮询
-  if (s.state === 'idle') {
-    stopOtaPoll();
-    ota.running = false;
-    ota.state = 'idle';
-    return;
-  }
-  // 已落定：只在本弹框开着时收尾（历史 done/failed 不打扰新会话）
-  if (!ota.running)
-    return;
-  // done 幂等闸（审查）：device.value 已由本次 fetchDevice 刷新，绝不能再回调
-  // loadDevice——否则 loadDevice→applyOtaState(done) 会递归循环刷爆 toast
-  const alreadyDone = ota.state === 'done';
-  if (alreadyDone)
-    return;
-  ota.state = s.state;
-  ota.percent = s.percent;
-  ota.error = s.error;
-  stopOtaPoll();
-  if (s.state === 'done') {
-    uni.showToast({ title: `已升级到 v${s.targetVersion || ota.version}`, icon: 'none' });
-    setTimeout(() => {
-      ota.running = false;
-    }, 900);
-  }
-  // failed: 弹框展示失败文案与重试按钮（轮询已停）
-}
-
-function startOtaPoll() {
-  stopOtaPoll();
-  otaPollTimer = setInterval(() => {
-    fetchDevice().then((d) => {
-      device.value = d;
-      applyOtaState(d.otaState);
-    }).catch(() => {
-      // 断网期间轮询失败：升级本身继续，等下一轮
-    });
-  }, 1500);
-}
-
-function onFirmwareBarTap() {
-  if (!firmwareUpdate.value || ota.triggering)
-    return;
-  ota.version = firmwareUpdate.value.version;
-  ota.notes = firmwareUpdate.value.notes ?? '';
-  ota.confirming = true;
-}
-
-function onOtaConfirm() {
-  if (ota.triggering)
-    return;
-  ota.triggering = true;
-  triggerFirmwareOta().then(() => {
-    ota.triggering = false;
-    ota.confirming = false;
-    ota.running = true;
-    ota.state = 'triggered';
-    ota.percent = 0;
-    ota.error = null;
-    startOtaPoll();
-  }).catch((e) => {
-    ota.triggering = false;
-    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
-  });
-}
-
-/** 失败后的重试 = 重新触发，状态交由新一轮轮询覆盖 */
-function onOtaRetry() {
-  onOtaConfirm();
-}
-
-/** 确认框遮罩: 下发中禁止误关（审查 P1） */
-function closeOtaConfirm() {
-  if (ota.triggering)
-    return;
-  ota.confirming = false;
-}
-
-/** 进度框仅在失败/成功落定后允许关闭；进行中点遮罩不响应（升级继续） */
-function onOtaRunningMaskTap() {
-  if (otaBusy.value)
-    return;
-  ota.running = false;
+  uni.navigateTo({ url: '/pages/firmware/index' });
 }
 
 /** 普通偏好行：仅落本地（与设置页共用一份 monitorSettings） */
@@ -350,10 +229,6 @@ onShow(() => {
   }
 });
 
-// 离页/卸载停轮询：升级本身在设备与服务端继续，回页 loadDevice 即见最新态
-onHide(stopOtaPoll);
-onBeforeUnmount(stopOtaPoll);
-
 /* ------------------------------------------------------------------ */
 /*  导航与操作                                                          */
 /* ------------------------------------------------------------------ */
@@ -404,7 +279,7 @@ async function onUnpair() {
     return;
   // E-14 联动：解散家庭注册表（成员端经 WS familyChanged 收敛）；owner 身份保留
   dissolveFamily().catch(() => {});
-  clearPairingRecords();
+  clearPairingRecords(); // 含固件「上次版本」缓存清理（§5.10①，收口在 storage.ts）
   uni.showToast({ title: '已解除配对', icon: 'none' });
   setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
 }
@@ -510,23 +385,24 @@ function onLeaveTap() {
           <view class="flex-1" />
           <text class="row-value" :class="device.rssi != null ? 'text-main' : 'text-muted'">{{ device.rssi != null ? `${device.rssi} dBm` : '--' }}</text>
         </view>
-        <!-- 固件版本（OTA 阶段 1 起设备上报；旧固件显示 --） -->
-        <view class="info-row">
+        <!-- 固件版本（v1.1.41：所有者专属入口 → 33 固件版本详情页；升级中切进度文案；
+             成员只读无徽章无箭头不可进入；离线展示上次版本缓存，旧固件显示 --） -->
+        <view class="info-row" @tap="goFirmware">
           <text class="row-label text-secondary">固件版本</text>
           <view class="flex-1" />
-          <text class="row-value" :class="device.fwVersion ? 'text-main' : 'text-muted'">{{ device.fwVersion ? `v${device.fwVersion}` : '--' }}</text>
+          <text class="row-value" :class="fwRowText === '--' ? 'text-muted' : 'text-main'">{{ fwRowText }}</text>
+          <template v-if="!isMember">
+            <view v-if="showUpdateBadge" class="fw-badge shrink-0">
+              新版本
+            </view>
+            <!-- 箭头 muted：不抢 WiFi 行绿色「更换」入口的视觉权重（对齐设计稿） -->
+            <image class="row-chevron shrink-0" :src="getIcon('chevron-right', 'muted')" mode="aspectFit" />
+          </template>
         </view>
       </view>
 
-      <!-- 固件更新条（规范 5.5 琥珀条）：绑定 /device 可用更新真值，
-           仅所有者显示（成员 computed 恒 null），点击进入升级确认 -->
-      <view v-if="firmwareUpdate" class="firmware-bar flex items-center" @tap="onFirmwareBarTap">
-        <image class="firmware-bar__icon" :src="getIcon('download', 'amberInk')" mode="aspectFit" />
-        <text class="firmware-bar__text block">发现新版本 v{{ firmwareUpdate.version }}，建议更新</text>
-        <view class="flex-1" />
-        <text class="firmware-bar__action font-medium">立即更新</text>
-        <image class="firmware-bar__chevron" :src="getIcon('chevron-right', 'amberInk')" mode="aspectFit" />
-      </view>
+      <!-- 琥珀更新条已移除（2026-12-04 真机验收拍板）：固件更新唯一入口 =
+           「固件版本」行，避免双入口割裂；升级中进度由行右值「升级中 XX% ›」承担 -->
 
       <!-- ========= 监测设置卡（r16，成员只读整卡隐藏：P-02 不可改设置） ========= -->
       <view v-if="!isMember" class="group bg-card rounded-card">
@@ -581,52 +457,7 @@ function onLeaveTap() {
       </view>
     </view>
 
-    <!-- ========= OTA 升级确认框（阶段 3，基底同 25 号换网弹框） ========= -->
-    <view v-if="ota.confirming" class="mask" @tap="closeOtaConfirm">
-      <view class="wifi-modal" @tap.stop>
-        <text class="wifi-modal__title text-main block">固件更新</text>
-        <text class="wifi-modal__subtitle text-secondary block">发现新版本 v{{ ota.version }}</text>
-        <view class="ota-notes">
-          <text v-if="ota.notes" class="ota-notes__line text-main block">{{ ota.notes }}</text>
-          <text class="ota-notes__line text-main block">升级约需 1 分钟，期间设备会重启并短暂离线，请勿断电</text>
-        </view>
-        <view class="wifi-modal__actions">
-          <AppButton class="flex-1" variant="secondary" size="quick" :disabled="ota.triggering" @tap="ota.confirming = false">
-            取消
-          </AppButton>
-          <AppButton class="flex-1" size="quick" :disabled="ota.triggering" @tap="onOtaConfirm">
-            {{ ota.triggering ? '下发中…' : '开始升级' }}
-          </AppButton>
-        </view>
-      </view>
-    </view>
-
-    <!-- ========= OTA 进度框（1.5s 轮询 /device 驱动；进行中点遮罩不响应） ========= -->
-    <view v-if="ota.running" class="mask" @tap="onOtaRunningMaskTap">
-      <view class="wifi-modal" @tap.stop>
-        <text class="wifi-modal__title text-main block">正在升级固件</text>
-        <text class="wifi-modal__subtitle text-secondary block">目标版本 v{{ ota.version }}，请勿给设备断电</text>
-        <view class="ota-progress">
-          <view class="ota-progress__bar">
-            <view class="ota-progress__fill" :style="{ width: `${ota.percent}%` }" />
-          </view>
-          <text
-            class="ota-progress__text block"
-            :class="ota.state === 'failed' ? 'ota-progress__text--fail' : (ota.state === 'done' ? 'ota-progress__text--ok' : 'text-secondary')"
-          >
-            {{ otaPhaseText }}
-          </text>
-        </view>
-        <view v-if="ota.state === 'failed'" class="wifi-modal__actions">
-          <AppButton class="flex-1" variant="secondary" size="quick" @tap="ota.running = false">
-            关闭
-          </AppButton>
-          <AppButton class="flex-1" size="quick" :disabled="ota.triggering" @tap="onOtaRetry">
-            {{ ota.triggering ? '重试中…' : '重试' }}
-          </AppButton>
-        </view>
-      </view>
-    </view>
+    <!-- OTA 确认/进度弹框已迁出：升级流程整体收敛至 33 固件版本详情页（v1.1.41 §5.10） -->
 
     <AppModal />
   </view>
@@ -688,13 +519,19 @@ function onLeaveTap() {
   @include ellipsis-line;
 }
 
-/* WiFi 行「更换」入口：与 SSID 之间留出间距（list-row 默认零 gap，避免粘连） */
-.row-value--action {
-  margin-left: 16rpx;
-}
-
 .info-row .row-chevron {
   margin-left: 4rpx;
+}
+
+/* 固件版本行「新版本」琥珀徽章（规范 §5.10：44×18 r9 胶囊） */
+.fw-badge {
+  margin-left: 16rpx;
+  padding: 0 rpx(8);
+  font-size: rpx(11);
+  line-height: rpx(18); // 胶囊高 18px
+  color: $color-amber-ink;
+  background-color: $color-amber-soft;
+  border-radius: rpx(9);
 }
 
 /* ------------------------------------------------------------------ */
@@ -747,54 +584,7 @@ function onLeaveTap() {
   }
 }
 
-/* OTA 弹框附加件（基底沿用 .wifi-modal） */
-.ota-notes {
-  align-self: stretch;
-  margin-top: rpx(20);
-
-  &__line {
-    font-size: rpx(13);
-    line-height: rpx(22);
-
-    + .ota-notes__line {
-      margin-top: rpx(8);
-    }
-  }
-}
-
-.ota-progress {
-  align-self: stretch;
-  margin-top: rpx(24);
-
-  // 进度条：浅灰轨道 + 主绿填充（颜色一律 token，禁硬编码 hex）
-  &__bar {
-    overflow: hidden;
-    height: rpx(10);
-    background-color: $color-input-disabled;
-    border-radius: rpx(5);
-  }
-
-  &__fill {
-    height: 100%;
-    background-color: $color-primary;
-    border-radius: rpx(5);
-    transition: width 300ms ease;
-  }
-
-  &__text {
-    margin-top: rpx(12);
-    font-size: rpx(13);
-    text-align: center;
-
-    &--ok {
-      color: $color-primary-deep;
-    }
-
-    &--fail {
-      color: $color-danger;
-    }
-  }
-}
+/* OTA 弹框样式已随流程迁出（v1.1.41 → 33 固件版本详情页） */
 
 /* ------------------------------------------------------------------ */
 /*  设备概览卡                                                          */
@@ -864,6 +654,14 @@ function onLeaveTap() {
   font-size: 28rpx; // 14px
 }
 
+/* WiFi 行「更换」入口：设计稿口径 12.5px（v1.1.41 固件页设计稿 §17 入口修订；
+ * 更早的 25 号换网稿为 12px），比 row-value 默认 14px 小一档——
+ * 须放在 .row-value 字号规则之后，同特异度后者胜出会被覆盖回去 */
+.row-value--action {
+  margin-left: 16rpx; // 与 SSID 之间留出间距（list-row 默认零 gap，避免粘连）
+  font-size: rpx(12.5);
+}
+
 .row-title {
   font-size: 30rpx; // 15px
 }
@@ -879,33 +677,7 @@ function onLeaveTap() {
   height: 32rpx;
 }
 
-/* 固件更新条（规范 5.5：琥珀 #F7EBD4 r12，ic-download 染 #B07A28） */
-.firmware-bar {
-  gap: 12rpx;
-  padding: 22rpx 24rpx;
-  border-radius: rpx(12); // r12（注释口径 12px，勿写成 12rpx=6px）
-  background-color: $color-amber-soft;
-
-  &__icon {
-    width: 32rpx;
-    height: 32rpx;
-  }
-
-  &__text {
-    font-size: 26rpx;
-    color: $color-amber-ink;
-  }
-
-  &__action {
-    font-size: 26rpx;
-    color: $color-amber-ink;
-  }
-
-  &__chevron {
-    width: 24rpx;
-    height: 24rpx;
-  }
-}
+/* 琥珀更新条样式已随入口移除（2026-12-04 真机验收拍板，固件更新唯一入口 = 「固件版本」行） */
 
 /* ------------------------------------------------------------------ */
 /*  底部危险操作                                                        */

@@ -30,6 +30,8 @@ export interface FirmwareUpdateData {
   version: string;
   notes?: string;
   size?: number;
+  /** 发布时间戳（manifest 可选字段；0/缺失时隐藏日期展示） */
+  publishedAt?: number;
 }
 
 export interface DeviceData {

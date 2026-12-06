@@ -36,4 +36,6 @@ export const CACHE_KEY = {
   LAST_LOGIN_PHONE: 'BABY_LAST_LOGIN_PHONE',
   /** 上次已上报的 HMS Push Token（变化才上报，避免重启后重复打接口；阶段二 HMS 直连） */
   HMS_LAST_TOKEN: 'BABY_HMS_LAST_TOKEN',
+  /** 上次在线时的设备固件版本（33 固件版本页/17 版本行离线态展示「上次版本」，规范 §5.10①；解除配对时清理） */
+  LAST_FW_VERSION: 'BABY_LAST_FW_VERSION',
 } as const;
