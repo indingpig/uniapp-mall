@@ -81,6 +81,23 @@ export function useBLE() {
     return new Promise(r => setTimeout(r, ms));
   }
 
+  /** 给 Promise 套超时：GATT 操作被底层丢弃时插件可能永远不回调，不能让调用方无限等 */
+  function withTimeout<T>(p: Promise<T>, ms: number, msg = '操作超时'): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(msg)), ms);
+      p.then(
+        (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      );
+    });
+  }
+
   function strToHex(str: string): string {
     let hex = '';
     for (let i = 0; i < str.length; i++) {
@@ -285,11 +302,16 @@ export function useBLE() {
     // 写在途时 Android「同一时刻只允许一个 GATT 操作」—— 紧跟的 read 会直接
     // return false (2026-11-16 真机 9020007)。采集页读 DeviceInfo 前先跳过订阅,
     // 见 opts.skipNotify; 配对流程无 read, 不受影响
+    //
+    // 必须套超时：enableNotify 现在要等 onSuccess/onError，而 Android GATT 在
+    // CCCD 写在途时可能把请求**静默丢弃**（不回调、不报错，见 2026-12-05 实证），
+    // 那时 connectDevice() 会永久挂死、配对页卡在"连接中…"。
     if (!opts?.skipNotify) {
       try {
-        await enableNotify();
+        await withTimeout(enableNotify(), 5000, '订阅状态通知超时');
       }
       catch (e) {
+        // 订阅失败不阻断连接流程：拿不到状态推送只影响进度提示，配对仍能继续
         console.warn('[BLE] Observe failed:', e);
       }
     }
@@ -301,30 +323,43 @@ export function useBLE() {
     return device;
   }
 
-  function enableNotify(): void {
+  /**
+   * 订阅 Status 通知（返回 Promise：CCCD 写完成才 resolve）。
+   *
+   * 为什么要等：Android 同一时刻只允许一个 GATT 操作，CCCD 写在途时紧跟的
+   * 读/写会被协议栈**静默丢弃**（2026-12-05 实证：writeCharacteristic 返回
+   * true 却不产生 BTA_GATTC_API_WRITE_EVT）。配对页连上设备后立刻可能触发
+   * startWifiScan()，不等这里完成就会与它的 CCCD 写入打架。
+   * 订阅失败不 reject（非致命：只是拿不到状态推送），由调用方决定是否忽略。
+   */
+  function enableNotify(): Promise<void> {
     if (!peripheral || !platformCharUuids.status)
-      return;
+      return Promise.resolve();
     const ref = characteristicOf(platformServiceUuid, platformCharUuids.status);
-    peripheral.observe(ref, {
-      onValue: (hex: string) => {
-        const raw = hexToStr(hex);
-        console.warn('[BLE] Status:', raw);
-        if (raw === 'server_connected') {
-          paired.value = true;
-          uni.setStorageSync(CACHE_KEY.PAIRED_DEVICE, { name: connectedDevice.value?.name ?? '' });
-        }
-        else if (raw.startsWith('error:')) {
-          provisionError.value = raw.slice('error:'.length);
-          statusText.value = `配对失败: ${raw.replace('error:', '')}`;
-        }
-        else {
-          lastStatus.value = raw;
-          statusText.value = `设备状态: ${raw}`;
-        }
-      },
-      onError: (err) => {
-        console.warn('[BLE] Observe error:', err.errMsg);
-      },
+    return new Promise<void>((resolve) => {
+      peripheral!.observe(ref, {
+        onValue: (hex: string) => {
+          const raw = hexToStr(hex);
+          console.warn('[BLE] Status:', raw);
+          if (raw === 'server_connected') {
+            paired.value = true;
+            uni.setStorageSync(CACHE_KEY.PAIRED_DEVICE, { name: connectedDevice.value?.name ?? '' });
+          }
+          else if (raw.startsWith('error:')) {
+            provisionError.value = raw.slice('error:'.length);
+            statusText.value = `配对失败: ${raw.replace('error:', '')}`;
+          }
+          else {
+            lastStatus.value = raw;
+            statusText.value = `设备状态: ${raw}`;
+          }
+        },
+        onSuccess: () => resolve(),
+        onError: (err) => {
+          console.warn('[BLE] Observe error:', err.errMsg);
+          resolve(); // 订阅失败不阻塞主流程
+        },
+      });
     });
   }
 
@@ -431,17 +466,44 @@ export function useBLE() {
     }, 25000);
 
     const listRef = characteristicOf(platformServiceUuid, platformCharUuids.wifiList);
-    peripheral.observe(listRef, {
-      onValue: (hex: string) => handleWifiListChunk(hex),
-      onError: (err) => {
-        console.warn('[BLE] WiFiList observe error:', err.errMsg);
-        endWifiScan();
-        statusText.value = '获取 WiFi 列表失败';
-      },
+    // 关键: 触发扫描的写入必须等 CCCD 写完成 (onSuccess) 之后。
+    // 固定 sleep 不够 —— Android 同一时刻只允许一个 GATT 操作, CCCD 写在途时
+    // 紧跟着的 writeCharacteristic 返回 true 却被协议栈**静默丢弃**（不回调、
+    // 不报错），板子收不到触发，App 只能干等超时（2026-12-05 真机实证：
+    // writeDescriptor 与 writeCharacteristic 相差 166ms 仍被丢弃，
+    // 日志里只有 CCCD 的 BTA_GATTC_API_WRITE_EVT，没有值写入的事件）
+    const subscribed = new Promise<void>((resolve, reject) => {
+      peripheral!.observe(listRef, {
+        onValue: (hex: string) => handleWifiListChunk(hex),
+        onSuccess: () => resolve(),
+        onError: (err) => {
+          console.warn('[BLE] WiFiList observe error:', err.errMsg);
+          reject(new Error('订阅 WiFi 列表通知失败'));
+        },
+      });
     });
-    // observe 写 CCCD 是异步的, 稍候再触发扫描, 避免通知先于订阅到达
-    await sleep(150);
-    await writeChar('WiFiList', platformCharUuids.wifiList, '1');
+
+    /* 首次触发常会弹 Android 系统配对确认框，用户看清、点「配对」再走完
+     * Just Works 加密往往要好几秒 —— 5s 会在用户还在看弹窗时就放弃，
+     * 表现为「首次点刷新列表必失败、第二次才正常」。给到 15s（与底层
+     * BLE_PAIR_WAIT_MS=20s 的上限保持同一量级，且不超出页面 25s 兜底）。 */
+    const SUBSCRIBE_TIMEOUT_MS = 15000;
+    try {
+      await withTimeout(subscribed, SUBSCRIBE_TIMEOUT_MS, '订阅 WiFi 列表通知超时');
+    }
+    catch (e) {
+      endWifiScan();
+      throw e;
+    }
+
+    try {
+      // 写入本身很快，但配对弹窗期同样是「等用户」：沿用同一超时口径
+      await withTimeout(writeChar('WiFiList', platformCharUuids.wifiList, '1'), SUBSCRIBE_TIMEOUT_MS, '触发设备扫描失败');
+    }
+    catch (e) {
+      endWifiScan();
+      throw e;
+    }
   }
 
   /* ===================== 写入凭据 ===================== */

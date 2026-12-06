@@ -75,6 +75,10 @@ export function clearFamilyIdentity(): void {
   // HMS 推送上报指纹绑定会话（阶段二）：身份清除后指纹必须失效——同一台手机
   // 重新登录拿到新 familyToken 时，即使 hmsToken 未变也要重新上报新会话
   storage.remove(CACHE_KEY.HMS_LAST_TOKEN);
+  /* 设备令牌一并清除：它是设备所有权凭证，局域网直推端点只认它、不校验
+   * 家庭角色。身份一旦失效（登出/换号/被踢），残留令牌就等于把设备刷写
+   * 权限留给了下一个登录者（哪怕只是只读 member）。 */
+  storage.remove(CACHE_KEY.DEVICE_TOKEN);
   syncFamilyRole();
 }
 
