@@ -264,6 +264,8 @@ pio device monitor           # 串口监视器（115200）
 - **状态栏高度一律用 `var(--status-bar-height)`**（uni-app 内置：App=真实高度、H5=0、微信小程序=25px）；**禁止用 `env(safe-area-inset-top)`** 做 Android 状态栏避让（App webview 里恒为 0，仅 iOS 刘海部分场景有值）；底部安全区仍用 `env(safe-area-inset-bottom)`
 - **颜色单一真值源**：SCSS 用 `styles/uni.scss` 的 `$color-*` token；TS/模板侧（`getIcon` 第二参、行内 `:style`、图表配色）用 `constants/colors.ts` 的语义名（`colors.primary`、`getIcon('bell', 'primary')`），**禁止硬编码 hex**。`src/utils/icons.ts` 是生成文件——改 `getIcon` 逻辑要改 `scripts/gen-icons.mjs` 后重跑，不要直接手改生成产物
 - **新增样式前先查现有抽象**：列表行 `@include list-row($gap)`（list-item.scss，含相邻行自动分割线）、空态 `@include empty-state` 系列（state.scss）、按钮 `AppButton`、原子类 utilities.scss——避免再造「定义了没人用」的死抽象
+- **负值必须写 `rpx(-4)`，绝不能写 `-rpx(4)`**：`rpx()` 是 SCSS 函数，`-rpx(4)` 不会被识别为函数调用，Sass 会**原样输出非法 CSS**，浏览器整条丢弃、定位静默失效。实测（sass 编译）：`right: -rpx(4)` → `right: -rpx(4)`（死的）；`right: rpx(-4)` → `-7.6923rpx`（对的）。2026-12-05 在固件版本页踩到：角标 `position: absolute` 的 `right/bottom` 因此失效，徽章退回 static 位置压住版本号字号，表现为「顶部卡 UI 错位」且零报错——**这类静默失败只能靠真机截图比对发现**
+  - 排查套路：真机截图 → 用 PIL 按 `1080/390` 换算设计 px → 与设计稿 SVG 坐标逐项比对；设计稿可用 headless Chrome 渲染成 PNG 做并排目视对比
 - **排障速查**（历史踩坑，按现象查）：
   - 元素渲染成 `<!---->` 且零报错 → 查其用到的导入是否在平台条件编译块内（eslint import 排序会穿越边界）
   - 入口页变成别的页面 → 看 `src/pages.json` 第一个 path；dev server 启动时 pages.json 必须存在

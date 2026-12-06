@@ -24,8 +24,11 @@
 
 ### ✅ 已收口（原 §1 主线，2026-12-04 核销）
 
-- ~~登录 / 注册 + 手机白名单~~ —— 已上线（2026-11-29~12-01，server2 生产可用；原方案文档随 12-04 文档清理归档 git 历史，接口契约以《方案-接口状态码与业务码设计.md》为准）
-- ~~换海外服务器~~ —— 完成（2026-11-30 割接 RackNerd `babycry-server2`：Caddy + CF + wss + systemd 降权；旧腾讯云 12-14 到期退役，**勿再误部署**）
+- ~~登录 / 注册 + 手机白名单~~ —— 已上线（2026-11-29~12-01，生产可用；原方案文档随 12-04 文档清理归档 git 历史，接口契约以《方案-接口状态码与业务码设计.md》为准）
+- ~~换海外服务器~~ —— 完成（2026-11-30 割接 `<server-alias>`：Caddy + CF + wss + systemd 降权；旧腾讯云 12-14 到期退役，**勿再误部署**）
+
+> 注：原「🎯 待收尾：OTA 1.0.5 待装机（板子仍在 1.0.4）」小节已删除——固件早已装机，
+> 且后续经局域网直推通道迭代到 1.0.11+，该表述与文末「已收口」矛盾（2026-12-05 清理）。
 
 ### 🟢 长期挂账（非阻塞）
 
@@ -122,11 +125,11 @@ Mac 对 GitHub 的 SSH:22 / SSH:443 / HTTPS 同时被 reset 时（gh 未装、�
 ```bash
 # /tmp/git-ssh-relay.sh（易失，重建法）——外跳 nc 管道不依赖 sshd 转发权限
 # ssh -i ~/.ssh/id_rsa -o IdentitiesOnly=yes \
-#   -o ProxyCommand="ssh -i ~/.ssh/id_ed25519_babycry -p 4090 ubuntu@<SERVER_IP> nc ssh.github.com 443" "$@"
+#   -o ProxyCommand="ssh -i ~/.ssh/id_ed25519_babycry -p <SSH_PORT> ubuntu@<SERVER_IP> nc ssh.github.com 443" "$@"
 GIT_SSH_COMMAND=/tmp/git-ssh-relay.sh git push "ssh://git@ssh.github.com:443/indingpig/uniapp-mall.git" wsl_babycry
 ```
 
-- 钥匙映射（`~/.ssh/config` 有 alias）：GitHub indingpig 账号 = `id_rsa`（`github.com-indingpig`）；服务器 = `id_ed25519_babycry`（alias `babycry-server`）
+- 钥匙映射（`~/.ssh/config` 有 alias）：GitHub indingpig 账号 = `id_rsa`（`github.com-indingpig`）；服务器 = `id_ed25519_babycry`（alias `<old-server-alias>`）
 - `ssh.github.com:443` 主机钥匙已核验入 known_hosts（与 github.com 同钥，SHA256:+DiY3wvv…）
 - 服务器 `git pull` 遇 TLS 重置：`git -c url.https://gh-proxy.com/https://github.com/.insteadOf=https://github.com/ pull`
 
@@ -144,16 +147,16 @@ GIT_SSH_COMMAND=/tmp/git-ssh-relay.sh git push "ssh://git@ssh.github.com:443/ind
 
 - **改完 UTS 插件先本地自查**：`cd uniapp && node scripts/check-uts.mjs`；产物命名 `baby-monitor_v<版本>_<yyyymmdd>.apk` 入 `unpackage/release/android/`
 
-### server 运维（2026-11-30 起生产 = `babycry-server2`；旧腾讯云 `babycry-server` 12-14 到期退役，**勿再误部署**）
+### server 运维（2026-11-30 起生产 = `<server-alias>`；旧腾讯云 `<old-server-alias>` 12-14 到期退役，**勿再误部署**）
 
 ```bash
-ssh babycry-server2            # RackNerd，root 直登无 sudo，SSH 端口 4090（~/.ssh/config alias）
+ssh <server-alias>            # <HOST_PROVIDER>，root 直登无 sudo，SSH 端口 <SSH_PORT>（~/.ssh/config alias）
 systemctl status babycry / journalctl -u babycry -f
-# 发版 = 拷贝式（git archive → 解包 /opt/babycry/server），非 git pull：
-#   1) 先备份：cp -r /opt/babycry/server /opt/babycry/backup/server-<ts>
-#   2) git archive HEAD | ssh -p 4090 babycry-server2 'tar -x -C /opt/babycry/server'
-#   3) 有依赖变化才 pnpm install；随后 cd /opt/babycry/server && pnpm test && systemctl restart babycry
-# OTA 固件目标 = server2:/opt/babycry/server/firmware（scripts/publish-firmware.mjs，.ota-publish.env 已配别名与端口；
+# 发版 = 拷贝式（git archive → 解包 <DEPLOY_DIR>），非 git pull：
+#   1) 先备份：cp -r <DEPLOY_DIR> <DEPLOY_DIR>/../backup/server-<ts>
+#   2) git archive HEAD | ssh -p <SSH_PORT> <server-alias> 'tar -x -C <DEPLOY_DIR>'
+#   3) 有依赖变化才 pnpm install；随后 cd <DEPLOY_DIR> && pnpm test && systemctl restart babycry
+# OTA 固件目标 = server2:<DEPLOY_DIR>/firmware（scripts/publish-firmware.mjs，.ota-publish.env 已配别名与端口；
 #   注意 env 显式填 22 会覆盖别名端口致超时，留空即用别名端口）
 # ntfy 自托管同机（127.0.0.1:2586 + caddy 路由，topic 等同密码不入库）；
 #   注意：NTFY_PRIORITY 必须是数字 1~5（ntfy JSON 发布模式不收 'high' 字符串，会 40024），
@@ -183,6 +186,8 @@ systemctl status babycry / journalctl -u babycry -f
 | [todo-产品.md](todo-产品.md) | 产品路线图与实时进度（P0-P2、能力基线、进行中） |
 | [todolist.md](todolist.md) | 施工单（配网/遥测/工程债细节）与待真机验证项 |
 | [待验证清单-2026-12-02.md](待验证清单-2026-12-02.md) | 壳推送/保活验收清单与条件态补验 |
+| [交接-采集服务常开与OTA升级.md](交接-采集服务常开与OTA升级.md) | ✅ 已收口（板子已升到 1.0.5，现为 1.0.6）——保留作背景记录 |
+| [交接-OTA局域网直推.md](交接-OTA局域网直推.md) | **OTA `reboot_timeout` 根因（5.6KB/s 窗口瓶颈 + 后端提前判 rebooting）与局域网直推通道——已真机验收通过（1.9MB/63s 全流程）；含 5 个已修缺陷与术语澄清** |
 | [方案-接口状态码与业务码设计.md](方案-接口状态码与业务码设计.md) | 接口契约唯一真值（已实施已部署）；动 REST/WS 错误返回或请求层时必读 |
 | [方案-壳轮询哭声提醒.md](方案-壳轮询哭声提醒.md) / [方案-uts-keepalive独立进程与防杀优化.md](方案-uts-keepalive独立进程与防杀优化.md) / [方案-原生壳WebSocket秒级推送升级计划.md](方案-原生壳WebSocket秒级推送升级计划.md) | P0-1 推送链路三层方案（P0-1 收口后随清理惯例归档） |
 | [方案-开发自测Web调试台与Debugger模式.md](方案-开发自测Web调试台与Debugger模式.md) | 调试台用法与四层防线（真机验收后归档） |

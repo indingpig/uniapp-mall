@@ -115,7 +115,7 @@ ws://localhost:3001/ws?ftoken=<令牌>   # App 订阅端（家庭成员，携带
 | `inference` | ESP32 → 服务端 | Edge Impulse 端侧推理结果（如 `label: 'babycry'`），服务端转发广播给 App |
 | `volume` | 服务端 → App | 音量广播（附带当时状态） |
 | `statusChange` | 服务端 → App | 状态机切换事件 |
-| `listenState` | 服务端 → App | 监听状态回执（设备端推理已常开、恒为 true；音频流播放待接入） |
+| `listenState` | 服务端 → App | 监听状态回执（设备端推理已常开、恒为 true；远程音频流播放已砍 2026-12-04，见 todo-产品「明确不做」） |
 | `familyChanged` | 服务端 → App | 家庭成员变动广播（加入/移除/解散） |
 | `cmd` | 服务端 → ESP32 | 下行指令（`listen_on/off` 已随推理常开置空、保留协议；member 角色下发会被拒并回 `error`） |
 | `error` | 服务端 → App | 越权等业务错误提示 |
