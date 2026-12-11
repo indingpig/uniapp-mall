@@ -227,12 +227,15 @@ pnpm run type-check   # vue-tsc 类型检查
 ```bash
 pnpm run dev          # node --watch 开发运行，默认端口 3001（.env 的 PORT 可覆盖）
 pnpm start            # 生产运行
+pnpm test             # node --test 全量后端用例（含历史/统计口径）
 ```
 
 - WebSocket 端点：`ws://localhost:3001/ws`；健康检查：`GET /api/health`
 - **已无内置模拟器**：服务端不再自动灌假数据。无硬件联调用 `node scripts/fake-device.mjs`
   （模拟真实设备帧，走正常入库链路）或 Web 调试台（`DEBUG_MODE=true` + `DEBUG_KEY`，
   默认 `recordHistory=false` 不污染真实历史库）
+- **历史/统计口径真值源 = `status_segments` 表**（一次状态切换一行），`samples` 表只作
+  实时/诊断数据源（音量、`hasDevice` 判据）。改口径先看 `services/segmentStats.js`
 - 代码分层：`src/routes/`（Express 路由）、`src/services/`（业务与数据）、`src/ws/`（WebSocket）
 - **ESM 项目**（`"type": "module"`）：使用 `import` 语法，相对导入必须带 `.js` 扩展名
 

@@ -40,9 +40,12 @@ babycryMonitor/
 │       ├── routes/                  # REST：baby / history / stats / family
 │       ├── services/
 │       │   ├── detector.js          # 状态机（RMS 滑动窗口 + 设备端 EI 推理标签）
+│       │   ├── statusRecorder.js    # 状态段落库（边界封口：离线/重启/跨午夜/调试隔离）
+│       │   ├── segmentStats.js      # 状态段 → 历史/统计口径（时长/次数/分布，纯函数）
+│       │   ├── debugEngine.js       # Web 调试台编排（默认不污染真实历史库）
 │       │   ├── familyStore.js       # 家庭共享存储（成员/邀请/角色鉴权，持久化 data/family.json）
 │       │   ├── notify.js            # ntfy 兜底推送（哭声/失联告警，配置见 .env.example）
-│       │   └── dataStore.js         # 历史数据存储
+│       │   └── dataStore.js         # 历史数据存储（samples 采样 + status_segments 状态段）
 │       └── ws/handler.js            # WebSocket 广播与 ESP32 上报处理
 │
 ├── arduino/                         # 硬件固件（ESP32-S3，PlatformIO）
