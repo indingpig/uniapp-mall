@@ -180,7 +180,7 @@ Agent 在任何情况下都不得：
 | 目录 | 说明 |
 |------|------|
 | `uniapp/` | 移动端 App（uni-app 3 + Vue 3 + TS，@uni-helper/unh 工具链） |
-| `server/` | Node.js 后端（Express + ws，内置状态模拟器，ESM） |
+| `server/` | Node.js 后端（Express + ws，ESM） |
 | `arduino/baby_cry_detector/` | ESP32 固件（PlatformIO，主工程 + 多个独立子工程） |
 
 ## 常用命令
@@ -227,10 +227,12 @@ pnpm run type-check   # vue-tsc 类型检查
 ```bash
 pnpm run dev          # node --watch 开发运行，默认端口 3001（.env 的 PORT 可覆盖）
 pnpm start            # 生产运行
-NO_SIMULATOR=true pnpm run dev   # 关闭内置模拟器
 ```
 
 - WebSocket 端点：`ws://localhost:3001/ws`；健康检查：`GET /api/health`
+- **已无内置模拟器**：服务端不再自动灌假数据。无硬件联调用 `node scripts/fake-device.mjs`
+  （模拟真实设备帧，走正常入库链路）或 Web 调试台（`DEBUG_MODE=true` + `DEBUG_KEY`，
+  默认 `recordHistory=false` 不污染真实历史库）
 - 代码分层：`src/routes/`（Express 路由）、`src/services/`（业务与数据）、`src/ws/`（WebSocket）
 - **ESM 项目**（`"type": "module"`）：使用 `import` 语法，相对导入必须带 `.js` 扩展名
 

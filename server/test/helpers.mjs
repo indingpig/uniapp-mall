@@ -55,7 +55,6 @@ export function spawnServer({ port, dataDir, env = {}, nodeArgs = [] }) {
       ...process.env,
       PORT: String(port),
       HOST: '127.0.0.1',
-      NO_SIMULATOR: 'true',
       AUTH_MODE: 'enforce',
       DEVICE_TOKEN,
       TZ: 'UTC',

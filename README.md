@@ -40,7 +40,6 @@ babycryMonitor/
 │       ├── routes/                  # REST：baby / history / stats / family
 │       ├── services/
 │       │   ├── detector.js          # 状态机（RMS 滑动窗口 + 设备端 EI 推理标签）
-│       │   ├── simulator.js         # 内置状态模拟器（无硬件时联调用）
 │       │   ├── familyStore.js       # 家庭共享存储（成员/邀请/角色鉴权，持久化 data/family.json）
 │       │   ├── notify.js            # ntfy 兜底推送（哭声/失联告警，配置见 .env.example）
 │       │   └── dataStore.js         # 历史数据存储
@@ -70,7 +69,9 @@ pnpm run dev       # node --watch 开发运行
 
 - 端口：`PORT` 环境变量（代码默认 8080，`.env` 当前设 3001）
 - 健康检查：`GET /api/health`；WebSocket：`ws://localhost:3001/ws`
-- 无硬件联调：默认开启内置模拟器；`NO_SIMULATOR=true pnpm run dev` 可关闭
+- 无硬件联调：`node scripts/fake-device.mjs`（模拟真实设备帧，走正常入库链路）；
+  或开 `DEBUG_MODE=true` + `DEBUG_KEY` 后用 Web 调试台 `http://localhost:3001/debug`（默认不写真实历史库）
+- 服务端**已无内置模拟器**：库里只有真实设备数据，空库即真未配对
 
 ### 移动端 (uniapp)
 

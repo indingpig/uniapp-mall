@@ -37,7 +37,7 @@ export class Detector extends EventEmitter {
    * @param {number} peak
    * @param {string|null} label 设备端 Edge Impulse 识别结果 (如 'babycry')。
    *   有 label 时以模型为准: babycry 直接计为哭闹样本, 且不算安静;
-   *   为 null 时退回纯 RMS 阈值判定 (兼容模拟器/未开监听的设备)
+   *   为 null 时退回纯 RMS 阈值判定 (兼容未开监听/旧固件不上报 label 的设备)
    */
   feed(rms, peak, label = null) {
     this.lastDataTime = Date.now();

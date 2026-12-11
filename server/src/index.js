@@ -4,7 +4,6 @@ import express from 'express';
 import cors from 'cors';
 import { Detector } from './services/detector.js';
 import { dataStore } from './services/dataStore.js';
-import { startSimulator } from './services/simulator.js';
 import { familyStore } from './services/familyStore.js';
 import {
   createWSServer,
@@ -22,7 +21,7 @@ import {
   broadcastDebugListenState,
   getDeviceListening,
 } from './ws/handler.js';
-import { initDebugEngine, isDebugOverrideActive, recordDebugEvent } from './services/debugEngine.js';
+import { initDebugEngine, recordDebugEvent } from './services/debugEngine.js';
 import { logNotifyConfig, setNotifyDebugRecorder } from './services/notify.js';
 import { createBabyRoutes } from './routes/baby.js';
 import { createOtaRoutes } from './routes/ota.js';
@@ -151,13 +150,6 @@ const server = createServer(app);
 
 // WebSocket
 const wss = createWSServer(server, detector, dataStore, familyStore);
-
-// 模拟器（调试接管期间由 gate 暂停喂入，避免与模拟状态互殴）
-const useSimulator = process.env.NO_SIMULATOR !== 'true';
-if (useSimulator) {
-  startSimulator(detector, dataStore, { gate: isDebugOverrideActive });
-  console.log('[Simulator] Started (set NO_SIMULATOR=true to disable)');
-}
 
 // ntfy 兜底推送配置状态（未启用时不打印）
 logNotifyConfig();

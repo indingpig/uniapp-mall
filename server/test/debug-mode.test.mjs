@@ -223,7 +223,6 @@ describe('debug console full flow', () => {
       env: {
         DEBUG_MODE: 'true',
         DEBUG_KEY,
-        NO_SIMULATOR: 'true',
         NTFY_ENABLED: 'false',
         // 脱敏断言用标记值（非真实 topic）
         NTFY_TOPIC: 'sensitive-topic-marker-should-not-leak',
@@ -494,7 +493,6 @@ describe('debug notify throttle & release semantics', () => {
       env: {
         DEBUG_MODE: 'true',
         DEBUG_KEY,
-        NO_SIMULATOR: 'true',
         // 本地黑洞地址：fetch 快速失败，但 pushCry 的节流戳记在 dispatch 前同步完成，
         // 足以验证节流语义；绝不指向公共 ntfy.sh（AGENTS.md）
         NTFY_ENABLED: 'true',
