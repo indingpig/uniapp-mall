@@ -111,31 +111,140 @@ export interface TimelineEvent {
   type: 'noise';
 }
 
+/**
+ * 真实状态段（一次状态切换一段，服务端已裁到查询区间）。
+ * 时长只来自 endTime - startTime——前端不再做任何「最后一条到区间末端」推导，
+ * 因此设备离线/数据截断绝不会被算成持续安睡。
+ */
+export interface StatusSegment {
+  status: BabyStatusData['status'];
+  startTime: number;
+  endTime: number;
+  durationMs: number;
+  /** 是否在区间内新发生（false = 从区间之前延续进来的段） */
+  startedInRange: boolean;
+}
+
+/** 区间概要：历史页概要三栏与统计页同源，同一天必然给出同一组数字 */
+export interface RangeSummary {
+  sleepMs: number;
+  cryCount: number;
+  /** 有效监测时长（设备真实在线累计，不含离线空窗） */
+  monitoredMs: number;
+  offlineMs: number;
+  eventCount: number;
+  hasData: boolean;
+}
+
+export interface HistoryRangeData {
+  segments: StatusSegment[];
+  events: TimelineEvent[];
+  summary: RangeSummary;
+  from: number;
+  to: number;
+}
+
+/** 首页「最近事件」等仍用采样分页接口（实时/诊断口径，保持不变） */
 export function fetchBabyHistory(): Promise<{ items: HistoryRecord[]; events?: TimelineEvent[] }> {
   return http.get<{ items: HistoryRecord[]; events?: TimelineEvent[] }>('/api/history').then(res => res.data);
 }
 
-export interface DailyStat {
-  date: string;
-  maxRms: number;
-  avgRms: number;
-  cryCount: number;
-  sampleCount: number;
+/**
+ * 区间历史：直接拿完整真实状态段（不受任何 pageSize/1000 条采样上限影响）
+ */
+export function fetchHistoryRange(from: number, to: number): Promise<HistoryRangeData> {
+  return http
+    .get<HistoryRangeData>(`/api/history?from=${from}&to=${to}`)
+    .then(res => res.data);
 }
 
-export function fetchHistoryRange(from: number, to: number, pageSize = 1000): Promise<{ items: HistoryRecord[]; events: TimelineEvent[] }> {
-  return http
-    .get<{ items: HistoryRecord[]; events: TimelineEvent[] }>(`/api/history?from=${from}&to=${to}&pageSize=${pageSize}`)
-    .then(res => res.data);
+/**
+ * 逐日**真实状态段**统计（`/api/stats/range` 的 days、`/api/stats/daily` 的公共部分）。
+ * 字段全部来自 status_segments，不含任何采样参考列。
+ */
+export interface DailySegmentStat {
+  date: string;
+  /** 真实哭闹次数（进入 crying 的次数，与历史页同口径） */
+  cryCount: number;
+  /** 当天真实安睡时长 ms（跨午夜已按本地时区切分） */
+  sleepMs: number;
+  /** 当天有效监测时长 ms（设备真实在线累计，不含离线空窗） */
+  monitoredMs: number;
+  /** 当天离线时长 ms */
+  offlineMs: number;
+  awakeMs: number;
+  cryingMs: number;
+  playingMs: number;
+  /** 当天是否采集到任何数据。false = 整天离线（琥珀空态），与「在线但没睡」区分 */
+  hasData: boolean;
+}
+
+/**
+ * `/api/stats/daily` 的返回项：真实口径 + 采样参考列。
+ * `/api/stats/range` 的 `days` 只给 DailySegmentStat（不带采样列），两者结构不同，
+ * 故拆成继承关系而不是同一个接口——避免 range.days 的类型声明与运行时字段不符。
+ */
+export interface DailyStat extends DailySegmentStat {
+  /** 以下为采样参考列（音量/条数，不参与时长与次数口径） */
+  maxRms: number;
+  avgRms: number;
+  sampleCount: number;
 }
 
 export function fetchDailyStats(days = 7): Promise<DailyStat[]> {
   return http.get<DailyStat[]>(`/api/stats/daily?days=${days}`).then(res => res.data);
 }
 
+/** 哭闹单次明细（真实哭闹事件段） */
+export interface CryEpisode {
+  startTime: number;
+  endTime: number;
+  durationMs: number;
+}
+
+export interface StatsRangeData {
+  from: number;
+  to: number;
+  summary: {
+    sleepMs: number;
+    cryCount: number;
+    monitoredMs: number;
+    offlineMs: number;
+    spanMs: number;
+    hasData: boolean;
+    cryAvgMs: number;
+    cryMaxMs: number;
+  };
+  /** 状态时间分布（时长口径，已排除 offline） */
+  distribution: { status: string; ms: number; ratio: number }[];
+  cryEpisodes: CryEpisode[];
+  /** 按本地日期切分的睡眠时长（跨午夜正确切分） */
+  sleepByDay: Record<string, number>;
+  /** 夜间(20:00–08:00) / 小睡 拆分 */
+  sleepSplit: { nightMs: number; napMs: number };
+  /** 逐日真实数据（与 /daily 同口径，但不含采样参考列） */
+  days: DailySegmentStat[];
+}
+
+/** 任意区间真实统计（统计页今日/本周/本月与环比基线共用） */
+export function fetchStatsRange(from: number, to: number): Promise<StatsRangeData> {
+  return http
+    .get<StatsRangeData>(`/api/stats/range?from=${from}&to=${to}`)
+    .then(res => res.data);
+}
+
 export interface StatsSummary {
-  today: { cryCount: number; maxRms: number; avgRms: number; sampleCount: number };
-  total: { cryCount: number; maxRms: number; sampleCount: number };
+  today: {
+    cryCount: number;
+    sleepMs: number;
+    monitoredMs: number;
+    offlineMs: number;
+    hasData: boolean;
+    maxRms: number;
+    avgRms: number;
+    sampleCount: number;
+  };
+  total: { cryCount: number; sleepMs: number; monitoredMs: number; sampleCount: number };
 }
 
 export function fetchStatsSummary(): Promise<StatsSummary> {

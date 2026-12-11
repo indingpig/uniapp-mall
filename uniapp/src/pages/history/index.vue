@@ -4,6 +4,7 @@
 
 <script setup lang="ts">
 import type { TimelineEvent } from '@/api/baby';
+import type { StatusEvent } from '@/utils/babyEvents';
 import type { IconKey } from '@/utils/icons';
 import { onShow } from '@dcloudio/uni-app';
 import { computed, ref } from 'vue';
@@ -12,7 +13,7 @@ import { EVENT_META } from '@/constants/babyStatus';
 import { CACHE_KEY } from '@/constants/cache';
 import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
-import { deriveTimeline, fmtDuration } from '@/utils/babyEvents';
+import { fmtDuration, segmentsToEvents } from '@/utils/babyEvents';
 import { getIcon } from '@/utils/icons';
 
 const { capsuleTopGap } = useCapsuleGap();
@@ -101,6 +102,25 @@ const META_SUB: Record<string, string> = {
   crying: '哭声特征匹配',
   offline: '连接中断',
 };
+/**
+ * 跨日延续段的文案（startedInRange === false）。
+ * 这类段在 00:00 之前就已经开始，本日区间只是它的后半截——写「开始安睡」
+ * 会让概要栏显示「哭闹提醒 0」而时间线 00:00 却写「开始哭闹」，自相矛盾。
+ */
+const META_TITLE_CARRY: Record<string, string> = {
+  sleeping: '延续安睡（跨日）',
+  awake: '延续清醒（跨日）',
+  playing: '延续活跃（跨日）',
+  crying: '延续哭闹（跨日）',
+  offline: '延续离线（跨日）',
+};
+const META_SUB_CARRY: Record<string, string> = {
+  sleeping: '当日零点已处于安睡',
+  awake: '当日零点已处于清醒',
+  playing: '当日零点已处于活跃',
+  crying: '当日零点前开始哭闹',
+  offline: '当日零点前已离线',
+};
 
 function fmtTime(ts: number): string {
   const d = new Date(ts);
@@ -111,13 +131,15 @@ function loadDay() {
   const start = new Date(selectedDate.value);
   start.setHours(0, 0, 0, 0);
   const end = start.getTime() + DAY_MS;
+  const rangeEnd = Math.min(end, Date.now());
   loading.value = true;
-  fetchHistoryRange(start.getTime(), Math.min(end, Date.now()))
-    .then(({ items, events }) => {
-      const { events: statusEvents, sleepMs: sleep, cryCount: cries } = deriveTimeline(items, Math.min(end, Date.now()));
-      sleepMs.value = sleep;
-      cryCount.value = cries;
-      rows.value = buildRows(statusEvents, events ?? []).sort((a, b) => b.ts - a.ts);
+  // 直接取后端已算好的真实状态段与概要：哭闹次数/累计安睡与统计页同源，
+  // 不受任何采样条数上限影响（旧实现 pageSize=1000 只覆盖 8.3 分钟）
+  fetchHistoryRange(start.getTime(), rangeEnd)
+    .then(({ segments, events, summary }) => {
+      sleepMs.value = summary.sleepMs;
+      cryCount.value = summary.cryCount;
+      rows.value = buildRows(segmentsToEvents(segments), events ?? []).sort((a, b) => b.ts - a.ts);
       eventCount.value = rows.value.length;
     })
     .catch(() => {})
@@ -126,16 +148,21 @@ function loadDay() {
 
 /** 状态切换事件 + 噪声事件层（规范 T-07）按时间归并成时间线行 */
 function buildRows(
-  statusEvents: ReturnType<typeof deriveTimeline>['events'],
+  statusEvents: StatusEvent[],
   noiseEvents: TimelineEvent[],
 ): TimelineRow[] {
-  const statusRows = statusEvents.map((e) => {
+  const statusRows = statusEvents.map((e, idx) => {
     const m = EVENT_META[e.to as keyof typeof EVENT_META] ?? EVENT_META.offline;
-    // 标题行 = 事件名 · 原因；副文 = 持续时长（≥1 分钟才显示，对齐设计稿 10）
-    const title = `${META_TITLE[e.to] ?? '状态切换'} · ${META_SUB[e.to] ?? ''}`;
+    // 标题行 = 事件名 · 原因；副文 = 持续时长（≥1 分钟才显示，对齐设计稿 10）。
+    // startedInRange=false 的段是从前一日延续进来的，用「延续…（跨日）」文案区分
+    const carry = !e.startedInRange;
+    const title = carry
+      ? `${META_TITLE_CARRY[e.to] ?? '状态延续（跨日）'} · ${META_SUB_CARRY[e.to] ?? ''}`
+      : `${META_TITLE[e.to] ?? '状态切换'} · ${META_SUB[e.to] ?? ''}`;
     const detail = e.durationMs >= 60_000 ? `持续 ${Math.round(e.durationMs / 60_000)} 分钟` : '短暂出现';
     return {
-      key: `${e.time}`,
+      // key 带上状态与下标：同刻多段（如 00:00 处连续切换）时纯时间戳会碰撞
+      key: `seg-${e.time}-${e.to}-${idx}`,
       ts: e.time,
       timeText: fmtTime(e.time),
       icon: m.icon,
