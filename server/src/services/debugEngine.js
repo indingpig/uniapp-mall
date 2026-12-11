@@ -3,7 +3,7 @@
 /*                                                                     */
 /*  职责（方案 §4.2）：统一管理调试态生命周期，避免多定时器互殴——        */
 /*    - Override 冲突锁：任一调试操控开启接管，屏蔽真实 ESP32 audio 帧   */
-/*      干扰；到期/手动释放后恢复指定态                                  */
+/*      干扰；到期/手动释放后恢复指定态（恢复动作不算真实测量）         */
 /*    - 模拟在线态期间 500ms 心跳：维持 volume 帧广播 + 刷新            */
 /*      detector.lastDataTime，防 15s 离线看门狗误判                    */
 /*    - 调试序号 seq：随 debug 字段下发到 App（通知显示 [调试 #N]）      */
@@ -17,13 +17,17 @@
 import { STATUS } from './detector.js';
 import { setOfflineConfirmOverride } from './notify.js';
 
-/** 模拟在线态期间的心跳周期（与内置模拟器一致，500ms 一帧） */
+/** 模拟在线态期间的心跳周期（与真实设备上报节奏一致，500ms 一帧） */
 const HEARTBEAT_MS = 500;
+/** 调试来源标记：随 statusChange 透传，状态段记录器据此拒绝写入真实历史 */
+const STATUS_DEBUG_ORIGIN = 'debug';
 /** 事件总线容量：调试台只看最近发生的事 */
 const MAX_EVENTS = 100;
 
 let detector = null;
 let dataStore = null;
+/** 状态段记录器：接管开始/显式 recordHistory 时与之交互（历史库隔离的真值点） */
+let statusRecorder = null;
 /** 注入的广播回调（ws/handler.js 提供） */
 let volumeBroadcaster = null;
 let listenBroadcaster = null;
@@ -72,14 +76,43 @@ export function getRecentDebugEvents() {
  * @param {object} opts
  * @param {import('./detector.js').Detector} opts.detector
  * @param {import('./dataStore.js').DataStore} [opts.dataStore] recordHistory=true 时才需要
+ * @param {import('./statusRecorder.js').StatusRecorder} [opts.statusRecorder]
+ *   调试窗口与真实历史库的隔离点：接管开始就地封口真实段，显式 recordHistory 落 debug 段
  * @param {(f: {rms:number,peak:number,status:string,durationSec:number}) => void} [opts.volumeBroadcaster]
  * @param {(listening: boolean) => void} [opts.listenBroadcaster]
  */
-export function initDebugEngine({ detector: d, dataStore: ds = null, volumeBroadcaster: vb = null, listenBroadcaster: lb = null }) {
+export function initDebugEngine({
+  detector: d,
+  dataStore: ds = null,
+  statusRecorder: sr = null,
+  volumeBroadcaster: vb = null,
+  listenBroadcaster: lb = null,
+}) {
   detector = d;
   dataStore = ds;
+  statusRecorder = sr;
   volumeBroadcaster = vb;
   listenBroadcaster = lb;
+}
+
+/**
+ * 调试接管开始的封口钩子（供 index.js 在挂载顺序更早时也能装上）。
+ * 接管期间模拟出来的状态既不进真实段序列，也不被当成真实在线时间。
+ * @param {(at?: number) => void} fn
+ */
+export function setDebugSealHook(fn) {
+  sealHook = typeof fn === 'function' ? fn : null;
+}
+let sealHook = null;
+
+/** 接管开启前统一调用：把当前真实段就地封口（调试窗口成为历史里的空洞） */
+function sealRealSegment() {
+  try {
+    if (sealHook) sealHook();
+    else statusRecorder?.sealForDebug();
+  } catch (e) {
+    console.warn('[Debug] 真实状态段封口失败:', e?.message ?? e);
+  }
 }
 
 export function isDebugOverrideActive() {
@@ -148,6 +181,8 @@ function startHeartbeat() {
  */
 function acquireOverride(reason, { expiresAt = 0, restoreStatus = STATUS.AWAKE, rms = 300 } = {}) {
   releaseOverride({ restore: false, silent: true });
+  // 接管开始 = 真实数据链路被暂停：就地把真实段封口
+  sealRealSegment();
   override = { reason, startedAt: Date.now(), expiresAt, restoreStatus, rms };
   startHeartbeat();
   return override;
@@ -171,8 +206,9 @@ export function releaseOverride({ restore = true, silent = false } = {}) {
   const prev = override;
   override = null;
   if (prev && restore && detector) {
-    // 恢复态不带 debug 标记——恢复是「回归正常业务」，走普通事件流
-    detector.forceStatus(prev.restoreStatus);
+    // 恢复态不带 debug 标记——恢复是「回归正常业务」，走普通事件流；
+    // 但带 restore 标记：它不是真实测量结果，状态段记录器据此不写真实历史
+    detector.forceStatus(prev.restoreStatus, { restore: true });
   }
   if (!silent) {
     // 非换锁释放（到期/手动）：调试监听态一并复位，设备真实回执到达会覆盖回真值
@@ -193,10 +229,35 @@ function buildDebugFlag({ bypassThrottle = true, allowForeground = false, stackN
   };
 }
 
-function recordCrySample(rms, recordHistory) {
-  if (recordHistory && dataStore) {
-    dataStore.addRecord(rms, Math.round(rms * 1.8), STATUS.CRYING);
-  }
+/**
+ * 调试态显式 `recordHistory=true` 的落库语义（唯一定义，勿再分散描述）：
+ *
+ *   1. **采样表（samples）**：一定写入一条。这是原始/诊断数据源，
+ *      可在 `/api/history` 的**分页模式**（不带 from/to）的 total 与 items 里看到。
+ *   2. **状态段（status_segments）**：仅当本次模拟**有真实时长**（durationMs > 0）
+ *      才写一条 `source='debug'` 行。零时长的切换（如 durationSec=0 的快捷状态、
+ *      连发压测的每次上升沿）不代表任何时间区间，写进去只是 0ms 脏行，
+ *      `dataStore.addSegment` 也会直接丢弃——这里先判掉，避免「以为写了其实没写」。
+ *
+ * 关键约束：debug 段**永远不会**出现在历史页或统计页。
+ * `/api/history`（区间模式）与 `/api/stats/*` 都只查 `sources=['device']`，
+ * 这是保证两页数字一致、且调试台不污染真实口径的硬前提。
+ * 调试回路自身仍可在状态段表里看到这些行（便于诊断），但不参与任何业务指标。
+ *
+ * @param {number} rms
+ * @param {boolean} recordHistory
+ * @param {number} [durationMs] 段时长（哭声模拟按 durationSec 传入，状态切换缺省 0）
+ * @returns {boolean} 是否额外写了一条 debug 状态段
+ */
+function recordCrySample(rms, recordHistory, durationMs = 0) {
+  if (!recordHistory) return false;
+  dataStore?.addRecord(rms, Math.round(rms * 1.8), STATUS.CRYING);
+  if (!(durationMs > 0)) return false;
+  return Boolean(statusRecorder?.addDebugSegment({
+    status: STATUS.CRYING,
+    startTime: Date.now(),
+    durationMs,
+  }));
 }
 
 /* ------------------------- 对外操控（routes/debug.js 调用） ------------------------- */
@@ -224,8 +285,8 @@ export function forceCry(opts = {}) {
       restoreStatus,
       rms,
     });
-    detector.forceStatus(STATUS.CRYING, { debug, bypassCooldown: true });
-    recordCrySample(rms, recordHistory);
+    detector.forceStatus(STATUS.CRYING, { debug, bypassCooldown: true, origin: STATUS_DEBUG_ORIGIN });
+    recordCrySample(rms, recordHistory, durationSec * 1000);
     recordDebugEvent('cry', `模拟哭声 #${debug.seq}（持续 ${durationSec}s）`, debug);
     addTimer(setTimeout(() => {
       // 只在仍是本次哭声的锁上自动恢复；期间被新操控换锁则交给新锁管理
@@ -276,12 +337,12 @@ export function forceBurst(opts = {}) {
   const tick = () => {
     i += 1;
     const debug = buildDebugFlag({ bypassThrottle, allowForeground, stackNotify, extra: { burst: i } });
-    detector.forceStatus(STATUS.CRYING, { debug, bypassCooldown: true });
+    detector.forceStatus(STATUS.CRYING, { debug, bypassCooldown: true, origin: STATUS_DEBUG_ORIGIN });
     recordCrySample(rms, recordHistory);
     recordDebugEvent('cry', `连发 #${i}/${count} 哭声`, debug);
     if (i < count) {
       addTimer(setTimeout(() => {
-        if (override) detector.forceStatus(STATUS.AWAKE);
+        if (override) detector.forceStatus(STATUS.AWAKE, { origin: STATUS_DEBUG_ORIGIN });
       }, holdMs));
       addTimer(setTimeout(tick, intervalSec * 1000));
     } else {
@@ -297,7 +358,7 @@ export function forceBurst(opts = {}) {
 /**
  * 快捷切换状态（sleeping/awake/playing/offline）。
  * - 非 offline：开启接管并按 durationSec 维持（0 = 维持到手动释放）。
- * - offline：同样开启接管持锁（阻挡真实 ESP32 audio 帧与内置模拟器喂入，
+ * - offline：同样开启接管持锁（阻挡真实 ESP32 audio 帧喂入，
  *   否则下一个 500ms 采样立刻把 offline 冲回 awake；心跳侧已有
  *   status===OFFLINE 跳过刷新 lastDataTime 的分支，离线看门狗语义自然成立），
  *   可临时缩短离线确认窗口（offlineConfirmSec，如 3s 快速验证「离线速推」）。
@@ -318,14 +379,14 @@ export function forceStatusNow(opts = {}) {
     const wasOffline = detector.status === STATUS.OFFLINE;
     if (wasOffline) {
       // 先复位：handler 挂点会 deviceCameBack 取消旧看门狗（推过失联则补发恢复）
-      detector.forceStatus(STATUS.AWAKE);
+      detector.forceStatus(STATUS.AWAKE, { origin: STATUS_DEBUG_ORIGIN });
     }
     acquireOverride('模拟离线', { restoreStatus: STATUS.AWAKE, rms: rms ?? 300 });
     if (offlineConfirmSec != null) {
       // 必须在 acquireOverride 之后设置——其内部 releaseOverride 会先还原窗口
       setOfflineConfirmOverride(offlineConfirmSec * 1000);
     }
-    detector.forceStatus(STATUS.OFFLINE);
+    detector.forceStatus(STATUS.OFFLINE, { origin: STATUS_DEBUG_ORIGIN });
     recordDebugEvent('status', offlineConfirmSec != null
       ? `模拟设备离线（确认窗口缩短至 ${offlineConfirmSec}s${wasOffline ? '，已重新武装看门狗' : ''}）`
       : '模拟设备离线');
@@ -337,10 +398,18 @@ export function forceStatusNow(opts = {}) {
     restoreStatus,
     rms: rms ?? 300,
   });
-  detector.forceStatus(status);
+  detector.forceStatus(status, { origin: STATUS_DEBUG_ORIGIN });
   if (recordHistory && dataStore) {
     const r = rms ?? 300;
+    // 采样一定写；状态段只在模拟有真实时长时才写（语义见 recordCrySample 注释）
     dataStore.addRecord(r, Math.round(r * 1.8), status);
+    if (durationSec > 0) {
+      statusRecorder?.addDebugSegment({
+        status,
+        startTime: Date.now(),
+        durationMs: durationSec * 1000,
+      });
+    }
   }
   recordDebugEvent('status', `切换状态 → ${status}${durationSec > 0 ? `（${durationSec}s 后恢复）` : ''}`);
   if (durationSec > 0) {
@@ -385,13 +454,13 @@ export function stopAllSimulations(restoreStatus) {
   const had = override !== null;
   if (restoreStatus === STATUS.SLEEPING || restoreStatus === STATUS.AWAKE) {
     releaseOverride({ restore: false, silent: true });
-    detector.forceStatus(restoreStatus);
+    detector.forceStatus(restoreStatus, { origin: STATUS_DEBUG_ORIGIN });
   } else {
     releaseOverride({ restore: true, silent: true });
     // 「释放接管」也结束离线模拟：调试置出的 offline 不走 Override 锁，
     // 上面 restore 分支覆盖不到，这里显式带回在线态（离线速推测完一键收尾）
     if (detector.status === STATUS.OFFLINE) {
-      detector.forceStatus(STATUS.AWAKE);
+      detector.forceStatus(STATUS.AWAKE, { origin: STATUS_DEBUG_ORIGIN });
     }
   }
   // 显式「停止所有模拟」语义 = 一切回到正常态：调试监听态复位

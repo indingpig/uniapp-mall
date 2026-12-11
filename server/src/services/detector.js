@@ -129,9 +129,15 @@ export class Detector extends EventEmitter {
    * @param {object|null} [opts.debug] 调试标记，随 statusChange 事件透传给 App
    *   （如 { seq, bypassThrottle, allowForeground, stackNotify }）
    * @param {boolean} [opts.bypassCooldown] 忽略 5s 哭闹冷却（高频连发压测用）
+   * @param {boolean} [opts.restore] 调试接管释放时的「回归态」动作。
+   *   **不带 debug 标记，但也不算真实测量**——状态段记录器据此把调试窗口的
+   *   真实段就地封口、回归态等到下一帧真实数据再重新 anchor（见 statusRecorder）。
+   * @param {string} [opts.origin] 事件来源标记。调试台自己触发的切换必须传
+   *   `'debug'`：这类切换既不该进真实状态段，也不该被计入真实哭闹/睡眠时长。
+   *   （区别于 debug 字段：后者是下发给 App 的调试回执元数据，本参数只作内部溯源。）
    * @returns {boolean} 是否成功切换
    */
-  forceStatus(newStatus, { debug = null, bypassCooldown = false } = {}) {
+  forceStatus(newStatus, { debug = null, bypassCooldown = false, restore = false, origin = null } = {}) {
     if (!Object.values(STATUS).includes(newStatus)) return false;
     // 非 offline 目标态刷新数据时间，防止 15s 离线看门狗在模拟期间误判；
     // 目标态本身就是 offline 时保留旧时间戳，让看门狗逻辑自然成立
@@ -144,7 +150,13 @@ export class Detector extends EventEmitter {
       // 高频连点场景（已 crying 再点一次）：仍发射同态事件给调试链路，
       // 保证 App 侧每次点击都有清晰的 statusChange 上升沿；正常 _changeStatus 去重不受影响
       if (debug) {
-        this.emit('statusChange', { from: newStatus, to: newStatus, timestamp, debug });
+        this.emit('statusChange', {
+          from: newStatus,
+          to: newStatus,
+          timestamp,
+          debug,
+          ...(origin ? { origin } : {}),
+        });
       }
       return true;
     }
@@ -156,6 +168,8 @@ export class Detector extends EventEmitter {
       to: newStatus,
       timestamp,
       ...(debug ? { debug } : {}),
+      ...(restore ? { restore: true } : {}),
+      ...(origin ? { origin } : {}),
     });
     return true;
   }

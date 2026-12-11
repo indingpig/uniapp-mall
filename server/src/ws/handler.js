@@ -51,7 +51,7 @@ function denyHandshake(socket, status, statusText, code, message, logPrefix) {
   socket.destroy();
 }
 
-export function createWSServer(server, detector, dataStore, familyStore) {
+export function createWSServer(server, detector, dataStore, familyStore, { statusRecorder = null } = {}) {
   // noServer 模式：升级请求先过鉴权，通过才 handleUpgrade（方案 §2 第 5 项）
   const wss = new WebSocketServer({ noServer: true });
 
@@ -179,7 +179,10 @@ export function createWSServer(server, detector, dataStore, familyStore) {
     }
   }
 
-  detector.on('statusChange', ({ from, to, timestamp, debug }) => {
+  detector.on('statusChange', ({ from, to, timestamp, debug, restore, origin }) => {
+    // 状态段落库（历史/统计的唯一真值源）：调试态（debug/origin='debug'）与
+    // 释放接管的回归态（restore）都不进真实段序列
+    statusRecorder?.onStatusChange({ from, to, timestamp, debug, restore, origin });
     // debug 字段仅调试链路携带，正常业务广播结构保持向后兼容（方案 §4.1）
     broadcast({ type: 'statusChange', from, to, timestamp, ...(debug ? { debug } : {}) });
     // ntfy 兜底推送（App 被杀后仍能收到系统通知）；App 内本地通知由 App 进程
@@ -279,7 +282,14 @@ export function createWSServer(server, detector, dataStore, familyStore) {
           const label = lastInference && Date.now() - lastInference.ts < LABEL_FRESH_MS
             ? lastInference.label
             : null;
+          // 先喂状态机，再按 feed() 之后的**最终状态** anchor 状态段：
+          // feed() 可能当场切状态（offline→awake、安静阈值→sleeping 等），
+          // 若先 anchor 会多留一条 0ms 的中间脏段，且闪断重连时可能锚在旧状态上。
           detector.feed(msg.rms, msg.peak, label);
+          // 首帧真实数据 / 闪断重连后的首帧：确保开放段反映当前真实状态
+          // （重连时这里会把残留的 offline 段封口并转回在线态，见 statusRecorder）
+          statusRecorder?.ensureOpen(detector.status);
+          // 采样表只作实时/诊断数据源（音量、hasDevice 判据），不参与时长/次数口径
           dataStore.addRecord(msg.rms, msg.peak, detector.status);
 
           // 广播音量数据给所有 app 客户端（告警壳连接跳过，见 ws.alertOnly）
@@ -367,6 +377,9 @@ export function createWSServer(server, detector, dataStore, familyStore) {
         deviceListening = false;
         lastInference = null;
         deviceMeta = { ssid: '', ip: '', rssi: null, fwVersion: '', updatedAt: 0 };
+        // 设备断开即封口：在最后一帧数据时刻结束在线段并转入 offline，
+        // 之后的空窗绝不算成安睡（看门狗 15s 后也会调用，幂等）
+        statusRecorder?.sealForDeviceLoss();
       }
       // 监听是设备端持久偏好, App 离开不改变设备状态（旧逻辑在此向设备发 listen_off）
       console.log(`[WS] ${clientType} disconnected (total: ${clients.size})`);
