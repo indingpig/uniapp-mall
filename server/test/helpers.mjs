@@ -74,8 +74,14 @@ export function spawnServer({ port, dataDir, env = {}, nodeArgs = [] }) {
   return {
     child,
     base: `http://127.0.0.1:${port}`,
-    close() {
-      child?.kill();
+    /**
+     * 关闭子进程。
+     * @param {NodeJS.Signals|number} [signal] 缺省 SIGTERM（触发服务器的优雅关停：
+     *   封口状态段、落盘）。传 'SIGKILL' 模拟**崩溃/断电**——用于验证启动时的
+     *   遗留段恢复逻辑。
+     */
+    close(signal = 'SIGTERM') {
+      child?.kill(signal);
     },
   };
 }
