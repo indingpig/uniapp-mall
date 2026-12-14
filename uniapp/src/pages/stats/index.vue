@@ -3,16 +3,15 @@
 </route>
 
 <script setup lang="ts">
-import type { DailyStat, HistoryRecord, StatsSummary } from '@/api/baby';
-import type { StatusEvent } from '@/utils/babyEvents';
+import type { CryEpisode, DailySegmentStat } from '@/api/baby';
 import { onShow } from '@dcloudio/uni-app';
 import { computed, ref } from 'vue';
-import { fetchDailyStats, fetchHistoryRange, fetchStatsSummary } from '@/api/baby';
+import { fetchDailyStats, fetchStatsRange } from '@/api/baby';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
 import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
-import { deriveTimeline, fmtDateKey, fmtDuration } from '@/utils/babyEvents';
+import { fmtDateKey, fmtDuration } from '@/utils/babyEvents';
 import { getIcon } from '@/utils/icons';
 
 const { capsuleTopGap } = useCapsuleGap();
@@ -50,21 +49,28 @@ const PERIODS: { key: Period; label: string }[] = [
 ];
 const period = ref<Period>('week');
 
-const daily = ref<DailyStat[]>([]);
-const summary = ref<StatsSummary | null>(null);
+// 只消费状态段字段（date/cryCount/sleepMs/hasData…），不依赖采样参考列，
+// 因此用它统一承接 /daily 与 /range.days 两种来源
+const daily = ref<DailySegmentStat[]>([]);
+/** 区间累计安睡时长（当前周期） */
 const sleepMs = ref(0);
+/** 按本地日期切分的睡眠时长（后端跨午夜切好，今天/昨天/本月前缀求和都用它） */
 const sleepMsByDay = ref<Record<string, number>>({});
-/** 状态事件段（进入各状态的连续区间）：今日哭闹明细 / 夜间小睡拆分 / 分布时长共用 */
-const statusEvents = ref<StatusEvent[]>([]);
-/** 哭闹连续段（进入 crying 且有时长的切换） */
-const cryEpisodes = ref<StatusEvent[]>([]);
+/** 哭闹事件段（真实进入 crying 的事件，含起止与时长） */
+const cryEpisodes = ref<CryEpisode[]>([]);
+/** 状态时间分布（时长口径，后端已排除 offline） */
 const distribution = ref<{ status: string; ms: number; ratio: number }[]>([]);
+/** 今日夜间/小睡拆分（后端按 20:00–08:00 小时边界精确切分） */
+const sleepSplit = ref<{ nightMs: number; napMs: number }>({ nightMs: 0, napMs: 0 });
+/** 有效监测时长（用于区分「整天离线」与「在线但没睡/没哭」） */
+const monitoredMs = ref(0);
 /** 点选的柱子下标（null = 周期汇总）；两卡联动，再点一次取消。仅本周逐日柱可点 */
 const selectedDayIndex = ref<number | null>(null);
 /** 点选的分布色段（状态名），图例加粗强调 */
 const selectedSeg = ref<string | null>(null);
-/** 今日环比基线：昨天整天的哭闹次数（fetchDailyStats(2) 的首条） */
+/** 今日环比基线：昨天整天的哭闹次数 / 睡眠时长（fetchDailyStats(2) 的首条） */
 const prevDayCry = ref(0);
+const prevDaySleepMs = ref(0);
 const WEEKDAY = '日一二三四五六';
 
 const DIST_META: Record<string, { label: string; color: string }> = {
@@ -92,63 +98,71 @@ async function loadPeriod() {
   if (!hasPairedDevice.value)
     return;
   try {
+    const now = Date.now();
     if (period.value === 'today') {
-      // 昨天数据一并拉取：昨天作睡眠/哭闹环比基线（summary.total 是缓冲区全量，不能当昨日）
-      const [sum, dailyStats, range] = await Promise.all([
-        fetchStatsSummary(),
+      // 今日：区间 = 今天 0 点 → 现在。昨天单独取一份作为环比基线。
+      // 所有数字（安睡/哭闹/分布/夜间小睡）都由后端按真实状态段算好，
+      // 历史页查同一天用的是同一套算法，两页必然一致。
+      const todayStart = dayStart(now);
+      const [todayRange, prevDaily] = await Promise.all([
+        fetchStatsRange(todayStart, now),
         fetchDailyStats(2),
-        fetchHistoryRange(dayStart(Date.now() - 86_400_000).getTime(), Date.now()),
       ]);
-      summary.value = sum;
-      prevDayCry.value = dailyStats.length > 1 ? dailyStats[0].cryCount : 0;
-      daily.value = dailyStats.slice(-1);
-      applyDerived(range.items, Date.now(), dayStart(Date.now()).getTime());
+      applyRange(todayRange);
+      daily.value = todayRange.days;
+      prevDayCry.value = prevDaily.length > 1 ? prevDaily[0].cryCount : 0;
+      prevDaySleepMs.value = prevDaily.length > 1 ? prevDaily[0].sleepMs : 0;
+      return;
     }
-    else if (period.value === 'week') {
-      daily.value = await fetchDailyStats(7);
-      const start = dayStart(Date.now() - 6 * 86_400_000).getTime();
-      const { items: records } = await fetchHistoryRange(start, Date.now());
-      applyDerived(records, Date.now());
+
+    if (period.value === 'week') {
+      // 本周 = 最近 7 天（含今天）。range 自带逐日 days，不必再多发一次 daily 请求
+      const start = dayStart(now - 6 * 86_400_000);
+      const range = await fetchStatsRange(start, now);
+      daily.value = range.days;
+      applyRange(range);
+      return;
     }
-    else {
-      // 本月 = 自然月：从上月 1 日拉到现在，本月聚合与「较上月」环比共用一份数据
-      const now = new Date();
-      const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const spanDays = Math.ceil((Date.now() - prevMonthStart.getTime()) / 86_400_000) + 1;
-      daily.value = await fetchDailyStats(spanDays);
-      const { items: records } = await fetchHistoryRange(prevMonthStart.getTime(), Date.now());
-      applyDerived(records, Date.now());
-    }
+
+    // 本月 = 自然月：区间严格从**本月 1 日 0 点**开始，保证 distribution /
+    // cryEpisodes / sleepMs 只含本月（旧实现从上月 1 日开查，分布混进了上月数据）。
+    // 「较上月」环比所需的昨日/上月数据从 daily（多取一段）里取，与区间互不干扰。
+    const d = new Date();
+    const thisMonthStart = new Date(d.getFullYear(), d.getMonth(), 1);
+    thisMonthStart.setHours(0, 0, 0, 0);
+    const prevMonthStart = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+    prevMonthStart.setHours(0, 0, 0, 0);
+    // daily 需要覆盖到上月 1 日才能算上月环比（sleepMs / cryCount 都从它求和）
+    const spanDays = Math.ceil((now - prevMonthStart.getTime()) / 86_400_000) + 1;
+    const [dailyStats, range] = await Promise.all([
+      fetchDailyStats(spanDays),
+      fetchStatsRange(thisMonthStart.getTime(), now),
+    ]);
+    daily.value = dailyStats;
+    applyRange(range);
   }
   catch { /* 离线时保留空数据 */ }
 }
 
-function dayStart(ts: number): Date {
+/** 本地 0 点时间戳 */
+function dayStart(ts: number): number {
   const d = new Date(ts);
   d.setHours(0, 0, 0, 0);
-  return d;
+  return d.getTime();
 }
 
-/** 事件推导：安睡累计 + 哭闹段 + 状态分布（时长口径，与图例展示同源）。
- *  sinceMs：分布/哭闹段的统计起点（今日视图拉了昨天数据作环比基线，需裁掉） */
-function applyDerived(records: HistoryRecord[], rangeEnd: number, sinceMs?: number) {
-  const { sleepMs: sleep, sleepMsByDay: byDay, events } = deriveTimeline(records, rangeEnd);
-  sleepMs.value = sleep;
-  sleepMsByDay.value = byDay;
-  statusEvents.value = events;
-  const scoped = sinceMs === undefined ? events : events.filter(e => e.time >= sinceMs);
-  cryEpisodes.value = scoped.filter(e => e.to === 'crying' && e.durationMs > 0);
-  const statusMs: Record<string, number> = {};
-  let totalMs = 0;
-  for (const e of scoped) {
-    if (!(e.to in DIST_META))
-      continue; // offline 等未归类段并入「其他时段」
-    statusMs[e.to] = (statusMs[e.to] ?? 0) + e.durationMs;
-    totalMs += e.durationMs;
-  }
-  distribution.value = Object.entries(statusMs)
-    .map(([status, ms]) => ({ status, ms, ratio: totalMs > 0 ? ms / totalMs : 0 }))
-    .sort((a, b) => b.ratio - a.ratio);
+/**
+ * 把后端区间统计写进页面状态。
+ * 时长/次数全部来自真实状态段（不受任何采样条数上限影响）；
+ * 今日视图同样只取「今天」这一天的数据，故历史页与统计页同一天必然同值。
+ */
+function applyRange(range: Awaited<ReturnType<typeof fetchStatsRange>>) {
+  sleepMs.value = range.summary.sleepMs;
+  sleepMsByDay.value = range.sleepByDay;
+  cryEpisodes.value = range.cryEpisodes;
+  distribution.value = range.distribution;
+  sleepSplit.value = range.sleepSplit;
+  monitoredMs.value = range.summary.monitoredMs;
 }
 
 /* ------------------------------------------------------------------ */
@@ -164,29 +178,20 @@ const prevMonthPrefix = computed(() => {
 });
 const elapsedDays = computed(() => Math.max(1, dayOfMonth(todayKey.value)));
 
-/** 今日哭闹单次明细（升序） */
+/** 今日哭闹单次明细（升序）：真实哭闹事件段，按事件起点归日 */
 const todayEpisodes = computed(() =>
-  cryEpisodes.value.filter(e => fmtDateKey(e.time) === todayKey.value),
+  cryEpisodes.value.filter(e => fmtDateKey(e.startTime) === todayKey.value),
 );
 
-/** 今日睡眠夜间/小睡拆分：以睡眠段开始时刻判定，20:00–08:00 记夜间（近似口径） */
-const sleepSplit = computed(() => {
-  let nightMs = 0;
-  let napMs = 0;
-  for (const e of statusEvents.value) {
-    if (e.to !== 'sleeping' || e.durationMs <= 0 || fmtDateKey(e.time) !== todayKey.value)
-      continue;
-    const h = new Date(e.time).getHours();
-    if (h >= 20 || h < 8)
-      nightMs += e.durationMs;
-    else
-      napMs += e.durationMs;
-  }
-  return { nightMs, napMs };
-});
-
 const todaySleepMs = computed(() => sleepMsByDay.value[todayKey.value] ?? 0);
-const yestSleepMs = computed(() => sleepMsByDay.value[fmtDateKey(Date.now() - 86_400_000)] ?? 0);
+/** 昨日睡眠（今日环比基线）：今日视图取 daily 的昨天，其余周期从 sleepByDay 取 */
+const yestSleepMs = computed(() =>
+  period.value === 'today'
+    ? prevDaySleepMs.value
+    : (sleepMsByDay.value[fmtDateKey(Date.now() - 86_400_000)] ?? 0),
+);
+/** 今日是否真的监测到了数据（决定「整天离线」空态，而不是显示 0 分钟安睡） */
+const todayMonitoredMs = computed(() => monitoredMs.value);
 
 function sumSleepByDay(prefix: string): number {
   let s = 0;
@@ -198,7 +203,16 @@ function sumSleepByDay(prefix: string): number {
 }
 
 const monthSleepMs = computed(() => sumSleepByDay(monthPrefix.value));
-const prevMonthSleepMs = computed(() => sumSleepByDay(prevMonthPrefix.value));
+/**
+ * 上月睡眠：与 prevMonthCry 完全对称，从 daily 里按上月前缀累加 sleepMs。
+ * 不再从 sleepByDay 取——本月视图的区间已收窄到本月 1 日，sleepByDay 里
+ * 根本不会有上月数据（那正是分布混月的根因）。
+ */
+const prevMonthSleepMs = computed(() =>
+  daily.value
+    .filter(d => d.date.startsWith(prevMonthPrefix.value))
+    .reduce((s, d) => s + d.sleepMs, 0),
+);
 const monthMaxSleep = computed(() => {
   const entries = Object.entries(sleepMsByDay.value).filter(([k, ms]) => k.startsWith(monthPrefix.value) && ms > 0);
   if (entries.length === 0)
@@ -207,12 +221,13 @@ const monthMaxSleep = computed(() => {
 });
 const monthSleepAvg = computed(() => monthSleepMs.value / elapsedDays.value);
 
+/** 周期哭闹总数：三个周期都从 daily（真实哭闹事件）求和，与历史页同源 */
 const cryTotal = computed(() => {
-  if (period.value === 'today')
-    return summary.value?.today.cryCount ?? 0;
   const scope = period.value === 'month'
     ? daily.value.filter(d => d.date.startsWith(monthPrefix.value))
-    : daily.value;
+    : period.value === 'today'
+      ? daily.value.filter(d => d.date === todayKey.value)
+      : daily.value;
   return scope.reduce((s, d) => s + d.cryCount, 0);
 });
 const prevMonthCry = computed(() =>
@@ -232,7 +247,8 @@ const monthBuckets = computed(() => {
     return {
       key: `${a}-${b}日`,
       label: `${a}-${b}日`,
-      sample: seg.reduce((s, d) => s + d.sampleCount, 0),
+      // 柱高用真实每日安睡时长（旧实现错用采样条数 sampleCount）
+      sleepMs: seg.reduce((s, d) => s + d.sleepMs, 0),
       cry: seg.reduce((s, d) => s + d.cryCount, 0),
     };
   });
@@ -245,11 +261,14 @@ const chartBars = computed(() => {
   if (period.value === 'week') {
     return daily.value.map((d, i) => {
       const isToday = i === daily.value.length - 1;
-      const incomplete = !isToday && d.sampleCount === 0;
+      // 整天无数据 = 设备当天完全没在线（hasData 来自真实状态段，比采样条数更可靠，
+      // 因为「在线但没睡/没哭」也会产生采样，不能作为无数据判据）
+      const incomplete = !isToday && !d.hasData;
       return {
         key: d.date,
         label: isToday ? '今天' : `周${WEEKDAY[new Date(`${d.date}T00:00:00`).getDay()]}`,
-        sample: d.sampleCount,
+        // 柱高数据源 = 当天真实安睡时长（sleepMs），不再是采样条数
+        sleepMs: d.sleepMs,
         cry: d.cryCount,
         selectable: !incomplete,
         isToday,
@@ -259,7 +278,7 @@ const chartBars = computed(() => {
   }
   return monthBuckets.value.map(b => ({ ...b, selectable: false, isToday: false, incomplete: false }));
 });
-const sampleMax = computed(() => Math.max(1, ...chartBars.value.map(b => b.sample)));
+const sleepMax = computed(() => Math.max(1, ...chartBars.value.map(b => b.sleepMs)));
 const cryMax = computed(() => Math.max(1, ...chartBars.value.map(b => b.cry)));
 
 /** 本周窗口内的离线整天数（L-04③）：过去 6 日中样本数为 0 的天（今天恒为实时累计） */
@@ -267,8 +286,8 @@ const weekIncompleteDays = computed(() =>
   period.value === 'week' ? chartBars.value.filter(b => b.incomplete).length : 0,
 );
 
-/** 本周有效日（有采样数据的天数），用于「日均（按 N 个有效日计算）」 */
-const weekValidDays = computed(() => daily.value.filter(d => d.sampleCount > 0).length);
+/** 本周有效日（设备真实在线过的天数），用于「日均（按 N 个有效日计算）」 */
+const weekValidDays = computed(() => daily.value.filter(d => d.hasData).length);
 
 /** 柱高百分比（相对组内最大值，最低 6% 保证可点视觉存在） */
 function barHeight(value: number, max: number): string {
@@ -305,7 +324,8 @@ const sleepValue = computed(() => {
 });
 
 const sleepAvgText = computed(() => {
-  const n = Math.max(1, daily.value.filter(d => d.sampleCount > 0).length);
+  // 只按「真实在线过的天数」平均，整天离线的日子不该拉低日均
+  const n = Math.max(1, daily.value.filter(d => d.hasData).length);
   return fmtDuration(sleepMs.value / n);
 });
 
@@ -329,8 +349,13 @@ const selectedDayLabel = computed(() => {
 const sleepSub = computed(() => {
   if (selectedDay.value)
     return `已选中：${selectedDayLabel.value} · 点击空白处返回汇总`;
-  if (period.value === 'today')
+  if (period.value === 'today') {
+    // 有效监测时长为 0 = 今天设备压根没上线：此时显示「夜间 0s · 小睡 0s」会误导，
+    // 明确告诉用户是没数据而非没睡觉（在线但没睡的情况照常显示 0s 拆分）
+    if (todayMonitoredMs.value === 0)
+      return '今天暂未监测到设备数据';
     return `夜间 ${fmtDuration(sleepSplit.value.nightMs)} · 小睡 ${fmtDuration(sleepSplit.value.napMs)}`;
+  }
   if (period.value === 'month') {
     const max = monthMaxSleep.value;
     return `合计 ${fmtDuration(monthSleepMs.value)} · 最长 ${max ? `${fmtDuration(max[1])}（${max[0].slice(5, 7)}/${pad2(dayOfMonth(max[0]))}）` : '--'}`;
@@ -359,8 +384,9 @@ const trendSleep = computed<'up' | 'down' | null>(() => {
 });
 
 const trendCry = computed<'up' | 'down' | null>(() => {
+  // 今日/本月都走 cryTotal（真实哭闹事件求和），与历史上方数字同源
   if (period.value === 'today')
-    return trendOf(summary.value?.today.cryCount ?? 0, prevDayCry.value);
+    return trendOf(cryTotal.value, prevDayCry.value);
   if (period.value === 'month')
     return trendOf(cryTotal.value, prevMonthCry.value);
   return null;
@@ -368,7 +394,7 @@ const trendCry = computed<'up' | 'down' | null>(() => {
 
 const cryBadgeText = computed(() => {
   if (period.value === 'today') {
-    const diff = (summary.value?.today.cryCount ?? 0) - prevDayCry.value;
+    const diff = cryTotal.value - prevDayCry.value;
     return `较昨日 ${diff > 0 ? `+${diff}` : diff}`;
   }
   return `较上月 ${trendCry.value === 'up' ? '↑' : '↓'}`;
@@ -381,7 +407,7 @@ const subEpisodes = computed(() => {
   if (period.value === 'today')
     return todayEpisodes.value;
   if (period.value === 'month')
-    return cryEpisodes.value.filter(e => fmtDateKey(e.time).startsWith(monthPrefix.value));
+    return cryEpisodes.value.filter(e => fmtDateKey(e.startTime).startsWith(monthPrefix.value));
   return cryEpisodes.value;
 });
 
@@ -534,7 +560,7 @@ const neutralRatio = computed(() =>
             v-for="(b, i) in chartBars"
             :key="b.key"
             class="bars__col flex-1 flex flex-col"
-            :aria-label="`${b.label}，监测样本 ${b.sample}`"
+            :aria-label="`${b.label}，安睡 ${fmtDuration(b.sleepMs)}`"
             :role="b.selectable ? 'button' : undefined"
             @tap.stop="b.selectable && toggleDay(i)"
           >
@@ -545,7 +571,7 @@ const neutralRatio = computed(() =>
                 v-else
                 class="bars__bar rounded-sm w-full"
                 :style="{
-                  height: barHeight(b.sample, sampleMax),
+                  height: barHeight(b.sleepMs, sleepMax),
                   backgroundColor: selectedDayIndex === i ? colors.primaryDeep : (b.isToday ? colors.primary : colors.zone1),
                 }"
               />
@@ -584,11 +610,11 @@ const neutralRatio = computed(() =>
         <view v-if="period === 'today' && todayEpisodes.length > 0" class="mt-1">
           <view
             v-for="ep in todayEpisodes"
-            :key="ep.time"
+            :key="ep.startTime"
             class="episode-row flex items-center gap-2 mt-2"
-            :aria-label="`${hhmm(ep.time)} 哭闹，持续 ${fmtDuration(ep.durationMs)}`"
+            :aria-label="`${hhmm(ep.startTime)} 哭闹，持续 ${fmtDuration(ep.durationMs)}`"
           >
-            <text class="episode-row__time text-secondary">{{ hhmm(ep.time) }}</text>
+            <text class="episode-row__time text-secondary">{{ hhmm(ep.startTime) }}</text>
             <view class="episode-row__dot rounded-full" />
             <text class="episode-row__text text-main flex-1">哭闹 · 持续 {{ fmtDuration(ep.durationMs) }}</text>
           </view>

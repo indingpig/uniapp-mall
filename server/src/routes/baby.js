@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { ok, ApiError } from '../services/errors.js';
-import { requireFamilyToken } from '../services/auth.js';
-import { getAvailableUpdate, getOtaState, isBusy as otaIsBusy, markTriggered } from '../services/otaStore.js';
+import { deviceTokenConfigured, getDeviceToken, requireFamilyToken } from '../services/auth.js';
+import { getAvailableUpdate, getManifest, getOtaState, isBusy as otaIsBusy, markTriggered } from '../services/otaStore.js';
 
 export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}) {
   const router = Router();
@@ -66,8 +66,10 @@ export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}
       isOnline,
       ...(hasMeta ? { ssid: meta.ssid, ip: meta.ip, rssi: meta.rssi } : {}),
       ...(fwVersion ? { fwVersion } : {}),
+      // publishedAt（manifest 可选字段，0/缺失时前端隐藏日期）供 33 固件版本页
+      // 更新日志卡右上角展示发布日期（设计规范 v1.1.41 §5.10）
       firmwareUpdate: update
-        ? { version: update.version, notes: update.notes, size: update.size }
+        ? { version: update.version, notes: update.notes, size: update.size, publishedAt: update.publishedAt }
         : null,
       otaState: getOtaState(),
     });
@@ -135,6 +137,50 @@ export function createBabyRoutes(detector, dataStore, familyStore, wsBridge = {}
       );
     }
     ok(res, { sent: true, windowSec: 300 });
+  });
+
+  /** 设备令牌下发（仅 owner）。用途：局域网直推升级需要它做板侧鉴权，
+   *  但该令牌原本只能由 owner 从服务器 .env 手抄进配网页，**从未配网的手机
+   *  本机压根没有这个键**（2026-12-05 真机实证：直推恒因「本机无设备令牌」
+   *  被跳过）。owner 身份本身就是设备所有权证据，凭 owner token 下发即可，
+   *  无需人工搬运。
+   *  安全边界：
+   *    - 仅 owner（member 即便同住也不给，最小权限）
+   *    - 只回长度与令牌本体，不回其它 env；未配置时 404 而非空串（避免 App
+   *      把空值当成「已取到」继续推进）
+   *    - 全局 401 收敛与其余端点一致（匿名拿不到） */
+  router.get('/device-token', ownerGuard, (req, res) => {
+    /* 双保险：ownerGuard 已按 familyStore 判定过一次，这里再显式核一次
+     * req.auth.role。原因：AUTH_MODE=off 过渡模式会**跳过全部鉴权直接放行**，
+     * 那种情况下 ownerGuard 也会被绕过 —— 而本端点下发的是设备主密钥，
+     * 绝不能因为一个过渡开关就变成"任何人可拉"。 */
+    if (req.auth?.role !== 'owner') {
+      throw new ApiError(403, '仅所有者可获取设备令牌', 'FORBIDDEN');
+    }
+    if (!deviceTokenConfigured) {
+      throw new ApiError(404, '服务器未配置设备令牌', 'DEVICE_TOKEN_UNSET');
+    }
+    // 设备主密钥：任何中间层/CDN/客户端都不得缓存
+    res.set('Cache-Control', 'no-store');
+    ok(res, { token: getDeviceToken() });
+  });
+
+  /** 固件清单（含 sha256），供 App「局域网直推」下载到手机前取元数据。
+   *  与 /device 的 firmwareUpdate 区别：那个只给版本/大小/说明（UI 展示用），
+   *  这里给完整 manifest —— sha256 是板子端终检的入参，必须一致。
+   *  只读、不推进状态机；未部署固件时 404 NO_FIRMWARE。 */
+  router.get('/ota/manifest', ownerGuard, (_req, res) => {
+    const manifest = getManifest();
+    if (!manifest) {
+      throw new ApiError(404, '暂无可用固件', 'NO_FIRMWARE');
+    }
+    ok(res, {
+      version: manifest.version,
+      size: manifest.size,
+      sha256: manifest.sha256,
+      notes: manifest.notes || '',
+      publishedAt: manifest.publishedAt || 0,
+    });
   });
 
   /** OTA 远程升级触发（方案 §3.2，阶段 1）。仅所有者；校验链：

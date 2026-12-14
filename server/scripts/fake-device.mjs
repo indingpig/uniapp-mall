@@ -2,9 +2,12 @@
  * 假设备联调脚本 — 模拟整合固件的设备侧行为, 无硬件验证全链路
  *
  * 用法:
- *   1. NO_SIMULATOR=true pnpm run dev        # 关内置模拟器起服务
+ *   1. pnpm run dev                          # 起服务（已无内置模拟器，不会被假数据干扰）
  *   2. node scripts/fake-device.mjs [wsUrl]  # 默认 ws://localhost:3001/ws?device=esp32
  *   3. 另开终端跑 fake-app.mjs 发指令 / 或用 H5 首页点监听
+ *
+ * 注意：本脚本发的是**真实链路**帧（走 ws handler 的 esp32 分支），
+ * 会正常写入 samples 与 status_segments；只是联调用途，与调试台无关。
  *
  * 行为:
  *   - 每 500ms 发 {"type":"audio","rms","peak"} (对齐固件监听中节奏)
