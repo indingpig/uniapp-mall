@@ -1,33 +1,45 @@
-<route lang="json">
-{ "layout": "tabbar" }
-</route>
-
 <script setup lang="ts">
 import type { CryEpisode, DailySegmentStat } from '@/api/baby';
-import { onShow } from '@dcloudio/uni-app';
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { fetchDailyStats, fetchStatsRange } from '@/api/baby';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
-import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
 import { fmtDateKey, fmtDuration } from '@/utils/babyEvents';
 import { getIcon } from '@/utils/icons';
+import { switchMainTab } from '@/utils/mainTab';
+
+/**
+ * 统计 Tab 面板（原 pages/stats/index.vue）。
+ * virtualHost 见 HistoryTab 注释（微信小程序高度链）。
+ */
+defineOptions({
+  options: {
+    virtualHost: true,
+    styleIsolation: 'shared',
+  },
+});
+
+const props = defineProps<{
+  active: boolean;
+  pageVisible: boolean;
+}>();
+
+const visible = computed(() => props.active && props.pageVisible);
 
 const { capsuleTopGap } = useCapsuleGap();
-
-// tab 页返回键拦截：后台保活开启时退到后台而非退出 App（见 hook 注释）
-useBackToBackground();
 
 /* ------------------------------------------------------------------ */
 /*  首次空态门控                                                        */
 /* ------------------------------------------------------------------ */
 const hasPairedDevice = ref<boolean>(true);
-onShow(() => {
+
+/** 进入可见时执行（原 onShow）：重读配对态 → 按当前周期拉取真实统计 */
+function onTabShow() {
   const paired = uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE);
   hasPairedDevice.value = !!(paired && typeof paired === 'object' && paired.name);
   loadPeriod();
-});
+}
 
 /** 空态 CTA（设计稿 13）：与首页空态同构 */
 function goPairing() {
@@ -309,8 +321,8 @@ function drillToDay() {
     setPeriod('today');
     return;
   }
-  uni.setStorageSync(CACHE_KEY.STATS_DRILL_DATE, d.date);
-  uni.switchTab({ url: '/pages/history/index' });
+  // 单页壳：直接切到历史面板并带上定位日期（底栏胶囊同步滑过去）
+  switchMainTab('history', { drillDate: d.date });
 }
 
 const sleepValue = computed(() => {
@@ -443,6 +455,21 @@ function hhmm(ts: number): string {
 const neutralRatio = computed(() =>
   Math.max(0, 1 - distribution.value.reduce((s, d) => s + d.ratio, 0)),
 );
+
+/**
+ * 首次进入由 onMounted 触发（对齐原页面 onShow 时序）。
+ * 不能用 watch(immediate)：它在 setup() 同步执行，此时 period / daily 等
+ * 尚未声明（TDZ），异常会被 loadPeriod 的 catch {} 静默吞掉 → 首进零请求空屏。
+ */
+onMounted(() => {
+  if (visible.value)
+    onTabShow();
+});
+
+watch(visible, (v) => {
+  if (v)
+    onTabShow();
+});
 </script>
 
 <template>
@@ -687,7 +714,7 @@ const neutralRatio = computed(() =>
       </view>
     </template>
 
-    <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载 -->
+    <!-- 底部导航与全局弹框由主壳 pages/home/index.vue 统一挂载（唯一实例） -->
   </view>
 </template>
 
@@ -696,9 +723,12 @@ const neutralRatio = computed(() =>
   box-sizing: border-box;
   padding: rpx(20);
   padding-top: 0; // 状态栏避让移入吸顶 navbar 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
-  min-height: 100vh;
+  // 单页壳下改为 100%（继承 .tab-panel 高度）；小程序的 100vh 与实际容器不一致，
+  // 用 100vh 会让内容溢出面板、滚动落到面板外（吸顶失效）
+  height: 100%;
+  overflow-y: auto;
   background-color: $color-bg;
-  padding-bottom: 160rpx;
+  @include pb-safe(160rpx);
 }
 
 .navbar {

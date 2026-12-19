@@ -8,6 +8,7 @@ import { useBLE } from '@/hooks/useBLE';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
 import { showAppModal } from '@/utils/appModal';
 import { getIcon } from '@/utils/icons';
+import { navigateToMainTab } from '@/utils/mainTab';
 import { isValidServerUrl } from '@/utils/server';
 import { getConnectedSsid, scanWifiQr } from '@/utils/wifi';
 
@@ -290,7 +291,7 @@ function goBack() {
   if (getCurrentPages().length > 1)
     uni.navigateBack();
   else
-    uni.switchTab({ url: '/pages/home/index' });
+    navigateToMainTab('home');
 }
 
 async function startScanFlow() {
@@ -454,7 +455,7 @@ async function onStartPair() {
 }
 
 function enterHome() {
-  uni.switchTab({ url: '/pages/home/index' });
+  navigateToMainTab('home');
 }
 
 function onHelp() {

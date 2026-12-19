@@ -1,25 +1,42 @@
-<route lang="json">
-{ "layout": "tabbar" }
-</route>
-
 <script setup lang="ts">
 import type { TimelineEvent } from '@/api/baby';
 import type { StatusEvent } from '@/utils/babyEvents';
 import type { IconKey } from '@/utils/icons';
-import { onShow } from '@dcloudio/uni-app';
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { fetchHistoryRange } from '@/api/baby';
 import { EVENT_META } from '@/constants/babyStatus';
 import { CACHE_KEY } from '@/constants/cache';
-import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
 import { fmtDuration, segmentsToEvents } from '@/utils/babyEvents';
 import { getIcon } from '@/utils/icons';
+import { consumeHistoryDrillDate, consumeLegacyDrillDate } from '@/utils/mainTab';
+
+/**
+ * 历史 Tab 面板（原 pages/history/index.vue）
+ *
+ * 单页容器壳下：微信小程序自定义组件默认会插一层 height:auto 宿主节点，
+ * 会截断 .tab-panel → .page 的高度链（scroll-view 撑爆屏幕），故必须 virtualHost。
+ */
+defineOptions({
+  options: {
+    virtualHost: true,
+    styleIsolation: 'shared',
+  },
+});
+
+const props = defineProps<{
+  /** 是否为当前激活 Tab */
+  active: boolean;
+  /** 主壳页面是否可见（onShow/onHide 由主壳统一下发） */
+  pageVisible: boolean;
+}>();
+
+/** 真正可见 = 激活且页面在前台（取代原页面的 onShow 语义） */
+const visible = computed(() => props.active && props.pageVisible);
 
 const { capsuleTopGap } = useCapsuleGap();
 
-// tab 页返回键拦截：后台保活开启时退到后台而非退出 App（见 hook 注释）
-useBackToBackground();
+// 返回键保活由主壳统一注册（原各 Tab 页重复注册 4 次，现收敛为 1 处）
 
 /* ------------------------------------------------------------------ */
 /*  首次空态门控（与首页一致：未配对设备显示空壳）                        */
@@ -27,13 +44,14 @@ useBackToBackground();
 const hasPairedDevice = ref<boolean>(true);
 const DAY_MS = 86_400_000;
 const dayOffset = ref(0); // 0 = 今天
-onShow(() => {
+/** 进入可见时执行（原 onShow）：重读配对态 → 消费下钻信号 → 拉当天数据 */
+function onTabShow() {
   const paired = uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE);
   hasPairedDevice.value = !!(paired && typeof paired === 'object' && paired.name);
-  // 统计页下钻联动：读取目标日期并定位（规范 5.2）
-  const drill = uni.getStorageSync(CACHE_KEY.STATS_DRILL_DATE);
+
+  // 下钻联动（规范 5.2）：优先取内存态信号，兼顾旧 storage 键的一次性兜底
+  const drill = consumeHistoryDrillDate() ?? consumeLegacyDrillDate();
   if (drill && typeof drill === 'string') {
-    uni.removeStorageSync(CACHE_KEY.STATS_DRILL_DATE);
     const drillMs = new Date(`${drill}T00:00:00`).getTime();
     const todayMs = new Date();
     todayMs.setHours(0, 0, 0, 0);
@@ -42,7 +60,7 @@ onShow(() => {
     dayOffset.value = Math.min(6, Math.max(0, -diffDays));
   }
   loadDay();
-});
+}
 
 /* ------------------------------------------------------------------ */
 /*  日期选择（保留 7 天，今天右箭头禁用）                                 */
@@ -187,6 +205,21 @@ function buildRows(
 }
 
 const sleepText = computed(() => fmtDuration(sleepMs.value));
+
+/**
+ * 首次进入由 onMounted 触发（对齐原页面 onShow 在挂载后的时序）。
+ * 绝不能用 watch(immediate) —— 它在 setup() 同步执行，而此时下方声明的
+ * rows / loading / selectedDate 等仍处于 TDZ，会抛 ReferenceError 白屏。
+ */
+onMounted(() => {
+  if (visible.value)
+    onTabShow();
+});
+
+watch(visible, (v) => {
+  if (v)
+    onTabShow();
+});
 </script>
 
 <template>
@@ -266,7 +299,7 @@ const sleepText = computed(() => fmtDuration(sleepMs.value));
       </view>
     </template>
 
-    <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载 -->
+    <!-- 底部导航与全局弹框由主壳 pages/home/index.vue 统一挂载（唯一实例） -->
   </view>
 </template>
 
@@ -274,7 +307,8 @@ const sleepText = computed(() => fmtDuration(sleepMs.value));
 .page {
   box-sizing: border-box;
   // 固定视口骨架：外层不滚动，滚动收敛到时间线卡内（scroll-view）
-  height: 100vh;
+  // 单页壳下改为 100%（继承 .tab-panel），避免小程序 100vh 与容器高度不一致
+  height: 100%;
   padding: rpx(20);
   padding-top: var(--status-bar-height);
   display: flex;

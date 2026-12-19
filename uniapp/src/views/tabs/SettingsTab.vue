@@ -1,16 +1,10 @@
-<route lang="json">
-{ "layout": "tabbar" }
-</route>
-
 <script setup lang="ts">
 import type { DeviceData } from '@/api/baby';
 import type { MonitorSettings } from '@/utils/monitorSettings';
-import { onHide, onShow } from '@dcloudio/uni-app';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { logoutAccount } from '@/api/auth';
 import { fetchDevice, fetchDeviceSettings, updateDeviceSettings } from '@/api/baby';
 import { fetchFamilyOverview, removeFamilyMember } from '@/api/family';
-import { useBackToBackground } from '@/hooks/useBackToBackground';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
 import { showAppModal } from '@/utils/appModal';
 import { isDebugMode, setDebugMode } from '@/utils/debugMode';
@@ -32,10 +26,25 @@ import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSett
 import { ensureNotificationEnabled, guideOffSystemNotification, isNotificationAuthorized } from '@/utils/notify';
 import { clearPairingRecords, hasLocalPairing } from '@/utils/storage';
 
-const { capsuleTopGap } = useCapsuleGap();
+/**
+ * 设置 Tab 面板（原 pages/settings/index.vue）。
+ * virtualHost 见 HistoryTab 注释（微信小程序高度链）。
+ */
+defineOptions({
+  options: {
+    virtualHost: true,
+    styleIsolation: 'shared',
+  },
+});
 
-// tab 页返回键拦截：后台保活开启时退到后台而非退出 App（见 hook 注释）
-useBackToBackground();
+const props = defineProps<{
+  active: boolean;
+  pageVisible: boolean;
+}>();
+
+const visible = computed(() => props.active && props.pageVisible);
+
+const { capsuleTopGap } = useCapsuleGap();
 
 /* ------------------------------------------------------------------ */
 /*  设备信息                                                            */
@@ -392,12 +401,11 @@ async function onLogout() {
 /*  生命周期                                                            */
 /* ------------------------------------------------------------------ */
 
-onMounted(() => {
-  loadSettings();
-  loadDevice();
-});
+// 首次进入的 loadSettings / loadDevice 由 onTabShow 统一调用
+// （原先此处重复一遍，修复首进双发 /api/baby/device）
 
-onShow(() => {
+/** 进入可见时执行（原 onShow） */
+function onTabShow() {
   // 先重载本地设置：从 27 页关掉「后台保活」返回时，内存里的 settings.keepAlive
   // 还是旧值 true，不重载会误判成 interrupted 弹中断警告
   loadSettings();
@@ -416,11 +424,27 @@ onShow(() => {
   refreshFamilyQuota();
   // 前台服务运行状态重查（守护三态右值与顶部提示条依赖它）
   keepAliveRunning.value = isKeepAliveRunning();
+}
+
+/** 离开可见时执行（原 onHide）：立即停轮询，切走/进二级页零浪费 */
+function onTabHide() {
+  stopDevicePoll();
+}
+
+/**
+ * 首次进入由 onMounted 触发（对齐原页面 onShow 时序）。
+ * 不能用 watch(immediate)：它在 setup() 同步执行会命中下方声明的 TDZ。
+ */
+onMounted(() => {
+  if (visible.value)
+    onTabShow();
 });
 
-// 切走时停轮询（tabBar 页切到其他 tab；页面销毁兜底）
-onHide(() => {
-  stopDevicePoll();
+watch(visible, (v) => {
+  if (v)
+    onTabShow();
+  else
+    onTabHide();
 });
 
 onBeforeUnmount(() => {
@@ -593,17 +617,9 @@ onBeforeUnmount(() => {
       </view>
     </view>
 
-    <!-- 底部导航由 layouts/tabbar.vue 布局统一挂载 -->
-
-    <AppModal />
+    <!-- 底部导航与全局弹框由主壳 pages/home/index.vue 统一挂载（唯一实例） -->
   </view>
 </template>
-
-<style lang="scss">
-page {
-  height: 100%;
-}
-</style>
 
 <style lang="scss" scoped>
 .page {
@@ -611,12 +627,14 @@ page {
   box-sizing: border-box;
   padding: rpx(20); // 基础页边距（设计稿屏幕左右边距 20px）
   padding-top: 0; // 状态栏避让移入吸顶 .page-header 自身（滚动吸顶后由它的不透明背景盖住状态栏区域）
+  // 单页壳：高度由 .tab-panel 决定，scroll 收敛在本层（吸顶依赖它）
+  height: 100%;
 }
 
 .main {
   @include main-layout;
   padding-top: 12rpx;
-  padding-bottom: 160rpx;
+  @include pb-safe(160rpx);
 }
 
 .page-header {
