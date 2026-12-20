@@ -1,0 +1,4 @@
+# pnpm 12 的项目级配置（package.json 的 pnpm 字段已废弃）
+# allowBuilds：true = 允许该依赖跑 install 脚本（tsx 依赖的 esbuild 必须放行）
+allowBuilds:
+  esbuild: true

@@ -1,0 +1,16 @@
+{
+  "name": "baby-monitor-x",
+  "version": "0.1.0",
+  "private": true,
+  "description": "宝宝监护器 uni-app x 蒸汽模式迁移工程",
+  "type": "module",
+  "scripts": {
+    "preinstall": "npx only-allow pnpm",
+    "scan:legacy": "node scripts/scan-legacy.mjs",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16"
+  }
+}

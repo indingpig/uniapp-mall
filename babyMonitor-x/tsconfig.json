@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ESNext"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  // .uvue 页面/组件由 HBuilderX 编译器校验；main.ts 入口依赖 .uvue 与 vue 运行时，不进 tsc
+  "include": ["src/**/*.ts", "tests/**/*.ts"],
+  "exclude": ["src/main.ts", "node_modules", "unpackage"]
+}

@@ -65,6 +65,21 @@ node scripts/fake-device.mjs # 无 ESP32 硬件时模拟设备上报状态
   --project /绝对路径/babyMonitor-x --playground custom --customType local --deviceId <deviceId>
 ```
 
+### 3.4 质量守卫与工具脚本
+
+本工程不使用 `vite` / `vue-tsc`（`.uvue` 由 HBuilderX 编译器校验），最小质量守卫如下：
+
+```bash
+pnpm install              # 仅安装工具链依赖（tsx / @types/node），不影响 HBuilderX 构建
+pnpm run scan:legacy      # 只读扫描 ../uniapp/src，输出迁移基线（追加 --json 输出逐文件明细）
+pnpm test                 # node --test + tsx，运行 tests/**/*.test.ts（支持 tsconfig 的 @/ 别名）
+```
+
+- `tsconfig.json`：仅覆盖 `src/**/*.ts` 与 `tests/**/*.ts`（`main.ts` 入口依赖 `.uvue`/`vue`，交由 HBuilderX 校验），`@/*` 映射 `src/*`
+- lint 方案：`@uni-helper/eslint-config` 当前不解析 `.uvue`，本工程暂不接 ESLint；以 HBuilderX 编译 + `tsc --noEmit`（纯 TS 层）+ 单测作为守卫，Phase 3 样式底座落地后再评估
+- UTS 类型壳：随插件在 Phase 2 迁入 `src/types/*.d.ts`（顶层不加 `export`，保持 `declare module` 环境声明），与 `uni_modules` 源码同步维护
+- 单测基线：覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`firmwarePush.ts` 分片/取消状态机、`family.ts` 解析与错误码映射（随 Phase 1 平移一并落）
+
 ---
 
 ## 4. 分阶段迁移路线与进度清单
@@ -76,15 +91,15 @@ node scripts/fake-device.mjs # 无 ESP32 硬件时模拟设备上报状态
 - [x] 在仓库根目录新建平级目录 `babyMonitor-x/`
 - [x] 通过 HBuilderX 初始化 `uni-app x` 蒸汽模式骨架（`vapor: true`、`vapor-default-script-lang: "ts"`、`styleIsolationVersion: "2"`）
 - [x] 补齐 `.gitignore`（忽略 `unpackage/`、`.hbuilderx/`、`.hbuilderv/`、`_tmp_*`、`.env*` 本地配置、签名证书 `*.keystore`/`*.jks`/`*.p12`/`*.mobileprovision`、`agconnect-services.json` 与测试音频 `*.wav`/`*.pcm`）
-- [ ] 明确 `../uniapp/` 冻结窗口，并按第 1 节建立 `[sync-x]` P0 同步核销机制
-- [ ] 补齐本工程最小质量守卫：`tsconfig.json` / lint 检查方案，以及供外部类型检查用的 UTS 插件类型壳 `types/*.d.ts` 迁移方案
-- [ ] 规划纯 TS 层最小单测基线（复用 `server/` 同款 `node --test`，覆盖 `babyEvents`、`monitorSettings`、`wifi.ts` 的 `parseWifiQr`、`firmwarePush.ts` 分片/取消状态机、`family.ts` 解析与错误码映射）
+- [x] 明确 `../uniapp/` 冻结窗口，并按第 1 节建立 `[sync-x]` P0 同步核销机制
+- [x] 补齐本工程最小质量守卫：`tsconfig.json` / lint 检查方案，以及供外部类型检查用的 UTS 插件类型壳 `types/*.d.ts` 迁移方案
+- [x] 规划纯 TS 层最小单测基线（复用 `server/` 同款 `node --test`，覆盖 `babyEvents`、`monitorSettings`、`wifi.ts` 的 `parseWifiQr`、`firmwarePush.ts` 分片/取消状态机、`family.ts` 解析与错误码映射）
 
 ### Phase 1：最小闭环 PoC + 底层探针与基线扫描（1～2 晚）
 
 目标：跑通 HTTP + WebSocket 实时状态 + 简化首页，同时把最容易在 Phase 3 返工的 CSS/SCSS/API 不确定性提前在真机验证掉，并生成精确改造基线。
 
-- [ ] **编写只读基线扫描脚本**（排除注释、区分大小写），输出 `../uniapp/src/` 的精确基线清单：字面 `rpx` 与 `rpx($px)`、CSS `gap:` / `.gap-*` / `list-row` 与 `nav-back-row` mixin、`.sticky-top` 定义与各页使用、无 `flex-row` 的 `.flex` 与 scoped `display: flex`、`#ifdef APP-PLUS`、后代/兄弟/伪元素选择器
+- [x] **编写只读基线扫描脚本**（`scripts/scan-legacy.mjs`，排除注释、区分大小写），输出 `../uniapp/src/` 的精确基线清单：字面 `rpx` 与 `rpx($px)`、CSS `gap:` / `.gap-*` / `list-row` 与 `nav-back-row` mixin、`.sticky-top` 定义与各页使用、无 `flex-row` 的 `.flex` 与 scoped `display: flex`、`#ifdef APP-PLUS`、后代/兄弟/伪元素选择器
 - [ ] **前移底层真机探针（PoC 页直接实测）**：
   - 验证 `var(--status-bar-height)`、`var(--uni-safe-area-inset-bottom)` / `env(safe-area-inset-bottom)` 及 `calc(...)` 在 Android 蒸汽模式真机的实际表现
   - 验证 `<style lang="scss">` 下的 `@use`、`@mixin` / `@include`、根 `uni.scss` 变量/mixin 自动注入边界以及 `@/` 路径解析是否可用
