@@ -49,7 +49,22 @@
         <text v-if="wifiProbe" class="probe-line">{{ wifiProbe }}</text>
       </view>
 
-      <!-- 探针 4：底部安全区（env 与 --uni-safe-area-inset-bottom 同屏对比） -->
+      <!-- 探针 5：Phase 2 原生能力（保活 / 电池优化 / 通知权限 / uts-wavrec） -->
+      <view class="probe-panel">
+        <text class="panel-title">Phase 2 原生能力探针</text>
+        <view class="btn" @click="onProbeKeepAlive">
+          <text class="btn-text">查询保活与电池优化状态</text>
+        </view>
+        <view class="btn" @click="onProbeNotification">
+          <text class="btn-text">申请通知权限并读取状态</text>
+        </view>
+        <view class="btn" @click="onProbeWavRec">
+          <text class="btn-text">读取 uts-wavrec 状态</text>
+        </view>
+        <text v-if="phase2Probe" class="probe-line">{{ phase2Probe }}</text>
+      </view>
+
+      <!-- 探针 6：底部安全区（env 与 --uni-safe-area-inset-bottom 同屏对比） -->
       <view class="safe-area-probe">
         <text class="panel-title">底部安全区探针</text>
         <text class="probe-line">红色 = 对应变量产生的 padding-bottom；蓝色 = 固定 8px 内容条</text>
@@ -73,10 +88,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onUnmounted, ref } from 'vue';
 import { authErrorOf, loginByPassword } from '@/api/auth';
 import { useBabyMonitor } from '@/hooks/useBabyMonitor';
 import { applyOwnerAuth, getFamilyOwner, useFamilyRole } from '@/utils/family';
+import {
+  getKeepAliveWsState,
+  getNotificationPermissionState,
+  isIgnoringBatteryOptimizations,
+  isKeepAliveAvailable,
+  isKeepAliveEnabled,
+  isKeepAliveRunning,
+  requestPostNotifications,
+} from '@/utils/keepalive';
+import { nativeGetState } from '@/utils/nativeWavRec';
 import { getConnectedSsid, scanWifiQr } from '@/utils/wifi';
 
 const phone = ref('');
@@ -89,6 +114,8 @@ const routeProbe = ref('(未获取)');
 const platformProbe = ref('unknown');
 const envProbe = ref('');
 const windowInfoProbe = ref('(未获取)');
+const phase2Probe = ref('');
+let notificationProbeTimer: ReturnType<typeof setInterval> | null = null;
 
 // 环境变量探针：try/catch 包住，env 未注入时展示原因而不是白屏
 try {
@@ -179,6 +206,66 @@ async function onReadSsid() {
   const ssid = await getConnectedSsid();
   wifiProbe.value = `当前 SSID：${ssid || '(空 / 无权限)'}`;
 }
+
+function notificationStateLabel(state: number): string {
+  if (state === 1)
+    return '请求中';
+  if (state === 2)
+    return '已授权';
+  if (state === 3)
+    return '已拒绝/失败';
+  return '未请求/未确定';
+}
+
+function onProbeKeepAlive() {
+  phase2Probe.value = [
+    `保活可用=${isKeepAliveAvailable() ? '是' : '否'}`,
+    `开关=${isKeepAliveEnabled() ? '开' : '关'}`,
+    `运行中=${isKeepAliveRunning() ? '是' : '否'}`,
+    `壳WS=${getKeepAliveWsState()}`,
+    `电池优化已豁免=${isIgnoringBatteryOptimizations() ? '是' : '否'}`,
+  ].join(' / ');
+}
+
+function onProbeNotification() {
+  if (!isKeepAliveAvailable()) {
+    phase2Probe.value = '通知权限申请仅支持 Android 端';
+    return;
+  }
+  if (notificationProbeTimer != null) {
+    clearInterval(notificationProbeTimer);
+    notificationProbeTimer = null;
+  }
+  const before = getNotificationPermissionState();
+  requestPostNotifications();
+  const beganAt = Date.now();
+  const render = (state: number) => {
+    phase2Probe.value = `通知权限：请求前=${notificationStateLabel(before)}，当前=${notificationStateLabel(state)}（state=${state}）`;
+  };
+  render(getNotificationPermissionState());
+  notificationProbeTimer = setInterval(() => {
+    const state = getNotificationPermissionState();
+    render(state);
+    if (state === 2 || state === 3 || Date.now() - beganAt >= 60000) {
+      if (notificationProbeTimer != null) {
+        clearInterval(notificationProbeTimer);
+        notificationProbeTimer = null;
+      }
+    }
+  }, 500);
+}
+
+function onProbeWavRec() {
+  const state = nativeGetState();
+  phase2Probe.value = `uts-wavrec 连接态：${state}（0=未连接 / 1=连接中 / 2=已连接）`;
+}
+
+onUnmounted(() => {
+  if (notificationProbeTimer != null) {
+    clearInterval(notificationProbeTimer);
+    notificationProbeTimer = null;
+  }
+});
 </script>
 
 <style lang="scss">

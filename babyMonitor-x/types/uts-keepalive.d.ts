@@ -40,4 +40,24 @@ declare module '@/uni_modules/uts-keepalive' {
    * 不走宽限：壳未真正连上前如实返回 0（notify.ts 让权判定 fail-safe）。
    */
   export function getWsState(): number;
+  /** 是否已豁免电池优化（API 23+；查询失败按未豁免返回） */
+  export function isIgnoringBatteryOptimizations(): boolean;
+  /** 弹系统「忽略电池优化」确认框；已豁免时系统直接返回 */
+  export function requestIgnoreBatteryOptimizations(): boolean;
+  /** 跳转当前厂商的自启动管理页，失败回退应用详情页 */
+  export function openAutoStartSettings(): void;
+  /** 把主任务退到后台（返回键拦截用，不销毁 Activity） */
+  export function moveTaskToBack(): boolean;
+  /**
+   * Android 13+ POST_NOTIFICATIONS 运行时权限状态：
+   * 0=未请求/未确定 / 1=请求中 / 2=已授权 / 3=已拒绝或失败（Android < 33 恒为 2）
+   */
+  export function getNotificationPermissionState(): number;
+  /** 发起 POST_NOTIFICATIONS 运行时权限申请（异步，结果轮询 getNotificationPermissionState） */
+  export function requestPostNotifications(): void;
+  /**
+   * 本地哭声通知：复用 baby_cry_alert_v2 原生渠道；
+   * cover=true 覆盖上一条，false 堆叠；debugSeq >= 0 时使用调试通知槽位
+   */
+  export function notifyCryLocal(title: string, content: string, cover: boolean, debugSeq: number): void;
 }

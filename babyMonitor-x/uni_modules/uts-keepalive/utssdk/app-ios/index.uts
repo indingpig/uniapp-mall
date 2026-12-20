@@ -41,3 +41,34 @@ export function getWsState() : number {
   // 空实现：iOS 无原生壳连接，恒为断开态
   return 0;
 }
+
+/* ---- 主进程原生能力兼容空桩（业务层可无条件调用，仅 Android 真实现） ---- */
+
+export function isIgnoringBatteryOptimizations() : boolean {
+  return false;
+}
+
+export function requestIgnoreBatteryOptimizations() : boolean {
+  return false;
+}
+
+export function openAutoStartSettings() {
+  // 空实现：iOS 无厂商自启动管理页
+}
+
+export function moveTaskToBack() : boolean {
+  return false;
+}
+
+export function getNotificationPermissionState() : number {
+  // 空实现：状态口径同 Android（0=未请求），iOS 无 POST_NOTIFICATIONS 运行时权限
+  return 0;
+}
+
+export function requestPostNotifications() {
+  // 空实现：iOS 通知权限由系统首次请求自动弹窗处理
+}
+
+export function notifyCryLocal(title : string, content : string, cover : boolean, debugSeq : number) {
+  // 空实现：本地哭声通知当前仅 Android 由 uts-keepalive 原生渠道实现
+}

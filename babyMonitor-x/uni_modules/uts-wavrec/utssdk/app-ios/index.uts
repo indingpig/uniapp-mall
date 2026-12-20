@@ -44,3 +44,8 @@ export function getProgress() : number {
 export function closeWs() {
   // 空实现
 }
+
+export function saveWavBase64(_name : string, _base64 : string) : string {
+  // 空实现：iOS 尚无本地采集/保存实现
+  return '';
+}

@@ -83,7 +83,7 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 - lint 方案：`@uni-helper/eslint-config` 当前不解析 `.uvue`，本工程暂不接 ESLint；以 HBuilderX 编译 + `tsc --noEmit`（纯 TS 层）+ 单测作为守卫，Phase 3 样式底座落地后再评估
 - UTS 类型壳：已迁入 `types/*.d.ts`（uts-keepalive / uts-wavrec / uts-hms-push / bin-bluetooth；顶层不加 `export`，保持 `declare module` 环境声明），与 `uni_modules` 源码同步维护
 - UTS 本地编译 classpath：`libVapor` 不含 okhttp/okio 与 HMS 依赖，本地自查前把**与云基座同版本**的 jar/aar 放进 `.uts-compile-libs/<pluginId>/`（已 gitignore，勿提交）。uni-app x 基座内置依赖（HBuilderX 4.23+）：`com.squareup.okhttp3:okhttp:3.12.12` + `okio:1.15.0`（Java 版，`response.code()` 是方法，不是 Kotlin 属性）；HMS 三个 aar：push/base/opendevice
-- 单测基线：已覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`family.ts` 解析与脱敏、`storage` 空键归一与 `server.ts` 环境变量缺省（26 条）；`firmwarePush.ts` 分片/取消状态机待 Phase 2 迁入后补
+- 单测基线：已覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`family.ts` 解析与脱敏、`storage` 空键归一、`server.ts` 环境变量缺省与 `firmwarePush.ts` 协议状态机（probeDevice 200/401/404/断网、Range 分段/取消、32KB 分片/中途取消与失败 abort）（35 条）
 
 ---
 
@@ -126,21 +126,25 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
   - `uni.scanCode` 在 uni-app x 为内置实现（camera/MLKit 自动带入），无需 `uni-barcode-scanning` 模块，仅需 `CAMERA` 权限
   - 根目录 `AndroidManifest.xml` 已声明 `uses-feature android.hardware.bluetooth_le` 与 `application android:usesCleartextTraffic="true"`（放行局域网明文 `http/ws`：联调 server、LAN 直推 OTA、采集音频流）
   - 探针页 `pages/home/index.uvue` 已挂 `scanWifiQr` / `getConnectedSsid` 入口，保持 `utils/wifi.ts` 与 `uni.scanCode` 在依赖图内（防自定义基座按引用树摇裁掉扫码能力）
-- [ ] **全量替换条件编译宏**：按 Phase 1 扫描基线清扫全仓 `#ifdef APP-PLUS`（横跨 `keepalive.ts`、`notify.ts`、`hmsPush.ts`、`nativeWavRec.ts`、`saveWav.ts`、`wavStream.ts`、`useBatteryWhitelistPrompt.ts` 及页面文件），按语义改为 `APP-ANDROID` 或 `APP`
-- [ ] **清空 4 个文件中的 `plus.*` 调用并沉入 UTS**（注意 Vapor `lang="ts"` 不能直调 `UTSAndroid`，原生调用须全部经 `utssdk` 导出，并同步更新 `types/*.d.ts`）：
-  - `utils/keepalive.ts`：将 `PowerManager` / `Intent` / `Settings` / `Uri` / `Build`（电池优化白名单、自启跳转、`moveTaskToBack`）迁入 `uts-keepalive`
-  - `utils/notify.ts`：Android 13+ `POST_NOTIFICATIONS` 运行时授权通过 `uts-keepalive` 导出的 `UTSAndroid.requestSystemPermission` 封装调用；**定案统一复用 `uts-keepalive` 的原生 `NotificationManager`（`baby_cry_alert_v2` 通道）发本地哭声通知**，不引入 `uni-push 2.0`
-  - `utils/saveWav.ts`：移除 `plus.android` / `plus.io`，原生直写迁入 `uts-wavrec`
-  - `utils/wavStream.ts`：废弃旧 JS 桥流式写路，统一走 `uts-wavrec` 原生收流写盘
+- [x] **Phase 2 下半程业务层接线（本地 type-check / 单测 / check-uts 通过，真机待验）**：
+  - `utils/keepalive.ts` / `utils/notify.ts` 替换为真实实现：电池优化查询与申请、厂商自启动页、`moveTaskToBack`、通知权限全轮询状态机、本地哭声通知（复用 `baby_cry_alert_v2` 原生渠道；系统设置引导暂用 `uni.showModal`）
+  - 迁入 `utils/hmsPush.ts`、`utils/nativeWavRec.ts`、`utils/saveWav.ts`、`utils/firmwarePush.ts`、`utils/audioData.ts`、`utils/bleEnv.ts`、`hooks/useBLE.ts`、`hooks/useBackToBackground.ts`；新工程不迁 `wavStream.ts`；WEB 端 BLE 暂走 `mock/ble-adapter.ts` 模拟器
+  - `App.uvue` 接 `syncHmsPushToken()` 与保活退后台；首页新增 Phase 2 原生能力探针；新增 `tests/firmwarePush.test.ts`（9 条）
+- [ ] **全量替换条件编译宏**：当前已迁入的业务封装层与 hooks 已改为 `APP-ANDROID` / `APP` / `WEB`，无 `APP-PLUS` / `H5` 宏残留；`useBatteryWhitelistPrompt.ts` 与 Phase 4/5 页面迁移时继续按新宏收口（旧版 `../uniapp/` 冻结不改）
+- [x] **清空 `plus.*` 调用并沉入 UTS**（Vapor `.ts`/`.uvue` 不出现 `plus.*` 或直调 `UTSAndroid`，原生调用全部经 `utssdk` 导出并同步 `types/*.d.ts`）：
+  - `utils/keepalive.ts`：电池优化白名单、自启跳转、`moveTaskToBack`、通知权限与本地通知全部改走 `uts-keepalive` 导出
+  - `utils/notify.ts`：Android 13+ `POST_NOTIFICATIONS` 经 `uts-keepalive` 的全轮询状态机申请；本地通知统一复用 `uts-keepalive` 原生 `NotificationManager`（`baby_cry_alert_v2` 通道），不引入 `uni-push 2.0`
+  - `utils/saveWav.ts`：改走 `uts-wavrec.saveWavBase64` 原生直写；WEB 保留浏览器下载
+  - `utils/wavStream.ts`：新工程不再迁入，采集统一走 `uts-wavrec` 原生收流写盘
 - [ ] **适配 4 个 `uni_modules` UTS 插件**（本地适配与编译自查已完成：okhttp 命名空间改标准 `okhttp3.*`/`okio.*`、`response!.code()` 保留带括号方法调用（uni-app x 内置 OkHttp 3.12.12 为 Java 版）、`package.json` 补 `uni-app-x` 声明、`types/*.d.ts` 已迁入；4 插件本地 kotlinc 均通过，待云端基座与真机验证）：
-  - `uts-keepalive`：将 `dc.squareup.okhttp3.*` 改为标准 `okhttp3.*`（云基座内置 `com.squareup.okhttp3:okhttp:3.12.12`，切勿在 `config.json` 重复声明依赖）；OkHttp 版本已核对为 3.12.12（Java 版），`response!.code()` 带括号调用；补齐 `package.json` 的 `uni-app-x` 声明；保留 Service/Receiver 显式引用防 tree-shake；`:keepalive` 独立进程已改为 Service 缓存 ApplicationContext + 透传 `this` 落盘（WS 回调不再依赖 `UTSAndroid.getAppContext()`），待真机验证
-  - `uts-wavrec`：将 `dc.squareup.okhttp3.*` / `dc.squareup.okio.ByteString` 改为 `okhttp3.*` / `okio.ByteString`；补齐 `uni-app-x` 声明
-  - `uts-hms-push`：补齐 `uni-app-x` 声明；本插件通过 `AndroidManifest.xml` 的 `<meta-data android:name="com.huawei.hms.client.appid">` 注入公开 AppID（**不依赖 `agconnect-services.json`**）。**注意**：AGC 强绑定 `AppID + 包名 + 签名 SHA-256`，开发期使用临时包名无法拿到真实 Token——本阶段仅验证编译通过与失败/非华为机静默降级，真实 Token 上报与离线收推后置至 Phase 6 切回正式包名与签名后验证
-  - `bin-bluetooth`：核对插件市场最新蒸汽模式兼容版本（当前 `package.json` 已声明 `uni-app-x`），重点实测 `@UTSJS.keepAlive` 持续回调与 `hooks/useBLE.ts` 完整配网扫描/连接/订阅链路
+  - `uts-keepalive`：将 `dc.squareup.okhttp3.*` 改为标准 `okhttp3.*`（云基座内置 `com.squareup.okhttp3:okhttp:3.12.12`，切勿在 `config.json` 重复声明依赖）；OkHttp 版本已核对为 3.12.12（Java 版），`response!.code()` 带括号调用；补齐 `package.json` 的 `uni-app-x` 声明；保留 Service/Receiver 显式引用防 tree-shake；`:keepalive` 独立进程已改为 Service 缓存 ApplicationContext + 透传 `this` 落盘（WS 回调不再依赖 `UTSAndroid.getAppContext()`）；新增导出 `isIgnoringBatteryOptimizations` / `requestIgnoreBatteryOptimizations` / `openAutoStartSettings` / `moveTaskToBack` / `requestPostNotifications` / `getNotificationPermissionState` / `notifyCryLocal` 与 iOS 空桩，业务层已接线；待真机验证
+  - `uts-wavrec`：将 `dc.squareup.okhttp3.*` / `dc.squareup.okio.ByteString` 改为 `okhttp3.*` / `okio.ByteString`；补齐 `uni-app-x` 声明；新增 `saveWavBase64` 原生直写与 iOS 空桩，`utils/saveWav.ts` 已切换；待真机验证
+  - `uts-hms-push`：补齐 `uni-app-x` 声明；业务层 `utils/hmsPush.ts` 已迁入并在 `App.uvue` 冷启接 `syncHmsPushToken()`；本插件通过 `AndroidManifest.xml` 的 `<meta-data android:name="com.huawei.hms.client.appid">` 注入公开 AppID（**不依赖 `agconnect-services.json`**）。**注意**：AGC 强绑定 `AppID + 包名 + 签名 SHA-256`，开发期使用临时包名无法拿到真实 Token——本阶段仅验证编译通过与失败/非华为机静默降级，真实 Token 上报与离线收推后置至 Phase 6 切回正式包名与签名后验证
+  - `bin-bluetooth`：核对插件市场最新蒸汽模式兼容版本（当前 `package.json` 已声明 `uni-app-x`），`hooks/useBLE.ts` / `utils/bleEnv.ts` 已迁入（WEB 暂走 `mock/ble-adapter.ts` 模拟器），重点实测 `@UTSJS.keepAlive` 持续回调与完整配网扫描/连接/订阅链路
 - [ ] **扩展与权限/二进制网络 API 核对**：
-  - `utils/notify.ts` / `pairing`：真机验收 `uni.getAppAuthorizeSetting` 与 `uni.openAppAuthorizeSetting`
+  - `utils/notify.ts` / `pairing`：真机验收 `uni.getAppAuthorizeSetting` 与 `uni.openAppAuthorizeSetting`（`notify.ts` 已迁入并改用 uts-keepalive 原生权限/通知，待真机验收）
   - `utils/wifi.ts`：`uni.getConnectedWifi` 按需引入 `uni-wifi`（或静默降级留空）；真机实测 `uni.scanCode` 扫 Wi-Fi 二维码
-  - `utils/firmwarePush.ts`（局域网直推 OTA）：真机实测 `uni.request` 双向 `ArrayBuffer`（`responseType: 'arraybuffer'` Range 下载 + `POST data: ArrayBuffer` 32KB 分片推送）
+  - `utils/firmwarePush.ts`（局域网直推 OTA）：协议状态机已由 `tests/firmwarePush.test.ts` 本地 mock 覆盖（probe/Range 分段/32KB 分片/取消与失败 abort）；真机实测 `uni.request` 双向 `ArrayBuffer` 待做
 - [ ] 制作 uni-app x 自定义调试基座，真机实测 **BLE 配网、保活+息屏 WS 通知、WAV 录制、LAN OTA 二进制收发** 4 条核心链路
 
 ### Phase 3：样式底座、视觉资产、6 个公共组件与 Go/No-Go 探针（5～7 晚）

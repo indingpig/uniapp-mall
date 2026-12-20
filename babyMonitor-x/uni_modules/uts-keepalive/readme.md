@@ -8,6 +8,7 @@
 - `stop()`：停止服务并释放 WakeLock（同时关掉开机自启门控）
 - `heartbeat()`：JS 活性上报。**停止上报超过 90s，常驻通知会自行改写为「监护已中断」**——防「服务还在、通知还在、实际没在监护」的假象
 - `isRunning()`：服务运行标记（服务被系统强杀后不会自动回落）
+- 主进程原生能力导出（业务层 `utils/keepalive.ts` 封装，iOS 为空桩）：`isIgnoringBatteryOptimizations()` / `requestIgnoreBatteryOptimizations()`（电池优化白名单）、`openAutoStartSettings()`（厂商自启动页 + 应用详情兜底）、`moveTaskToBack()`（返回键退后台）、`requestPostNotifications()` / `getNotificationPermissionState()`（Android 13+ `POST_NOTIFICATIONS` 全轮询状态机）、`notifyCryLocal(title, content, cover, debugSeq)`（复用 `baby_cry_alert_v2` 原生渠道的本地哭声通知）
 
 ## 集成要点
 

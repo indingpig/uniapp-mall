@@ -7,11 +7,27 @@ const store = new Map<string, unknown>();
 let getError: Error | null = null;
 let setError: Error | null = null;
 
+interface RequestOptions {
+  url: string;
+  method?: string;
+  data?: unknown;
+  header?: Record<string, string>;
+  timeout?: number;
+  responseType?: string;
+  success?: (res: { statusCode: number; data?: unknown }) => void;
+  fail?: (err: { errMsg: string }) => void;
+  complete?: () => void;
+}
+
+type RequestHandler = (options: RequestOptions) => void;
+let requestHandler: RequestHandler | null = null;
+
 export const uniMock = {
   reset() {
     store.clear();
     getError = null;
     setError = null;
+    requestHandler = null;
   },
   failGet(err: Error | null) {
     getError = err;
@@ -24,6 +40,10 @@ export const uniMock = {
   },
   peek(key: string) {
     return store.get(key);
+  },
+  /** 注入 uni.request 的响应逻辑（测试内按 url/header 决定 success/fail） */
+  handleRequest(handler: RequestHandler) {
+    requestHandler = handler;
   },
 };
 
@@ -47,4 +67,11 @@ export const uniMock = {
   },
   showToast() {},
   reLaunch() {},
+  request(options: RequestOptions) {
+    if (requestHandler) {
+      requestHandler(options);
+      return;
+    }
+    options.fail?.({ errMsg: 'request:fail mock handler not configured' });
+  },
 };

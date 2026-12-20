@@ -16,6 +16,8 @@
  *   （done/8s 兜底超时/断连都会生成结果，结构见 WavRecResult）
  * - getProgress(): 已落盘样本数（页面 200ms 计时器轮询显示秒数）
  * - closeWs(): 关连接（录制中先按已落盘数据收尾）
+ * - saveWavBase64(name, base64): 原生直写完整 WAV 字节（替代旧版 5+ Runtime
+ *   写盘）；成功返回「绝对路径 (字节数)」，失败返回空串
  *
  * 解决的问题（2026-11-24 定位）：uni.connectSocket 的二进制消息要过
  * Java→JNI→JS 引擎三重边界，App 端消费 32KB/s 音频流跟不上，TCP 背压

@@ -12,5 +12,9 @@ App 端消费 32KB/s 音频流跟不上，TCP 背压顶回板子造成丢样（2
 2048B 二进制帧，回执 `{"cmd":"done","samples":N,"lost":bool}`。OkHttp 按帧
 类型分发回调，文本/音频天然无歧义。
 
+另导出 `saveWavBase64(name, base64)`：把 JS 侧组好的完整 WAV 字节直接写入
+`<外部私有>/files/BabyCry`（替代旧版 `saveWav.ts` 的 5+ Runtime 写盘，EMUI 上
+不再有 Blob 静默 0 字节问题）；iOS 空桩返回空串。
+
 业务侧统一走 `utils/nativeWavRec.ts` 封装（APP-ANDROID 条件编译）；
 `utils/wavStream.ts`（JS 流式写盘）是其失败后的回退，再往下是内存累积路径。

@@ -84,6 +84,7 @@
 import Service from 'android.app.Service';
 import Intent from 'android.content.Intent';
 import Context from 'android.content.Context';
+import Settings from 'android.provider.Settings';
 import IBinder from 'android.os.IBinder';
 import Build from 'android.os.Build';
 import ActivityManager from 'android.app.ActivityManager';
@@ -165,6 +166,17 @@ const ALERT_TEXT_FRESH = '检测到哭声，点开看看宝宝的状态';
 /* 调试连发堆叠：独立通知 ID 槽位（[调试 #N] 标题与 /debug 压测对齐） */
 const ALERT_DEBUG_BASE_ID : Int = 2000;
 const ALERT_DEBUG_ID_SLOTS : Int = 50;
+/* 本地通知权限状态机（getNotificationPermissionState 返回口径）：数字常量一律 let */
+let PERMISSION_STATE_IDLE : Int = 0;
+let PERMISSION_STATE_REQUESTING : Int = 1;
+let PERMISSION_STATE_GRANTED : Int = 2;
+let PERMISSION_STATE_DENIED : Int = 3;
+const POST_NOTIFICATIONS_PERMISSION = 'android.permission.POST_NOTIFICATIONS';
+let notificationPermissionState : Int = PERMISSION_STATE_IDLE;
+/* 无 debugSeq 的 debug 堆叠通知槽位（cover=false） */
+let LOCAL_STACK_BASE_ID : Int = 3000;
+let LOCAL_STACK_ID_SLOTS : Int = 50;
+let localStackSeq : Int = 0;
 
 /* SharedPreferences：跨进程存活，Service 被 START_STICKY 重建后仍能读到配置。
    仅 :keepalive 进程独占读写（MODE_MULTI_PROCESS 已废弃，跨进程读写命中旧缓存）；
@@ -586,22 +598,8 @@ function buildPersistentNotification(ctx : Context, state : string) : Notificati
   return builder.build();
 }
 
-/**
- * 哭声告警通知（ID 1002 / 调试堆叠 2000+#N）：HIGH 级横幅长震动，点开回 App。
- * debugSeq >= 0 时标题带 [调试 #N]（与 notify.ts 的 [调试 #N] 宝宝哭了 对齐）；
- * durationSec >= 60 时文案带上持续时长（刚哭起时避免「已持续 0 分钟」的生硬文案）。
- */
-function buildAlertNotification(ctx : Context, durationSec : Int, debugSeq : Int) : Notification {
-  const minutes = durationSec / 60;
-  let text = ALERT_TEXT_FRESH;
-  if (minutes >= 1) {
-    text = `宝宝哭了（已持续 ${minutes} 分钟）`;
-  }
-  let title = ALERT_TITLE;
-  if (debugSeq >= 0) {
-    title = `[调试 #${debugSeq}] ${ALERT_TITLE}`;
-  }
-
+/** 构建告警样式通知（HIGH 级横幅长震动，点开回 App）；ID/覆盖语义由调用方决定 */
+function buildAlertNotificationWithText(ctx : Context, title : string, text : string) : Notification {
   let builder : Notification.Builder;
   if (Build.VERSION.SDK_INT >= 26) {
     builder = new Notification.Builder(ctx, ALERT_CHANNEL_ID);
@@ -618,6 +616,24 @@ function buildAlertNotification(ctx : Context, durationSec : Int, debugSeq : Int
   builder.setContentIntent(buildContentIntent(ctx, 1));
   builder.setAutoCancel(true);
   return builder.build();
+}
+
+/**
+ * 哭声告警通知（ID 1002 / 调试堆叠 2000+#N）：HIGH 级横幅长震动，点开回 App。
+ * debugSeq >= 0 时标题带 [调试 #N]（与 notify.ts 的 [调试 #N] 宝宝哭了 对齐）；
+ * durationSec >= 60 时文案带上持续时长（刚哭起时避免「已持续 0 分钟」的生硬文案）。
+ */
+function buildAlertNotification(ctx : Context, durationSec : Int, debugSeq : Int) : Notification {
+  const minutes = durationSec / 60;
+  let text = ALERT_TEXT_FRESH;
+  if (minutes >= 1) {
+    text = `宝宝哭了（已持续 ${minutes} 分钟）`;
+  }
+  let title = ALERT_TITLE;
+  if (debugSeq >= 0) {
+    title = `[调试 #${debugSeq}] ${ALERT_TITLE}`;
+  }
+  return buildAlertNotificationWithText(ctx, title, text);
 }
 
 /**
@@ -1739,4 +1755,246 @@ export function getWsState() : number {
     return 0;
   }
   return state!.wsState.toInt();
+}
+
+/* ------------------------------------------------------------------ */
+/* 主进程原生能力：电池优化 / 自启动 / 退后台 / 通知权限 / 本地通知      */
+/* 这些导出只在主进程由 JS 调用；:keepalive 进程内仍只用 Service 自身 Context */
+/* ------------------------------------------------------------------ */
+
+/** 从当前 Activity 或带 NEW_TASK 的 AppContext 启动系统页面 */
+function startSettingsActivity(ctx : Context, intent : Intent) : boolean {
+  try {
+    const activity = UTSAndroid.getUniActivity();
+    if (activity != null) {
+      activity.startActivity(intent);
+    }
+    else {
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+      ctx.startActivity(intent);
+    }
+    return true;
+  }
+  catch (e) {
+    console.log('[keepalive] 启动系统设置页面失败:', e);
+    return false;
+  }
+}
+
+/** 是否已豁免电池优化（API 23+）。查询失败按未豁免返回（fail-safe） */
+export function isIgnoringBatteryOptimizations() : boolean {
+  if (Build.VERSION.SDK_INT < 23) {
+    return false;
+  }
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    return false;
+  }
+  try {
+    const pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager;
+    return pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+  }
+  catch (e) {
+    console.log('[keepalive] 电池优化状态查询失败（按未豁免处理）:', e);
+    return false;
+  }
+}
+
+/** 弹系统「忽略电池优化」确认框；已豁免时系统直接返回 */
+export function requestIgnoreBatteryOptimizations() : boolean {
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    return false;
+  }
+  try {
+    const intent = new Intent();
+    intent.setAction(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+    intent.setData(Uri.parse('package:' + ctx.getPackageName()));
+    return startSettingsActivity(ctx, intent);
+  }
+  catch (e) {
+    console.log('[keepalive] 发起电池优化白名单申请失败:', e);
+    return false;
+  }
+}
+
+/** 兜底：应用详情页（用户可从电池/自启动入口自行寻找） */
+function openAppDetailsSettings(ctx : Context) : boolean {
+  try {
+    const intent = new Intent();
+    intent.setAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+    intent.setData(Uri.parse('package:' + ctx.getPackageName()));
+    return startSettingsActivity(ctx, intent);
+  }
+  catch (e) {
+    console.log('[keepalive] 打开应用详情页失败:', e);
+    return false;
+  }
+}
+
+function tryOpenAutoStartTarget(ctx : Context, pkg : string, cls : string) : boolean {
+  try {
+    const intent = new Intent();
+    intent.setClassName(pkg, cls);
+    return startSettingsActivity(ctx, intent);
+  }
+  catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 跳转当前厂商的自启动管理页（厂商列表保持不变），全部失败回退应用详情页。
+ * 厂商 ROM 组件名会漂移，这里的失败均静默尝试下一个。
+ */
+export function openAutoStartSettings() {
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    return;
+  }
+  let brand = '';
+  try {
+    brand = Build.MANUFACTURER.toLowerCase();
+  }
+  catch (e) { /* 取不到厂商名走应用详情兜底 */ }
+  let jumped = false;
+  if (brand == 'xiaomi') {
+    jumped = tryOpenAutoStartTarget(ctx, 'com.miui.securitycenter', 'com.miui.permcenter.autostart.AutoStartManagementActivity');
+  }
+  else if (brand == 'huawei') {
+    jumped = tryOpenAutoStartTarget(ctx, 'com.huawei.systemmanager', 'com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity');
+    if (!jumped) {
+      jumped = tryOpenAutoStartTarget(ctx, 'com.huawei.systemmanager', 'com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity');
+    }
+  }
+  else if (brand == 'honor') {
+    jumped = tryOpenAutoStartTarget(ctx, 'com.hihonor.systemmanager', 'com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity');
+  }
+  else if (brand == 'oppo') {
+    jumped = tryOpenAutoStartTarget(ctx, 'com.coloros.safecenter', 'com.coloros.safecenter.permission.startup.StartupAppListActivity');
+    if (!jumped) {
+      jumped = tryOpenAutoStartTarget(ctx, 'com.oppo.safe', 'com.oppo.safe.permission.startup.StartupAppListActivity');
+    }
+    if (!jumped) {
+      jumped = tryOpenAutoStartTarget(ctx, 'com.coloros.oppoguardelf', 'com.coloros.oppoguardelf.permission.startup.StartupAppListActivity');
+    }
+  }
+  else if (brand == 'oneplus') {
+    jumped = tryOpenAutoStartTarget(ctx, 'com.coloros.safecenter', 'com.coloros.safecenter.permission.startup.StartupAppListActivity');
+  }
+  else if (brand == 'vivo') {
+    jumped = tryOpenAutoStartTarget(ctx, 'com.vivo.permissionmanager', 'com.vivo.permissionmanager.activity.BgStartUpManagerActivity');
+    if (!jumped) {
+      jumped = tryOpenAutoStartTarget(ctx, 'com.iqoo.secure', 'com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity');
+    }
+  }
+  if (!jumped) {
+    openAppDetailsSettings(ctx);
+  }
+}
+
+/** 把主任务退到后台（返回键拦截用；不销毁 Activity，保住前台服务与原生 WS） */
+export function moveTaskToBack() : boolean {
+  const activity = UTSAndroid.getUniActivity();
+  if (activity == null) {
+    return false;
+  }
+  try {
+    return activity.moveTaskToBack(true);
+  }
+  catch (e) {
+    console.log('[keepalive] moveTaskToBack 失败:', e);
+    return false;
+  }
+}
+
+/**
+ * 通知运行时权限（Android 13+ POST_NOTIFICATIONS）：
+ * 0=未请求/未确定 1=请求中 2=已授权 3=已拒绝/失败；Android < 33 恒为 2。
+ */
+export function getNotificationPermissionState() : number {
+  if (Build.VERSION.SDK_INT < 33) {
+    return PERMISSION_STATE_GRANTED;
+  }
+  const activity = UTSAndroid.getUniActivity();
+  if (activity == null) {
+    return notificationPermissionState;
+  }
+  try {
+    const perms : string[] = [POST_NOTIFICATIONS_PERMISSION];
+    if (UTSAndroid.checkSystemPermissionGranted(activity, perms)) {
+      notificationPermissionState = PERMISSION_STATE_GRANTED;
+    }
+    else if (notificationPermissionState == PERMISSION_STATE_GRANTED) {
+      notificationPermissionState = PERMISSION_STATE_IDLE;
+    }
+  }
+  catch (e) { /* 查询失败保持现状 */ }
+  return notificationPermissionState;
+}
+
+/** 发起 POST_NOTIFICATIONS 运行时授权弹窗（异步结果轮询 getNotificationPermissionState） */
+export function requestPostNotifications() {
+  if (Build.VERSION.SDK_INT < 33) {
+    notificationPermissionState = PERMISSION_STATE_GRANTED;
+    return;
+  }
+  if (notificationPermissionState == PERMISSION_STATE_REQUESTING) {
+    return;
+  }
+  const activity = UTSAndroid.getUniActivity();
+  if (activity == null) {
+    notificationPermissionState = PERMISSION_STATE_DENIED;
+    return;
+  }
+  try {
+    const perms : string[] = [POST_NOTIFICATIONS_PERMISSION];
+    if (UTSAndroid.checkSystemPermissionGranted(activity, perms)) {
+      notificationPermissionState = PERMISSION_STATE_GRANTED;
+      return;
+    }
+    notificationPermissionState = PERMISSION_STATE_REQUESTING;
+    UTSAndroid.requestSystemPermission(activity, perms, (_allRight : boolean, _grantedList : string[]) => {
+      notificationPermissionState = _allRight ? PERMISSION_STATE_GRANTED : PERMISSION_STATE_DENIED;
+    }, (_doNotAskAgain : boolean, _grantedList : string[]) => {
+      notificationPermissionState = PERMISSION_STATE_DENIED;
+    });
+  }
+  catch (e) {
+    notificationPermissionState = PERMISSION_STATE_DENIED;
+    console.log('[keepalive] 申请通知权限失败:', e);
+  }
+}
+
+/**
+ * 本地哭声通知（主进程也直接可用，不依赖前台服务存活）：
+ * 复用 baby_cry_alert_v2 原渠道；cover=true 覆盖 ALERT_NOTIFICATION_ID，false 堆叠。
+ * debugSeq >= 0 时优先使用调试槽位（与原生壳告警堆叠口径一致）。
+ */
+export function notifyCryLocal(title : string, content : string, cover : boolean, debugSeq : number) {
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    return;
+  }
+  try {
+    ensureNotificationChannels(ctx);
+    const manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager;
+    const t = title.length > 0 ? title : ALERT_TITLE;
+    const c = content.length > 0 ? content : ALERT_TEXT_FRESH;
+    let nid = ALERT_NOTIFICATION_ID;
+    if (!cover) {
+      const seq = debugSeq.toInt();
+      if (seq >= 0) {
+        nid = ALERT_DEBUG_BASE_ID + seq % ALERT_DEBUG_ID_SLOTS;
+      }
+      else {
+        nid = LOCAL_STACK_BASE_ID + localStackSeq % LOCAL_STACK_ID_SLOTS;
+        localStackSeq = (localStackSeq + 1) % LOCAL_STACK_ID_SLOTS;
+      }
+    }
+    manager.notify(nid, buildAlertNotificationWithText(ctx, t, c));
+  }
+  catch (e) {
+    console.log('[keepalive] 本地哭声通知失败:', e);
+  }
 }

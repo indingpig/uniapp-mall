@@ -15,6 +15,14 @@
  * - setDebugMode(enabled)：本机调试模式同步（放行前台通知与 60s 节流）
  * - getWsState()：原生 WS 连接态 0=断开 / 1=连接中 / 2=已连接 / 3=凭据失效
  *   （跨进程只读，不走宽限：壳未真正连上前如实返回 0，notify 让权 fail-safe）
+ * - isIgnoringBatteryOptimizations()：电池优化白名单状态查询（失败按未豁免）
+ * - requestIgnoreBatteryOptimizations()：系统「忽略电池优化」确认框
+ * - openAutoStartSettings()：厂商自启动管理页（失败回退应用详情页）
+ * - moveTaskToBack()：主任务退后台（返回键拦截用，不销毁 Activity）
+ * - getNotificationPermissionState() / requestPostNotifications()：Android 13+
+ *   POST_NOTIFICATIONS 全轮询状态机（0=未请求/未确定 1=请求中 2=已授权 3=已拒绝）
+ * - notifyCryLocal(title, content, cover, debugSeq)：本地哭声通知（复用
+ *   baby_cry_alert_v2 渠道；cover=true 覆盖，false 堆叠；debugSeq>=0 用调试槽位）
  *
  * Android 实现（utssdk/app-android/）：
  * - `:keepalive` 独立轻进程（2026-12-03 方案-uts-keepalive独立进程与防杀优化.md）：

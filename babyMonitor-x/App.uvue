@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { isKeepAliveEnabled, setKeepAliveForeground, startKeepAlive, syncKeepAliveConfig } from '@/utils/keepalive';
+import { isKeepAliveEnabled, moveTaskToBack, setKeepAliveForeground, startKeepAlive, syncKeepAliveConfig } from '@/utils/keepalive';
+import { syncHmsPushToken } from '@/utils/hmsPush';
 import { setAppForeground } from '@/utils/notify';
 import { hasLocalPairing } from '@/utils/storage';
 
@@ -11,11 +12,11 @@ onLaunch(() => {
   console.warn('App Launch');
   // 冷启先把前台态同步给原生壳：防止壳 WS 的 init(status='crying') 补响抢在 onShow 之前到达
   setKeepAliveForeground(true);
-  // 后台保活（Android 前台服务）：开关打开且已配对时随启动拉起（Phase 1 为空桩）
+  // 后台保活（Android 前台服务）：开关打开且已配对时随启动拉起
   if (isKeepAliveEnabled() && hasLocalPairing())
     startKeepAlive();
-  // Phase 2 接线占位：原 App.vue 的 syncHmsPushToken() 冷启同步 HMS 离线推送 Token
-  // （幂等；非华为机/未登录静默跳过）。待 utils/hmsPush.ts 迁入后在此调用并补充 import
+  // HMS 离线推送 Token 冷启同步（幂等；非华为机/未登录静默跳过）
+  syncHmsPushToken();
 });
 
 // 前后台标记：哭声通知只在后台发（前台由页面内铃声/状态卡承担提醒）
@@ -27,14 +28,20 @@ onAppShow(() => {
 onAppHide(() => {
   setAppForeground(false);
   setKeepAliveForeground(false);
-  // 退后台时顺手同步壳连接配置（Phase 1 为空桩）
+  // 退后台时顺手同步壳连接配置（凭据/推送开关的最终一道收口）
   syncKeepAliveConfig();
 });
 
 // #ifdef APP-ANDROID || APP-HARMONY
-// Phase 2 接线备忘：接入真 keepalive 后，保活开启时这里应调用 moveTaskToBack()
-// 退到后台（保住前台服务与原生 WS），不要再 uni.exit() 退出进程
 onLastPageBackPress(() => {
+  // 保活开启时返回键 = 退到后台（不销毁 Activity，保住前台服务与原生 WS）；
+  // 保活关闭或退后台失败时，按原双击退出逻辑处理
+  if (isKeepAliveEnabled()) {
+    if (moveTaskToBack()) {
+      firstBackTime = 0;
+      return;
+    }
+  }
   if (firstBackTime === 0) {
     uni.showToast({
       title: '再按一次退出应用',

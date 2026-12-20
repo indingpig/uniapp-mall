@@ -45,4 +45,9 @@ declare module '@/uni_modules/uts-wavrec' {
   export function getProgress(): number;
   /** 关闭 WS 连接（录制中调用会先按已落盘数据收尾） */
   export function closeWs(): void;
+  /**
+   * 原生直写完整 WAV 字节：name 文件名，base64 为 buildWav() 产出的完整 WAV；
+   * 成功返回「绝对路径 (字节数)」，失败返回空串（iOS 空桩同样返回空串）
+   */
+  export function saveWavBase64(name: string, base64: string): string;
 }
