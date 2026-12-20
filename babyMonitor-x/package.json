@@ -7,10 +7,14 @@
   "scripts": {
     "preinstall": "npx only-allow pnpm",
     "scan:legacy": "node scripts/scan-legacy.mjs",
-    "test": "node --import tsx --test \"tests/**/*.test.ts\""
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "type-check": "tsc --noEmit"
   },
   "devDependencies": {
+    "@dcloudio/types": "3.4.31",
     "@types/node": "^26.6.12",
-    "tsx": "^4.23.16"
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vue": "3.4.21"
   }
 }

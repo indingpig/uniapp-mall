@@ -70,15 +70,17 @@ node scripts/fake-device.mjs # 无 ESP32 硬件时模拟设备上报状态
 本工程不使用 `vite` / `vue-tsc`（`.uvue` 由 HBuilderX 编译器校验），最小质量守卫如下：
 
 ```bash
-pnpm install              # 仅安装工具链依赖（tsx / @types/node），不影响 HBuilderX 构建
+pnpm install              # 仅安装工具链依赖（typescript / tsx / @dcloudio/types / vue 类型），不影响 HBuilderX 构建
 pnpm run scan:legacy      # 只读扫描 ../uniapp/src，输出迁移基线（追加 --json 输出逐文件明细）
 pnpm test                 # node --test + tsx，运行 tests/**/*.test.ts（支持 tsconfig 的 @/ 别名）
+pnpm run type-check       # tsc --noEmit，校验根目录纯 TS 层（api/ constants/ hooks/ utils/）
 ```
 
-- `tsconfig.json`：仅覆盖 `src/**/*.ts` 与 `tests/**/*.ts`（`main.ts` 入口依赖 `.uvue`/`vue`，交由 HBuilderX 校验），`@/*` 映射 `src/*`
+- **目录约定**：本工程为 HBuilderX 根目录结构，`api/`、`constants/`、`hooks/`、`utils/`、`types/`、`tests/` 均在项目根目录（无 `src/`），`@/*` 与 HBuilderX 一致映射到项目根 `./`
+- `tsconfig.json`：仅覆盖上述根目录的 `.ts` 与 `types/**/*.d.ts`（`main.ts` 入口依赖 `.uvue`/`vue`，交由 HBuilderX 校验）；全局类型由 `types/env.d.ts` 提供 `uni`（`@dcloudio/types`）与 `ImportMetaEnv`（`VITE_API_BASE_URL` / `VITE_WS_URL`）
 - lint 方案：`@uni-helper/eslint-config` 当前不解析 `.uvue`，本工程暂不接 ESLint；以 HBuilderX 编译 + `tsc --noEmit`（纯 TS 层）+ 单测作为守卫，Phase 3 样式底座落地后再评估
-- UTS 类型壳：随插件在 Phase 2 迁入 `src/types/*.d.ts`（顶层不加 `export`，保持 `declare module` 环境声明），与 `uni_modules` 源码同步维护
-- 单测基线：覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`firmwarePush.ts` 分片/取消状态机、`family.ts` 解析与错误码映射（随 Phase 1 平移一并落）
+- UTS 类型壳：随插件在 Phase 2 迁入 `types/*.d.ts`（顶层不加 `export`，保持 `declare module` 环境声明），与 `uni_modules` 源码同步维护
+- 单测基线：覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`firmwarePush.ts` 分片/取消状态机、`family.ts` 解析与错误码映射（随 Phase 1 平移一并落；当前 `tests/smoke.test.ts` 为空仓期冒烟）
 
 ---
 
@@ -99,7 +101,7 @@ pnpm test                 # node --test + tsx，运行 tests/**/*.test.ts（支�
 
 目标：跑通 HTTP + WebSocket 实时状态 + 简化首页，同时把最容易在 Phase 3 返工的 CSS/SCSS/API 不确定性提前在真机验证掉，并生成精确改造基线。
 
-- [x] **编写只读基线扫描脚本**（`scripts/scan-legacy.mjs`，排除注释、区分大小写），输出 `../uniapp/src/` 的精确基线清单：字面 `rpx` 与 `rpx($px)`、CSS `gap:` / `.gap-*` / `list-row` 与 `nav-back-row` mixin、`.sticky-top` 定义与各页使用、无 `flex-row` 的 `.flex` 与 scoped `display: flex`、`#ifdef APP-PLUS`、后代/兄弟/伪元素选择器
+- [x] **编写只读基线扫描脚本**（`scripts/scan-legacy.mjs`，排除注释、区分大小写），输出 `../uniapp/src/` 的精确基线清单：字面 `rpx` 与 `rpx()` 调用、CSS `gap:` / `.gap-*` / `list-row` 与 `nav-back-row` mixin、`.sticky-top` 定义与各页使用、无 `flex-row` 的 `.flex` 与全量 `display: flex`（含 `styles/*.scss`）、`var(--status-bar-height)` 与 `env(safe-area-inset-bottom)`、`#ifdef APP-PLUS`（含组合条件）、后代/兄弟/伪元素选择器
 - [ ] **前移底层真机探针（PoC 页直接实测）**：
   - 验证 `var(--status-bar-height)`、`var(--uni-safe-area-inset-bottom)` / `env(safe-area-inset-bottom)` 及 `calc(...)` 在 Android 蒸汽模式真机的实际表现
   - 验证 `<style lang="scss">` 下的 `@use`、`@mixin` / `@include`、根 `uni.scss` 变量/mixin 自动注入边界以及 `@/` 路径解析是否可用

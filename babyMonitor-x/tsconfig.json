@@ -8,13 +8,21 @@
     "noEmit": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
-    "types": ["node"],
-    "baseUrl": ".",
+    "types": ["node", "@dcloudio/types"],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./*"]
     }
   },
-  // .uvue 页面/组件由 HBuilderX 编译器校验；main.ts 入口依赖 .uvue 与 vue 运行时，不进 tsc
-  "include": ["src/**/*.ts", "tests/**/*.ts"],
-  "exclude": ["src/main.ts", "node_modules", "unpackage"]
+  // 本工程为 HBuilderX 根目录结构（api/、constants/、hooks/、utils/、types/ 均在项目根）
+  // @/ 与 HBuilderX 一致映射到项目根目录；.uvue 由 HBuilderX 编译器校验
+  // main.ts 入口依赖 .uvue 与 vue 运行时，不进 tsc
+  "include": [
+    "api/**/*.ts",
+    "constants/**/*.ts",
+    "hooks/**/*.ts",
+    "utils/**/*.ts",
+    "types/**/*.d.ts",
+    "tests/**/*.ts"
+  ],
+  "exclude": ["main.ts", "node_modules", "unpackage", "uni_modules", "scripts"]
 }
