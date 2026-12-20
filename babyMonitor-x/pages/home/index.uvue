@@ -36,7 +36,19 @@
         <text class="probe-line">家庭身份：{{ roleText }}</text>
       </view>
 
-      <!-- 探针 3：底部安全区 -->
+      <!-- 探针 3：WiFi 扫码（保持 utils/wifi.ts 在依赖图内，防 uni.scanCode 被基座树摇裁掉） -->
+      <view class="probe-panel">
+        <text class="panel-title">WiFi 探针（scanCode / 当前 SSID）</text>
+        <view class="btn" @click="onScanWifi">
+          <text class="btn-text">扫描 WiFi 二维码</text>
+        </view>
+        <view class="btn" @click="onReadSsid">
+          <text class="btn-text">读取当前 WiFi SSID</text>
+        </view>
+        <text v-if="wifiProbe" class="probe-line">{{ wifiProbe }}</text>
+      </view>
+
+      <!-- 探针 4：底部安全区 -->
       <view class="safe-area-probe">
         <text class="probe-line">底部安全区探针（padding-bottom: env(safe-area-inset-bottom)）</text>
       </view>
@@ -49,11 +61,13 @@ import { computed, ref } from 'vue';
 import { authErrorOf, loginByPassword } from '@/api/auth';
 import { useBabyMonitor } from '@/hooks/useBabyMonitor';
 import { applyOwnerAuth, getFamilyOwner, useFamilyRole } from '@/utils/family';
+import { getConnectedSsid, scanWifiQr } from '@/utils/wifi';
 
 const phone = ref('');
 const password = ref('');
 const loggingIn = ref(false);
 const loginMsg = ref('');
+const wifiProbe = ref('');
 
 const routeProbe = ref('(未获取)');
 const platformProbe = ref('unknown');
@@ -120,6 +134,21 @@ async function onLogin() {
   finally {
     loggingIn.value = false;
   }
+}
+
+async function onScanWifi() {
+  const res = await scanWifiQr();
+  if (res.status === 'ok')
+    wifiProbe.value = `扫码成功：SSID=${res.data.ssid}，密码长度=${res.data.password.length}`;
+  else if (res.status === 'invalid')
+    wifiProbe.value = '扫码结果不是 WiFi 二维码';
+  else
+    wifiProbe.value = '扫码取消或不可用';
+}
+
+async function onReadSsid() {
+  const ssid = await getConnectedSsid();
+  wifiProbe.value = `当前 SSID：${ssid || '(空 / 无权限)'}`;
 }
 </script>
 

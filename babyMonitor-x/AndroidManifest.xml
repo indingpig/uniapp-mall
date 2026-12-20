@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自定义 Android 原生清单（云端打包时与基座清单合并）
+  - usesCleartextTraffic：放行局域网明文 http/ws（联调 server、局域网直推 OTA、采集音频流）
+  - uses-feature bluetooth_le：声明 BLE 硬件依赖（Google Play 要求）
+  package 为占位值，实际包名以云端打包配置为准
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="io.dcloud.babymonitorx">
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+    <application android:usesCleartextTraffic="true" />
+</manifest>

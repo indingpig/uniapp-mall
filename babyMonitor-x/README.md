@@ -124,7 +124,8 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 - [x] **补齐 `manifest.json` 权限与模块**：
   - 原 `manifest.config.ts` 的 20 条 Android 权限已迁入 `app-android.distribute.permissions`（BLE 扫描/连接、定位、`CAMERA`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`RECEIVE_BOOT_COMPLETED`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`WAKE_LOCK`、`VIBRATE`、`CHANGE_NETWORK_STATE`/`CHANGE_WIFI_STATE`/`ACCESS_*`）
   - `uni.scanCode` 在 uni-app x 为内置实现（camera/MLKit 自动带入），无需 `uni-barcode-scanning` 模块，仅需 `CAMERA` 权限
-  - 待办：`uses-feature android.hardware.bluetooth_le` 不在 manifest.json 支持范围内，需 `nativeResources/android/AndroidManifest.xml`（需正式包名，Phase 6 切正式包名后补）
+  - 根目录 `AndroidManifest.xml` 已声明 `uses-feature android.hardware.bluetooth_le` 与 `application android:usesCleartextTraffic="true"`（放行局域网明文 `http/ws`：联调 server、LAN 直推 OTA、采集音频流）
+  - 探针页 `pages/home/index.uvue` 已挂 `scanWifiQr` / `getConnectedSsid` 入口，保持 `utils/wifi.ts` 与 `uni.scanCode` 在依赖图内（防自定义基座按引用树摇裁掉扫码能力）
 - [ ] **全量替换条件编译宏**：按 Phase 1 扫描基线清扫全仓 `#ifdef APP-PLUS`（横跨 `keepalive.ts`、`notify.ts`、`hmsPush.ts`、`nativeWavRec.ts`、`saveWav.ts`、`wavStream.ts`、`useBatteryWhitelistPrompt.ts` 及页面文件），按语义改为 `APP-ANDROID` 或 `APP`
 - [ ] **清空 4 个文件中的 `plus.*` 调用并沉入 UTS**（注意 Vapor `lang="ts"` 不能直调 `UTSAndroid`，原生调用须全部经 `utssdk` 导出，并同步更新 `types/*.d.ts`）：
   - `utils/keepalive.ts`：将 `PowerManager` / `Intent` / `Settings` / `Uri` / `Build`（电池优化白名单、自启跳转、`moveTaskToBack`）迁入 `uts-keepalive`
