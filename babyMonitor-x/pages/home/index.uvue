@@ -1,0 +1,223 @@
+<template>
+  <scroll-view class="page-scroll" scroll-y>
+    <view class="page">
+      <!-- 探针 1：状态栏避让（var(--status-bar-height) + calc） -->
+      <view class="status-bar-probe">
+        <text class="probe-title-light">状态栏探针（calc(var(--status-bar-height) + 12px)）</text>
+      </view>
+
+      <!-- 探针 2：底层能力 -->
+      <view class="probe-panel">
+        <text class="panel-title">Phase 1 底层探针</text>
+        <text class="probe-line">VITE_WS_URL：{{ envProbe }}</text>
+        <text class="probe-line">页面 route：{{ routeProbe }}</text>
+        <text class="probe-line">平台：{{ platformProbe }}</text>
+        <text class="probe-line">SCSS：$uni-color-primary 已注入 / @mixin + @include 生效</text>
+      </view>
+
+      <!-- 登录 -->
+      <view class="probe-panel">
+        <text class="panel-title">登录（Phase 1 PoC）</text>
+        <input v-model="phone" class="field" placeholder="手机号" type="number" />
+        <input v-model="password" class="field" placeholder="密码" password />
+        <view class="btn" @click="onLogin">
+          <text class="btn-text">{{ loggingIn ? '登录中...' : '登录' }}</text>
+        </view>
+        <text v-if="loginMsg" class="probe-line">{{ loginMsg }}</text>
+      </view>
+
+      <!-- 实时状态 -->
+      <view class="probe-panel">
+        <text class="panel-title">实时状态（WS + 轮询）</text>
+        <text class="status-text" :style="{ color: status.iconColor }">{{ status.statusText }}</text>
+        <text class="probe-line">设备：{{ device.name }} / {{ device.connectionText }}</text>
+        <text class="probe-line">音量：{{ volume.db }} dB（rms {{ volume.rms }}）</text>
+        <text class="probe-line">持续：{{ durationSec }}s ｜ 监听：{{ listening ? '是' : '否' }}</text>
+        <text class="probe-line">家庭身份：{{ roleText }}</text>
+      </view>
+
+      <!-- 探针 3：底部安全区 -->
+      <view class="safe-area-probe">
+        <text class="probe-line">底部安全区探针（padding-bottom: env(safe-area-inset-bottom)）</text>
+      </view>
+    </view>
+  </scroll-view>
+</template>
+
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { authErrorOf, loginByPassword } from '@/api/auth';
+import { useBabyMonitor } from '@/hooks/useBabyMonitor';
+import { applyOwnerAuth, getFamilyOwner, useFamilyRole } from '@/utils/family';
+
+const phone = ref('');
+const password = ref('');
+const loggingIn = ref(false);
+const loginMsg = ref('');
+
+const routeProbe = ref('(未获取)');
+const platformProbe = ref('unknown');
+const envProbe = ref('');
+
+// 环境变量探针：try/catch 包住，env 未注入时展示原因而不是白屏
+try {
+  envProbe.value = import.meta.env.VITE_WS_URL || '(空)';
+}
+catch (e) {
+  envProbe.value = `import.meta.env 不可用：${String(e)}`;
+}
+
+// 平台探针：条件编译替代 uni.getSystemInfoSync().platform
+let platform = 'unknown';
+// #ifdef APP-ANDROID
+platform = 'APP-ANDROID';
+// #endif
+// #ifdef WEB
+platform = 'WEB';
+// #endif
+platformProbe.value = platform;
+
+const { status, volume, device, durationSec, listening, reconnect } = useBabyMonitor();
+const familyRole = useFamilyRole();
+const roleText = computed(() => {
+  if (familyRole.value === 'none')
+    return '未登录';
+  const owner = getFamilyOwner();
+  return owner?.name ? `${familyRole.value} · ${owner.name}` : familyRole.value;
+});
+
+onShow(() => {
+  try {
+    const pages = getCurrentPages();
+    const first = pages && pages.length > 0 ? pages[0] : null;
+    const route = first ? (first as unknown as { route?: string }).route : '';
+    routeProbe.value = route || '(无 route)';
+  }
+  catch (e) {
+    routeProbe.value = `getCurrentPages 失败：${String(e)}`;
+  }
+});
+
+async function onLogin() {
+  if (loggingIn.value)
+    return;
+  if (!phone.value || !password.value) {
+    loginMsg.value = '请输入手机号和密码';
+    return;
+  }
+  loggingIn.value = true;
+  loginMsg.value = '';
+  try {
+    const data = await loginByPassword(phone.value.trim(), password.value);
+    applyOwnerAuth(data);
+    loginMsg.value = `登录成功：${data.name}`;
+    reconnect();
+  }
+  catch (e) {
+    const err = authErrorOf(e);
+    loginMsg.value = `登录失败：${err.message || '网络异常，请稍后再试'}`;
+  }
+  finally {
+    loggingIn.value = false;
+  }
+}
+</script>
+
+<style lang="scss">
+@mixin probe-panel {
+  background-color: #ffffff;
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.page-scroll {
+  flex: 1;
+  background-color: $uni-bg-color-grey;
+}
+
+.page {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.status-bar-probe {
+  height: calc(var(--status-bar-height) + 12px);
+  background-color: $uni-color-primary;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  padding: 0 12px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+
+.probe-panel {
+  @include probe-panel;
+  display: flex;
+  flex-direction: column;
+}
+
+.probe-title-light {
+  color: #ffffff;
+  font-size: 12px;
+  font-family: sans-serif;
+}
+
+.panel-title {
+  color: $uni-color-primary;
+  font-size: 16px;
+  font-family: sans-serif;
+  font-weight: bold;
+  margin-bottom: 6px;
+}
+
+.probe-line {
+  color: $uni-text-color;
+  font-size: 13px;
+  font-family: sans-serif;
+  margin-bottom: 4px;
+}
+
+.status-text {
+  font-size: 22px;
+  font-family: sans-serif;
+  font-weight: bold;
+  margin-bottom: 6px;
+}
+
+.field {
+  height: 40px;
+  border: 1px solid $uni-border-color;
+  border-radius: 8px;
+  padding: 0 10px;
+  margin-bottom: 8px;
+  font-size: 14px;
+  color: $uni-text-color;
+}
+
+.btn {
+  height: 40px;
+  background-color: $uni-color-primary;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.btn-text {
+  color: #ffffff;
+  font-size: 15px;
+  font-family: sans-serif;
+  font-weight: bold;
+}
+
+.safe-area-probe {
+  @include probe-panel;
+  padding-bottom: env(safe-area-inset-bottom);
+  background-color: $uni-color-success;
+}
+</style>

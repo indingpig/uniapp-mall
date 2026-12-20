@@ -1,51 +1,65 @@
-<script setup>
-	// #ifdef APP-ANDROID || APP-HARMONY
-	let firstBackTime = 0
-	// #endif
+<script setup lang="ts">
+import { isKeepAliveEnabled, setKeepAliveForeground, startKeepAlive, syncKeepAliveConfig } from '@/utils/keepalive';
+import { setAppForeground } from '@/utils/notify';
+import { hasLocalPairing } from '@/utils/storage';
 
-	onLaunch(() => {
-		console.log('App Launch')
-	})
+// #ifdef APP-ANDROID || APP-HARMONY
+let firstBackTime = 0;
+// #endif
 
-	onAppShow(() => {
-		console.log('App Show')
-	})
+onLaunch(() => {
+  console.warn('App Launch');
+  // 冷启先把前台态同步给原生壳：防止壳 WS 的 init(status='crying') 补响抢在 onShow 之前到达
+  setKeepAliveForeground(true);
+  // 后台保活（Android 前台服务）：开关打开且已配对时随启动拉起（Phase 1 为空桩）
+  if (isKeepAliveEnabled() && hasLocalPairing())
+    startKeepAlive();
+});
 
-	onAppHide(() => {
-		console.log('App Hide')
-	})
+// 前后台标记：哭声通知只在后台发（前台由页面内铃声/状态卡承担提醒）
+onAppShow(() => {
+  setAppForeground(true);
+  setKeepAliveForeground(true);
+});
 
-	// #ifdef APP-ANDROID || APP-HARMONY
-	onLastPageBackPress(() => {
-		console.log('App LastPageBackPress')
-		if (firstBackTime == 0) {
-			uni.showToast({
-				title: '再按一次退出应用',
-				position: 'bottom',
-			})
-			firstBackTime = Date.now()
-			setTimeout(() => {
-				firstBackTime = 0
-			}, 2000)
-		} else if (Date.now() - firstBackTime < 2000) {
-			firstBackTime = Date.now()
-			uni.exit()
-		}
-	})
+onAppHide(() => {
+  setAppForeground(false);
+  setKeepAliveForeground(false);
+  // 退后台时顺手同步壳连接配置（Phase 1 为空桩）
+  syncKeepAliveConfig();
+});
 
-	onExit(() => {
-		console.log('App Exit')
-	})
-	// #endif
+// #ifdef APP-ANDROID || APP-HARMONY
+onLastPageBackPress(() => {
+  if (firstBackTime === 0) {
+    uni.showToast({
+      title: '再按一次退出应用',
+      position: 'bottom',
+    });
+    firstBackTime = Date.now();
+    setTimeout(() => {
+      firstBackTime = 0;
+    }, 2000);
+  }
+  else if (Date.now() - firstBackTime < 2000) {
+    firstBackTime = Date.now();
+    uni.exit();
+  }
+});
+
+onExit(() => {
+  console.warn('App Exit');
+});
+// #endif
 </script>
 
 <style>
-	/*每个页面公共css */
-	.uni-row {
-		flex-direction: row;
-	}
+/* 每个页面公共css */
+.uni-row {
+  flex-direction: row;
+}
 
-	.uni-column {
-		flex-direction: column;
-	}
+.uni-column {
+  flex-direction: column;
+}
 </style>

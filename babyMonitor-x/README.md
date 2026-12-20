@@ -76,6 +76,7 @@ pnpm test                 # node --test + tsx，运行 tests/**/*.test.ts（支�
 pnpm run type-check       # tsc --noEmit，校验根目录纯 TS 层（api/ constants/ hooks/ utils/）
 ```
 
+- **本地联调**：复制 `.env.development.example` 为 `.env.development`（已被 `.gitignore` 忽略，勿提交）并填入局域网 server 地址；`pages/home/index.uvue` 顶部会展示 `VITE_WS_URL` 注入结果
 - **目录约定**：本工程为 HBuilderX 根目录结构，`api/`、`constants/`、`hooks/`、`utils/`、`types/`、`tests/` 均在项目根目录（无 `src/`），`@/*` 与 HBuilderX 一致映射到项目根 `./`
 - `tsconfig.json`：仅覆盖上述根目录的 `.ts` 与 `types/**/*.d.ts`（`main.ts` 入口依赖 `.uvue`/`vue`，交由 HBuilderX 校验）；全局类型由 `types/env.d.ts` 提供 `uni`（`@dcloudio/types`）与 `ImportMetaEnv`（`VITE_API_BASE_URL` / `VITE_WS_URL`）
 - lint 方案：`@uni-helper/eslint-config` 当前不解析 `.uvue`，本工程暂不接 ESLint；以 HBuilderX 编译 + `tsc --noEmit`（纯 TS 层）+ 单测作为守卫，Phase 3 样式底座落地后再评估
@@ -102,16 +103,16 @@ pnpm run type-check       # tsc --noEmit，校验根目录纯 TS 层（api/ cons
 目标：跑通 HTTP + WebSocket 实时状态 + 简化首页，同时把最容易在 Phase 3 返工的 CSS/SCSS/API 不确定性提前在真机验证掉，并生成精确改造基线。
 
 - [x] **编写只读基线扫描脚本**（`scripts/scan-legacy.mjs`，排除注释、区分大小写），输出 `../uniapp/src/` 的精确基线清单：字面 `rpx` 与 `rpx()` 调用、CSS `gap:` / `.gap-*` / `list-row` 与 `nav-back-row` mixin、`.sticky-top` 定义与各页使用、无 `flex-row` 的 `.flex` 与全量 `display: flex`（含 `styles/*.scss`）、`var(--status-bar-height)` 与 `env(safe-area-inset-bottom)`、`#ifdef APP-PLUS`（含组合条件）、后代/兄弟/伪元素选择器
-- [ ] **前移底层真机探针（PoC 页直接实测）**：
+- [ ] **前移底层真机探针（PoC 页直接实测）**（`pages/home/index.uvue` 已内置状态栏/安全区/SCSS `@mixin`/`getCurrentPages().route`/平台/环境变量探针，待真机实测；`@use` 与 `@/` SCSS 路径解析暂未启用，避免编译失败阻塞其余探针）：
   - 验证 `var(--status-bar-height)`、`var(--uni-safe-area-inset-bottom)` / `env(safe-area-inset-bottom)` 及 `calc(...)` 在 Android 蒸汽模式真机的实际表现
   - 验证 `<style lang="scss">` 下的 `@use`、`@mixin` / `@include`、根 `uni.scss` 变量/mixin 自动注入边界以及 `@/` 路径解析是否可用
   - 验证基础 API 行为：`getCurrentPages()[0].route` 返回路径是否带前导 `/`（决定 `utils/mainTab.ts` 匹配逻辑）；确认 `uni.getSystemInfoSync()`（仅 2 处判 Android，可替换为 `#ifdef APP-ANDROID` 或 `uni.getDeviceInfo().osName`）
   - 验证本地 `.env.development`（不入库）的 `import.meta.env.VITE_WS_URL` 注入生效
-- [ ] 平移纯 TS 基础层：`constants/`（`babyStatus.ts`、`ble.ts`、`cache.ts`、`colors.ts`）、`utils/request/*`、`api/*`、`utils/storage.ts`、`server.ts`、`tools.ts`、`babyEvents.ts`、`monitorSettings.ts`（并同步落首批纯 TS 单测）
-- [ ] 平移时同步替换条件编译宏：`#ifdef APP-PLUS` → `#ifdef APP-ANDROID` / `#ifdef APP`，`H5` 收口为 `WEB`
-- [ ] 平移 `hooks/useBabyMonitor.ts`（保活相关调用先接空桩）
-- [ ] 改造 `App.uvue`（使用 `onAppShow` / `onAppHide` / `onLastPageBackPress` 生命周期）
-- [ ] 编写简化版 `pages/home/index.uvue`，连接 `../server` 在真机跑通登录、`uni.request` 与 `uni.connectSocket` 实时状态刷新
+- [x] 平移纯 TS 基础层：`constants/`（`babyStatus.ts`、`ble.ts`、`cache.ts`、`colors.ts`）、`utils/request/*`、`api/*`、`utils/storage.ts`、`server.ts`、`tools.ts`、`babyEvents.ts`、`monitorSettings.ts`、`family.ts`、`debugMode.ts`、`wifi.ts`（并同步落首批纯 TS 单测 23 条）
+- [x] 平移时同步替换条件编译宏：`#ifdef APP-PLUS` → `#ifdef APP-ANDROID` / `#ifdef APP`，`H5` 收口为 `WEB`（本阶段平移文件内无 `APP-PLUS`；`wifi.ts` 的 `H5` 已改为 `WEB`）
+- [x] 平移 `hooks/useBabyMonitor.ts`（保活与通知先接空桩：`utils/keepalive.ts`、`utils/notify.ts`，Phase 2 替换真实实现）
+- [x] 改造 `App.uvue`（使用 `onAppShow` / `onAppHide` / `onLastPageBackPress` 生命周期）
+- [ ] 编写简化版 `pages/home/index.uvue`，连接 `../server` 在真机跑通登录、`uni.request` 与 `uni.connectSocket` 实时状态刷新（代码已就绪，待真机联调）
 
 ### Phase 2：原生能力纯 UTS 化与自定义基座（4～7 晚，核心攻坚）
 
