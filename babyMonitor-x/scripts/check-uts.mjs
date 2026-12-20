@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, execSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 /**
  * UTS 插件本地编译自查（uni-app x 蒸汽模式版，云端打包前的守门员）
  *
@@ -15,8 +15,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
  *   不再使用传统基座的 lib（dc.squareup.* 重打包库）
  * - 工程根目录即 UNI_INPUT_DIR（HBuilderX 根目录结构，无 src/）
  * - libVapor 不含 okhttp3/okio（uni-app x 基座运行时自带，但本地 kotlinc 看不到）：
- *   需要本地检查含 okhttp 的插件时，把 okhttp/okio jar 放进 `.uts-compile-libs/<pluginId>/`
- *   （目录已 gitignore，禁止提交）
+ *   需要本地检查含 okhttp 的插件时，把与云基座同版本的 jar 放进
+ *   `.uts-compile-libs/<pluginId>/`（目录已 gitignore，禁止提交）。uni-app x 内置依赖清单
+ *   （HBuilderX 4.23+）为 com.squareup.okhttp3:okhttp:3.12.12 + okio:1.15.0（Java 版）：
+ *   Response.code() 是方法；OkHttp 4.x 则是 Kotlin 属性 code。版本放错会本地假绿、云端失败
  *
  * 用法（在 babyMonitor-x/ 下）：
  *   node scripts/check-uts.mjs uts-wavrec
@@ -86,7 +88,6 @@ process.env.UNI_APP_X_VAPOR = 'true';
 process.env.UNI_APP_X_DOM2 = 'true';
 
 const UTS_KOTLIN = path.join(PLUGINS, 'uniapp-uts-v1/node_modules/@dcloudio/uni-uts-v1/dist/kotlin.js');
-const UTS_KOTLIN_PLUGIN = path.join(PLUGINS, 'uniapp-uts-v1/node_modules/@dcloudio/uni-uts-v1/lib/kotlin/lib/uts-kotlin-compiler-plugin.jar');
 const RUNEXT_MAIN = path.join(PLUGINS, 'uniapp-runextension/out/main.js');
 
 for (const [name, p] of [['uni-uts-v1', UTS_KOTLIN], ['uniapp-runextension', RUNEXT_MAIN]]) {
@@ -146,13 +147,41 @@ if (plugins.length === 0) {
 }
 
 process.env.UNI_INPUT_DIR = SRC_DIR;
-const OUT_ROOT = path.join(os.tmpdir(), 'uts-local-check');
+const OUT_ROOT = path.join(os.tmpdir(), 'uts-local-check-x');
 process.env.UNI_OUTPUT_DIR = OUT_ROOT;
 
+/** 是否依赖 uni-app x ExtAPI 声明层（UniError/IUniError 等）的插件：只有这类插件
+ *  才应用本地假阳性过滤；纯原生自研插件的 Kotlin 报错绝不能被宽泛模式吞掉 */
+function isExtApiPlugin(pluginId) {
+  const root = path.join(MODULES_DIR, pluginId, 'utssdk');
+  if (!existsSync(root))
+    return false;
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        stack.push(full);
+      }
+      else if (ent.name.endsWith('.uts') || ent.name.endsWith('.d.ts')) {
+        let src = '';
+        try {
+          src = readFileSync(full, 'utf8');
+        }
+        catch { /* 读取失败按非 ExtAPI 处理 */ }
+        if (/\bI?UniError\b|from\s+['"]@dcloudio\/uni-app['"]/.test(src))
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * 插件级本地编译 classpath：uniapp/.uts-compile-libs/<pluginId>/ 下的 .jar 与
- * .aar（aar 是 zip，自动抽出 classes.jar 缓存到 OUT_ROOT，aar 内容变化靠
- * mtime 不变即可，这里按目标 jar 是否存在重抽）。用途：云端才有的第三方 Maven
+ * 插件级本地编译 classpath：本工程 .uts-compile-libs/<pluginId>/ 下的 .jar 与
+ * .aar（aar 是 zip，自动抽出 classes.jar 缓存到 OUT_ROOT 的 aar-classes/ 下；
+ * 源 aar 的 mtime 比缓存新时重抽，先删旧缓存再解压，避免复用旧版本）。用途：云端才有的第三方 Maven
  * 依赖（如 HMS push）本地 kotlinc 看不到，把对应 aar 丢进该目录即可本地复现
  * 云端编译。目录整体 gitignore；严禁改放插件 libs/——会与 config.json 远程
  * 依赖重复打包进基座（2026-12-03 方案-uts-keepalive独立进程 §3.3）。
@@ -177,7 +206,8 @@ function pluginJars(pluginId) {
       }
       const cacheDir = path.join(OUT_ROOT, 'aar-classes', pluginId);
       const dest = path.join(cacheDir, `${f.slice(0, -4)}.jar`);
-      if (!existsSync(dest)) {
+      if (!existsSync(dest) || statSync(full).mtimeMs > statSync(dest).mtimeMs) {
+        rmSync(dest, { force: true });
         mkdirSync(cacheDir, { recursive: true });
         if (AdmZip) {
           try {
@@ -226,8 +256,14 @@ for (const pluginId of plugins) {
 
   console.log(`\n=== ${pluginId} ===`);
 
+  /* 每轮先清掉历史产物：OUT_ROOT 跨运行复用，旧 .kt/.jar 残留会让
+     「未生成 Kotlin / 未产出 jar」绕过成功判据（历史文件被当成本轮产物） */
+  const ktFile = path.join(OUT_ROOT, 'uni_modules', pluginId, 'utssdk/app-android/index.kt');
+  const jarOut = path.join(OUT_ROOT, `${pluginId}.jar`);
+  rmSync(ktFile, { force: true });
+  rmSync(jarOut, { force: true });
+
   // 1) UTS → Kotlin（与云端同一套编译器）
-  let ktFile;
   try {
     // 注意：这里刻意绕过 runKotlinDev，因为它会走 gradle 解析 config.json 的
     // dependencies（本机没配 gradle 会直接崩）。真正决定能否编译的是默认 classpath，
@@ -258,7 +294,6 @@ for (const pluginId of plugins) {
       failed++;
       continue;
     }
-    ktFile = path.join(OUT_ROOT, 'uni_modules', pluginId, 'utssdk/app-android/index.kt');
     if (!existsSync(ktFile)) {
       console.error(`   ✗ 未生成 Kotlin: ${ktFile}`);
       failed++;
@@ -278,7 +313,6 @@ for (const pluginId of plugins) {
     console.log(`   ℹ 本地追加 ${extraJars.length} 个 jar（.uts-compile-libs/${pluginId}/）`);
   }
   const cp = [...defaultJars(), ...extraJars].join(path.delimiter);
-  const jarOut = path.join(OUT_ROOT, `${pluginId}.jar`);
   // Windows 上 kotlinc.bat 必须经 shell 调起：较新版本 Node 对 .bat 直接
   // execFileSync 会抛 EINVAL，且 e.stdout/e.stderr 为空——旧逻辑落进
   // 「无 error 行 = 通过」分支造成假绿（2026-12-02 实证：uts-keepalive 曾被
@@ -332,11 +366,12 @@ for (const pluginId of plugins) {
   // 过滤 warning，只留 error
   const allErrors = out.split('\n').filter(l => /: error:/.test(l));
   // 已知假阳性特征：这些符号/类型要靠真机构建的 ExtAPI 注入层才能解析，本脚本不具备。
-  // 判定原则：只匹配「ExtAPI 类型缺失」这一类，绝不吞掉真实错误（如 okhttp 未解析、
-  // Number/Int 不符、catch 语法错）。
+  // 只对确实依赖 ExtAPI 声明层的插件（isExtApiPlugin，如 bin-bluetooth）生效；其余插件
+  // 一行都不滤，确保真实错误（如 okhttp 未解析、Number/Int 不符、catch 语法错）不被吞掉。
   const EXTAPI_PATTERNS = /UniError|IUniError|errSubject|'errCode' overrides nothing|unresolved reference 'errMsg'|Resolver' was expected|UTSJSONObject', but|UTSJSONObject'\)|expected 'CharacteristicRef', actual 'UTSJSONObject'|Function2<|property must be initialized, be final, or be abstract/;
-  const errors = allErrors.filter(l => !EXTAPI_PATTERNS.test(l));
-  const suppressed = allErrors.length - errors.length;
+  const extApiPlugin = isExtApiPlugin(pluginId);
+  const errors = extApiPlugin ? allErrors.filter(l => !EXTAPI_PATTERNS.test(l)) : allErrors;
+  const suppressed = extApiPlugin ? allErrors.length - errors.length : 0;
 
   // 成功判据三重：调用未抛错 + 无真实 error 行 + jar 真的产出了。
   // jar 不存在 = 编译实际未完成，即使没有任何 error 行也不许判通过

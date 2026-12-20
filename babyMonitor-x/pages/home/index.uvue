@@ -3,7 +3,7 @@
     <view class="page">
       <!-- 探针 1：状态栏避让（var(--status-bar-height) + calc） -->
       <view class="status-bar-probe">
-        <text class="probe-title-light">状态栏探针（calc(var(--status-bar-height) + 12px)）</text>
+        <text class="probe-title-light">状态栏探针（padding-top: calc(var(--status-bar-height) + 12px)）</text>
       </view>
 
       <!-- 探针 2：底层能力 -->
@@ -12,7 +12,8 @@
         <text class="probe-line">VITE_WS_URL：{{ envProbe }}</text>
         <text class="probe-line">页面 route：{{ routeProbe }}</text>
         <text class="probe-line">平台：{{ platformProbe }}</text>
-        <text class="probe-line">SCSS：$uni-color-primary 已注入 / @mixin + @include 生效</text>
+        <text class="probe-line">SCSS：$uni-color-primary 已注入 / 跨文件 @use '@/styles/probe.scss' 的 @mixin 生效</text>
+        <text class="probe-line">getWindowInfo：{{ windowInfoProbe }}</text>
       </view>
 
       <!-- 登录 -->
@@ -48,9 +49,24 @@
         <text v-if="wifiProbe" class="probe-line">{{ wifiProbe }}</text>
       </view>
 
-      <!-- 探针 4：底部安全区 -->
+      <!-- 探针 4：底部安全区（env 与 --uni-safe-area-inset-bottom 同屏对比） -->
       <view class="safe-area-probe">
-        <text class="probe-line">底部安全区探针（padding-bottom: env(safe-area-inset-bottom)）</text>
+        <text class="panel-title">底部安全区探针</text>
+        <text class="probe-line">红色 = 对应变量产生的 padding-bottom；蓝色 = 固定 8px 内容条</text>
+        <view class="safe-probe-row">
+          <view class="safe-probe-col">
+            <text class="probe-line">env(safe-area-inset-bottom)</text>
+            <view class="safe-probe-track safe-probe-env">
+              <view class="safe-probe-inner"></view>
+            </view>
+          </view>
+          <view class="safe-probe-col safe-probe-col-right">
+            <text class="probe-line">var(--uni-safe-area-inset-bottom)</text>
+            <view class="safe-probe-track safe-probe-var">
+              <view class="safe-probe-inner"></view>
+            </view>
+          </view>
+        </view>
       </view>
     </view>
   </scroll-view>
@@ -72,10 +88,11 @@ const wifiProbe = ref('');
 const routeProbe = ref('(未获取)');
 const platformProbe = ref('unknown');
 const envProbe = ref('');
+const windowInfoProbe = ref('(未获取)');
 
 // 环境变量探针：try/catch 包住，env 未注入时展示原因而不是白屏
 try {
-  envProbe.value = import.meta.env.VITE_WS_URL || '(空)';
+  envProbe.value = import.meta.env?.VITE_WS_URL || '(空)';
 }
 catch (e) {
   envProbe.value = `import.meta.env 不可用：${String(e)}`;
@@ -109,6 +126,18 @@ onShow(() => {
   }
   catch (e) {
     routeProbe.value = `getCurrentPages 失败：${String(e)}`;
+  }
+});
+
+// 窗口真值探针：与上面的 CSS 变量同屏对照（需页面渲染后获取，放 onReady）
+onReady(() => {
+  try {
+    const info = uni.getWindowInfo();
+    const safeBottom = info.safeAreaInsets?.bottom ?? '(无)';
+    windowInfoProbe.value = `statusBarHeight=${info.statusBarHeight}px / safeAreaInsets.bottom=${safeBottom}`;
+  }
+  catch (e) {
+    windowInfoProbe.value = `getWindowInfo 失败：${String(e)}`;
   }
 });
 
@@ -153,12 +182,8 @@ async function onReadSsid() {
 </script>
 
 <style lang="scss">
-@mixin probe-panel {
-  background-color: #ffffff;
-  border-radius: 12px;
-  padding: 12px;
-  margin-bottom: 12px;
-}
+/* 跨文件 @use + @/ 路径解析探针：通过即说明蒸汽模式支持 SCSS 模块与路径别名 */
+@use '@/styles/probe.scss';
 
 .page-scroll {
   flex: 1;
@@ -172,18 +197,20 @@ async function onReadSsid() {
 }
 
 .status-bar-probe {
-  height: calc(var(--status-bar-height) + 12px);
+  padding-top: calc(var(--status-bar-height) + 12px);
+  padding-bottom: 12px;
+  padding-left: 12px;
+  padding-right: 12px;
   background-color: $uni-color-primary;
   border-radius: 8px;
   margin-bottom: 12px;
-  padding: 0 12px;
   display: flex;
   flex-direction: row;
   align-items: center;
 }
 
 .probe-panel {
-  @include probe-panel;
+  @include probe.probe-panel;
   display: flex;
   flex-direction: column;
 }
@@ -245,8 +272,46 @@ async function onReadSsid() {
 }
 
 .safe-area-probe {
-  @include probe-panel;
+  @include probe.probe-panel;
+  display: flex;
+  flex-direction: column;
+  background-color: $uni-bg-color;
+}
+
+.safe-probe-row {
+  display: flex;
+  flex-direction: row;
+}
+
+.safe-probe-col {
+  flex: 1;
+  padding: 8px;
+  border: 1px solid $uni-border-color;
+  border-radius: 8px;
+  background-color: $uni-bg-color-grey;
+}
+
+.safe-probe-col-right {
+  margin-left: 12px;
+}
+
+.safe-probe-track {
+  margin-top: 4px;
+  border-radius: 4px;
+  background-color: $uni-color-error;
+}
+
+.safe-probe-env {
   padding-bottom: env(safe-area-inset-bottom);
-  background-color: $uni-color-success;
+}
+
+.safe-probe-var {
+  padding-bottom: var(--uni-safe-area-inset-bottom);
+}
+
+.safe-probe-inner {
+  height: 8px;
+  border-radius: 4px;
+  background-color: $uni-color-primary;
 }
 </style>

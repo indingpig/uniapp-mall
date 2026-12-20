@@ -82,8 +82,8 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 - `tsconfig.json`：仅覆盖上述根目录的 `.ts` 与 `types/**/*.d.ts`（`main.ts` 入口依赖 `.uvue`/`vue`，交由 HBuilderX 校验）；全局类型由 `types/env.d.ts` 提供 `uni`（`@dcloudio/types`）与 `ImportMetaEnv`（`VITE_API_BASE_URL` / `VITE_WS_URL`）
 - lint 方案：`@uni-helper/eslint-config` 当前不解析 `.uvue`，本工程暂不接 ESLint；以 HBuilderX 编译 + `tsc --noEmit`（纯 TS 层）+ 单测作为守卫，Phase 3 样式底座落地后再评估
 - UTS 类型壳：已迁入 `types/*.d.ts`（uts-keepalive / uts-wavrec / uts-hms-push / bin-bluetooth；顶层不加 `export`，保持 `declare module` 环境声明），与 `uni_modules` 源码同步维护
-- UTS 本地编译 classpath：`libVapor` 不含 okhttp/okio 与 HMS 依赖，本地自查前把对应 jar/aar 放进 `.uts-compile-libs/<pluginId>/`（已 gitignore，勿提交；HMS 三个 aar：push/base/opendevice）
-- 单测基线：已覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`family.ts` 解析与脱敏（23 条）；`firmwarePush.ts` 分片/取消状态机待 Phase 2 迁入后补
+- UTS 本地编译 classpath：`libVapor` 不含 okhttp/okio 与 HMS 依赖，本地自查前把**与云基座同版本**的 jar/aar 放进 `.uts-compile-libs/<pluginId>/`（已 gitignore，勿提交）。uni-app x 基座内置依赖（HBuilderX 4.23+）：`com.squareup.okhttp3:okhttp:3.12.12` + `okio:1.15.0`（Java 版，`response.code()` 是方法，不是 Kotlin 属性）；HMS 三个 aar：push/base/opendevice
+- 单测基线：已覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`family.ts` 解析与脱敏、`storage` 空键归一与 `server.ts` 环境变量缺省（26 条）；`firmwarePush.ts` 分片/取消状态机待 Phase 2 迁入后补
 
 ---
 
@@ -105,7 +105,7 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 目标：跑通 HTTP + WebSocket 实时状态 + 简化首页，同时把最容易在 Phase 3 返工的 CSS/SCSS/API 不确定性提前在真机验证掉，并生成精确改造基线。
 
 - [x] **编写只读基线扫描脚本**（`scripts/scan-legacy.mjs`，排除注释、区分大小写），输出 `../uniapp/src/` 的精确基线清单：字面 `rpx` 与 `rpx()` 调用、CSS `gap:` / `.gap-*` / `list-row` 与 `nav-back-row` mixin、`.sticky-top` 定义与各页使用、无 `flex-row` 的 `.flex` 与全量 `display: flex`（含 `styles/*.scss`）、`var(--status-bar-height)` 与 `env(safe-area-inset-bottom)`、`#ifdef APP-PLUS`（含组合条件）、后代/兄弟/伪元素选择器
-- [ ] **前移底层真机探针（PoC 页直接实测）**（`pages/home/index.uvue` 已内置状态栏/安全区/SCSS `@mixin`/`getCurrentPages().route`/平台/环境变量探针，待真机实测；`@use` 与 `@/` SCSS 路径解析暂未启用，避免编译失败阻塞其余探针）：
+- [ ] **前移底层真机探针（PoC 页直接实测）**（`pages/home/index.uvue` 已内置状态栏 `padding-top` 探针、`env()` 与 `--uni-safe-area-inset-bottom` 并排对比、`uni.getWindowInfo()` 真值、跨文件 SCSS `@use '@/styles/probe.scss'`、`@mixin`、`getCurrentPages().route`、平台、环境变量与扫码入口，待真机实测；`pages/home/index` 已设 `disableScroll: true` 避免双滚动）：
   - 验证 `var(--status-bar-height)`、`var(--uni-safe-area-inset-bottom)` / `env(safe-area-inset-bottom)` 及 `calc(...)` 在 Android 蒸汽模式真机的实际表现
   - 验证 `<style lang="scss">` 下的 `@use`、`@mixin` / `@include`、根 `uni.scss` 变量/mixin 自动注入边界以及 `@/` 路径解析是否可用
   - 验证基础 API 行为：`getCurrentPages()[0].route` 返回路径是否带前导 `/`（决定 `utils/mainTab.ts` 匹配逻辑）；确认 `uni.getSystemInfoSync()`（仅 2 处判 Android，可替换为 `#ifdef APP-ANDROID` 或 `uni.getDeviceInfo().osName`）
@@ -132,8 +132,8 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
   - `utils/notify.ts`：Android 13+ `POST_NOTIFICATIONS` 运行时授权通过 `uts-keepalive` 导出的 `UTSAndroid.requestSystemPermission` 封装调用；**定案统一复用 `uts-keepalive` 的原生 `NotificationManager`（`baby_cry_alert_v2` 通道）发本地哭声通知**，不引入 `uni-push 2.0`
   - `utils/saveWav.ts`：移除 `plus.android` / `plus.io`，原生直写迁入 `uts-wavrec`
   - `utils/wavStream.ts`：废弃旧 JS 桥流式写路，统一走 `uts-wavrec` 原生收流写盘
-- [ ] **适配 4 个 `uni_modules` UTS 插件**（本地适配与编译自查已完成：okhttp 命名空间改标准 `okhttp3.*`/`okio.*`、`response!.code()` 改属性 `response!.code`、`package.json` 补 `uni-app-x` 声明、`types/*.d.ts` 已迁入；4 插件本地 kotlinc 均通过，待云端基座与真机验证）：
-  - `uts-keepalive`：将 `dc.squareup.okhttp3.*` 改为标准 `okhttp3.*`（切勿在 `config.json` 重复声明 okhttp 依赖）；核对 uni-app x 内置 OkHttp 版本对 `response!.code()` 的兼容性；补齐 `package.json` 的 `uni-app-x` 声明；保留 Service/Receiver 显式引用防 tree-shake；**验证 `:keepalive` 独立进程冷启（如开机广播）下 `UTSAndroid.getAppContext()` 可用性**（Service/Receiver 内部优先直接透传 `this`/`context`）
+- [ ] **适配 4 个 `uni_modules` UTS 插件**（本地适配与编译自查已完成：okhttp 命名空间改标准 `okhttp3.*`/`okio.*`、`response!.code()` 保留带括号方法调用（uni-app x 内置 OkHttp 3.12.12 为 Java 版）、`package.json` 补 `uni-app-x` 声明、`types/*.d.ts` 已迁入；4 插件本地 kotlinc 均通过，待云端基座与真机验证）：
+  - `uts-keepalive`：将 `dc.squareup.okhttp3.*` 改为标准 `okhttp3.*`（云基座内置 `com.squareup.okhttp3:okhttp:3.12.12`，切勿在 `config.json` 重复声明依赖）；OkHttp 版本已核对为 3.12.12（Java 版），`response!.code()` 带括号调用；补齐 `package.json` 的 `uni-app-x` 声明；保留 Service/Receiver 显式引用防 tree-shake；`:keepalive` 独立进程已改为 Service 缓存 ApplicationContext + 透传 `this` 落盘（WS 回调不再依赖 `UTSAndroid.getAppContext()`），待真机验证
   - `uts-wavrec`：将 `dc.squareup.okhttp3.*` / `dc.squareup.okio.ByteString` 改为 `okhttp3.*` / `okio.ByteString`；补齐 `uni-app-x` 声明
   - `uts-hms-push`：补齐 `uni-app-x` 声明；本插件通过 `AndroidManifest.xml` 的 `<meta-data android:name="com.huawei.hms.client.appid">` 注入公开 AppID（**不依赖 `agconnect-services.json`**）。**注意**：AGC 强绑定 `AppID + 包名 + 签名 SHA-256`，开发期使用临时包名无法拿到真实 Token——本阶段仅验证编译通过与失败/非华为机静默降级，真实 Token 上报与离线收推后置至 Phase 6 切回正式包名与签名后验证
   - `bin-bluetooth`：核对插件市场最新蒸汽模式兼容版本（当前 `package.json` 已声明 `uni-app-x`），重点实测 `@UTSJS.keepAlive` 持续回调与 `hooks/useBLE.ts` 完整配网扫描/连接/订阅链路
@@ -221,7 +221,7 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
    - App 端 `font-family` 不支持逗号分隔的多字体回退列表，仅支持单字体名；图标字体放 `/static/fonts/*.ttf` 并用 Unicode 直显；
    - App 端仅支持单类选择器，**不支持后代选择器（`.a .b`）、伪元素（`::before`/`::after`）与兄弟/结构伪类（`& + &`、`:not(:first-child)`）**，状态切换一律直接绑类到目标元素，点击态用 `hover-class`，列表分割线改用条件类或显式分割线 `<view>`。
 8. **OkHttp 与独立进程注意**：
-   - uni-app x Android 基座内置标准 `com.squareup.okhttp3`（直接 `import ... from 'okhttp3.*'` / `'okio.*'`），不再使用传统基座的 `dc.squareup.*`，且**切勿**在插件 `config.json` 中重复引入冲突版本；
+   - uni-app x Android 基座内置标准 `com.squareup.okhttp3:okhttp:3.12.12`（Java 版，传递依赖 `okio:1.15.0`；直接 `import ... from 'okhttp3.*'` / `'okio.*'`），不再使用传统基座的 `dc.squareup.*`，且**切勿**在插件 `config.json` 中重复引入冲突版本；本地 `.uts-compile-libs` 必须放同版本 jar，否则 `response.code()`/`code` 差异会造成本地假绿、云端编译失败；
    - `:keepalive` 独立进程中的 Service/Receiver 优先直接透传自身的 `this` / `context`，不假设冷启子进程下 `UTSAndroid.getAppContext()` 必然非空。
 9. **UTS 语法注意**：异常捕获一律写 `catch (e) {}`（禁止省略变量）；蒸汽模式 UTS 插件中不依赖 `getApp().globalData`。
 

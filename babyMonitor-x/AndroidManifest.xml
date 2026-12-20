@@ -9,5 +9,5 @@
     xmlns:tools="http://schemas.android.com/tools"
     package="io.dcloud.babymonitorx">
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
-    <application android:usesCleartextTraffic="true" />
+    <application android:usesCleartextTraffic="true" tools:replace="android:usesCleartextTraffic" />
 </manifest>

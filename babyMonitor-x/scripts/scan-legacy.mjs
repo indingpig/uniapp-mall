@@ -229,13 +229,14 @@ function isDescendantBranch(sel, hasRuleAncestor) {
 /**
  * 后代选择器统计（块栈解析）：
  * - 支持扁平写法（.a .b {）与 SCSS 嵌套块（.parent { .child {} }，编译后为后代选择器）
- * - 跳过 @ 规则块（@media/@keyframes/@mixin/@include/@each/@if 等）与 SCSS 插值 #{...}
+ * - @ 规则块（@media/@mixin/@include/@each/@if 等）不参与选择器计数，跳过 SCSS 插值 #{...}
+ * - @keyframes 块隔离外层规则：from / to / 百分比帧选择符不会被误判为后代选择器
  * - 嵌套选择器带 &（&:hover / &--mod）或组合符（> + ~）不计入
  */
 function countDescendantSelectors(f) {
   const text = f.style;
   let count = 0;
-  /** @type {{kind:'rule'|'at', selector:string}[]} */
+  /** @type {{kind:'rule'|'at'|'keyframes', selector:string}[]} */
   const stack = [];
   let buf = '';
   for (let i = 0; i < text.length; i++) {
@@ -263,12 +264,16 @@ function countDescendantSelectors(f) {
       const prelude = buf.trim();
       buf = '';
       if (prelude.startsWith('@')) {
-        stack.push({ kind: 'at', selector: prelude });
+        const kind = /^@(?:-[a-z]+-)?keyframes\b/i.test(prelude) ? 'keyframes' : 'at';
+        stack.push({ kind, selector: prelude });
       }
       else {
         // 最近的外层规则块（跳过中间 at-rule，如 .parent { @media { .child {} } }）
         let hasRuleAncestor = false;
         for (let k = stack.length - 1; k >= 0; k--) {
+          // @keyframes 内的 from/to/50% 是帧选择符，不能被外层普通规则带成后代选择器
+          if (stack[k].kind === 'keyframes')
+            break;
           if (stack[k].kind === 'rule') {
             hasRuleAncestor = true;
             break;

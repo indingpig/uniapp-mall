@@ -3,8 +3,8 @@
  * 真值源是插件的 utssdk/app-android/index.uts 导出函数，两处必须保持一致。
  * 注意：文件顶层不能有 export（否则 declare module 退化成模块增强，
  * 对不存在的物理模块无效 → Cannot find module）。
- * 业务侧不要直接 import 本插件——统一走 src/utils/nativeWavRec.ts 封装
- * （插件仅限 APP-PLUS 条件编译内导入，封装层负责平台隔离）。
+ * 业务侧不要直接 import 本插件——统一走 utils/nativeWavRec.ts 封装
+ * （插件仅限 APP-ANDROID 条件编译内导入，封装层负责平台隔离）。
  */
 
 declare module '@/uni_modules/uts-wavrec' {

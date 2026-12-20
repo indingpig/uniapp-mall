@@ -31,7 +31,8 @@ export const uniMock = {
   getStorageSync(key: string) {
     if (getError)
       throw getError;
-    return store.get(key);
+    /* 对齐真机语义：未命中的键返回空串 ''（不是 undefined） */
+    return store.has(key) ? store.get(key) : '';
   },
   setStorageSync(key: string, value: unknown) {
     if (setError)

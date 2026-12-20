@@ -8,7 +8,7 @@ import { storage } from '@/utils/storage';
  * 即成为「观众」，WS 与 REST 同源解析。
  */
 export function resolveServerUrl(): string {
-  return storage.get<string>(CACHE_KEY.PAIRED_SERVER_URL) || import.meta.env.VITE_WS_URL || '';
+  return storage.get<string>(CACHE_KEY.PAIRED_SERVER_URL) || import.meta.env?.VITE_WS_URL || '';
 }
 
 /** REST 基址：ws(s)://host:port/ws → http(s)://host:port；空串=走环境默认 */
@@ -27,7 +27,7 @@ export function resolveApiBaseUrl(): string {
  * 生产域名随构建内置（VITE_WS_URL）；为空（H5 dev 走 vite 代理）返回空串。
  */
 export function resolveBuiltinApiBaseUrl(): string {
-  const url = import.meta.env.VITE_WS_URL || '';
+  const url = import.meta.env?.VITE_WS_URL || '';
   if (!url)
     return '';
   return url.replace(/^ws(s)?:\/\//i, 'http$1://').replace(/\/ws\/?$/i, '');

@@ -1,6 +1,6 @@
 /**
  * interface.uts
- * uts-keepalive 后台保活插件接口契约（与 src/types/uts-keepalive.d.ts 保持一致）
+ * uts-keepalive 后台保活插件接口契约（与 types/uts-keepalive.d.ts 保持一致）
  *
  * API（全部无回调，结果经轮询/通知承载——顶层导出禁 lambda 参数铁律）：
  * - start(serverUrl, familyToken, pushNotify)：启动前台服务并写壳连接配置
@@ -30,7 +30,7 @@
  *   START_STICKY，类型为 connectedDevice（不受 Android 15 dataSync 6 小时超时
  *   限制，且允许从 BOOT_COMPLETED 启动）
  * - 原生壳 WebSocket（2026-12-02 方案-原生壳WebSocket秒级推送升级计划.md）：
- *   okhttp（uni-app x 基座内置标准 okhttp3）直连 {serverUrl}/ws?ftoken=…
+ *   okhttp（uni-app x 基座内置标准 com.squareup.okhttp3:3.12.12）直连 {serverUrl}/ws?ftoken=…
  *   &mode=alert 精简告警通道（服务端只推 init/statusChange/deviceSettings/
  *   familyChanged，不推高频波形帧）；pingInterval(25s) 协议层双向保活；
  *   断线指数退避重连（2s→…→30s 封顶），NetworkCallback 切网恢复立即重连；
@@ -55,6 +55,6 @@
  * iOS（utssdk/app-ios/）：无前台服务概念，空桩——App 切后台自然挂起，
  *   系统级提醒由 server 端 ntfy 兜底推送承担（server/src/services/notify.js）。
  *
- * 约束：本插件仅限 APP-PLUS 条件编译内导入（见 src/utils/keepalive.ts），
+ * 约束：本插件仅限 APP-ANDROID 条件编译内导入（见 utils/keepalive.ts），
  * H5/小程序端的构建产物不得包含它。
  */

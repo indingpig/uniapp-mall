@@ -14,6 +14,8 @@ onLaunch(() => {
   // 后台保活（Android 前台服务）：开关打开且已配对时随启动拉起（Phase 1 为空桩）
   if (isKeepAliveEnabled() && hasLocalPairing())
     startKeepAlive();
+  // Phase 2 接线占位：原 App.vue 的 syncHmsPushToken() 冷启同步 HMS 离线推送 Token
+  // （幂等；非华为机/未登录静默跳过）。待 utils/hmsPush.ts 迁入后在此调用并补充 import
 });
 
 // 前后台标记：哭声通知只在后台发（前台由页面内铃声/状态卡承担提醒）
@@ -30,6 +32,8 @@ onAppHide(() => {
 });
 
 // #ifdef APP-ANDROID || APP-HARMONY
+// Phase 2 接线备忘：接入真 keepalive 后，保活开启时这里应调用 moveTaskToBack()
+// 退到后台（保住前台服务与原生 WS），不要再 uni.exit() 退出进程
 onLastPageBackPress(() => {
   if (firstBackTime === 0) {
     uni.showToast({

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
+import { uniMock } from './helpers/uni';
 import { CACHE_KEY } from '@/constants/cache';
 import { DEFAULT_MONITOR_SETTINGS, loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
-import { uniMock } from './helpers/uni';
 
 beforeEach(() => {
   uniMock.reset();

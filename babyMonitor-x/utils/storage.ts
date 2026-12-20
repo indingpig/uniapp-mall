@@ -5,7 +5,10 @@ export const storage = {
     uni.setStorageSync(key, value);
   },
   get<T>(key: string): T | null {
-    return uni.getStorageSync(key) ?? null;
+    const value = uni.getStorageSync(key);
+    /* 真机未命中的键返回空串 ''（不是 undefined），与 null 一并归一为 null：
+       调用方统一用 `??`/`||` 兜底，不再区分各端的空值形态 */
+    return value === '' || value === null || value === undefined ? null : value as T;
   },
   remove(key: string): void {
     uni.removeStorageSync(key);

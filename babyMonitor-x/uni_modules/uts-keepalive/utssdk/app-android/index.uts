@@ -17,7 +17,7 @@
  *
  * 原生壳 WebSocket 秒级推送（2026-12-02 方案-原生壳WebSocket秒级推送升级计划.md）
  * ——彻底替代旧的「30s 壳轮询 + 90s JS 心跳等待」兜底：
- * - 服务自己用 okhttp（uni-app x 基座内置标准 okhttp3）直连
+ * - 服务自己用 okhttp（uni-app x 基座内置标准 com.squareup.okhttp3:3.12.12，Java 版）直连
  *   {serverUrl}/ws?ftoken={token}&mode=alert 精简告警通道：服务端只推
  *   init / statusChange / deviceSettings / familyChanged，不推 volume 等高频
  *   波形帧，流量与电量开销极低；
@@ -121,8 +121,11 @@ import File from 'java.io.File';
 import FileWriter from 'java.io.FileWriter';
 import FileReader from 'java.io.FileReader';
 import BufferedReader from 'java.io.BufferedReader';
-/* 原生 WS：uni-app x Android 基座内置标准 okhttp3（com.squareup.okhttp3），
-   直接 import okhttp3.*；切勿在 config.json 重复声明 okhttp 依赖（会与基座重复打包）。
+/* 原生 WS：uni-app x Android 基座内置标准 com.squareup.okhttp3:3.12.12（Java 版，
+   HBuilderX 4.23+ UTS 内置依赖清单），直接 import okhttp3.*；切勿在 config.json
+   重复声明 okhttp 依赖（会与基座重复打包）。本地 check-uts 的 .uts-compile-libs 必须用
+   同版本 jar（Maven Central: okhttp-3.12.12.jar + okio-1.15.0.jar）：OkHttp 3 是 Java
+   方法 code()，OkHttp 4 是 Kotlin 属性 code，用错版本会本地假绿、云端 Unresolved。
    org.json 为 Android 框架自带。 */
 import OkHttpClient from 'okhttp3.OkHttpClient';
 import Request from 'okhttp3.Request';
@@ -232,6 +235,9 @@ const ZERO_LONG : Long = 0;
 let running : boolean = false;
 /** 存活中的服务实例（连接/通知操作的转发锚点；onDestroy 置空） */
 let serviceRef : KeepAliveService | null = null;
+/** :keepalive 进程内缓存的 Application Context（Service onCreate 设置、onDestroy 清空）：
+    独立进程冷启（开机广播等）时 UTSAndroid 未必已初始化，WS 回调/状态落盘一律用这份 */
+let shellAppCtx : Context | null = null;
 
 /* ---- 主进程侧缓存（跨进程后 JS 调用的导出函数都跑在主进程）---- */
 /** start() 携带的前后台缓存（App.vue onShow/onHide 同步；冷启 extras 用） */
@@ -699,7 +705,8 @@ function handleWsMessage(webSocket : WebSocket, text : string) {
   if (webSocket != activeWs) {
     return;
   }
-  const ctx = UTSAndroid.getAppContext();
+  /* 独立进程冷启时 UTSAndroid 未必初始化，用 Service onCreate 缓存的 Context */
+  const ctx = shellAppCtx;
   if (ctx == null) {
     return;
   }
@@ -816,6 +823,7 @@ class KeepAliveService extends Service implements Runnable {
 
   override onCreate() {
     super.onCreate();
+    shellAppCtx = this.getApplicationContext();
     ensureNotificationChannels(this);
     /* FGS 合规先行：startForegroundService 之后必须尽快 startForeground（Android 8+
        5s 内不调即抛 ForegroundServiceDidNotStartInTimeException）——快启快停路径
@@ -884,11 +892,9 @@ class KeepAliveService extends Service implements Runnable {
     this.stateTask = new ServiceTask(this, 2);
     this.registerNetworkWatch();
     this.registerCtrlWatch();
-    /* 初始状态文件落盘（DISCONNECTED）：主进程此刻可能已在轮询 isRunning/getWsState */
-    const ctx = UTSAndroid.getAppContext();
-    if (ctx != null) {
-      writeStateFile(ctx, wsState.get());
-    }
+    /* 初始状态文件落盘（DISCONNECTED）：主进程此刻可能已在轮询 isRunning/getWsState；
+       直接透传 Service 自身 Context，不依赖独立进程内 UTSAndroid 是否初始化 */
+    writeStateFile(this, wsState.get());
     h.postDelayed(this, TICK_MS);
   }
 
@@ -1032,6 +1038,7 @@ class KeepAliveService extends Service implements Runnable {
     }
     catch (e) { /* 通知服务异常不影响销毁流程 */ }
     serviceRef = null;
+    shellAppCtx = null;
     prevCrying.set(false);
     this.releaseWakeLock();
     running = false;
@@ -1177,10 +1184,7 @@ class KeepAliveService extends Service implements Runnable {
     if (!running) {
       return;
     }
-    const ctx = UTSAndroid.getAppContext();
-    if (ctx != null) {
-      writeStateFile(ctx, wsState.get());
-    }
+    writeStateFile(this, wsState.get());
   }
 
   /**
@@ -1398,7 +1402,7 @@ class ShellWsListener extends WebSocketListener {
        网络层异常（超时/DNS/断网）response 为 null，按可重连处理 */
     let httpCode : Int = 0;
     if (response != null) {
-      httpCode = response!.code;
+      httpCode = response!.code();
     }
     handleWsDown(webSocket, httpCode, 0);
   }

@@ -11,7 +11,7 @@
 
 ## 集成要点
 
-- **仅限 `#ifdef APP-PLUS` 条件编译内导入**（H5/小程序构建产物不得包含），统一走 `src/utils/keepalive.ts` 封装，业务代码不要直接 import 本插件
+- **仅限 `#ifdef APP-ANDROID` 条件编译内导入**（H5/小程序构建产物不得包含），统一走 `utils/keepalive.ts` 封装，业务代码不要直接 import 本插件
 - 改动本插件（含 AndroidManifest.xml）后需**重打自定义基座**才生效
 - service/receiver 声明在插件内置 `utssdk/app-android/AndroidManifest.xml`，云打包时自动合并；类名遵循 uni_modules 插件 ID 转驼峰规则（`uts-keepalive` → `uts.sdk.modules.utsKeepalive.*`）
 - `heartbeat()` 由 `useBabyMonitor` 复用其 25s WS 心跳定时器调用，不要另开一个 interval
@@ -32,7 +32,7 @@
 - 用户手动「强行停止」应用后，服务与广播全被禁，直到用户再次手动启动——平台行为，无法对抗
 - Doze 下系统会**忽略 WakeLock** 并限制网络，真正的杠杆是电池优化白名单
 - iOS 无前台服务概念（app-ios 为空桩），被挂起后同样依赖 server 端系统级推送
-- manifest 权限：插件内置声明 `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_CONNECTED_DEVICE` / `WAKE_LOCK` / `RECEIVE_BOOT_COMPLETED`，电池优化白名单申请在 JS 层（`src/utils/keepalive.ts`），需要应用 manifest 的 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`
+- manifest 权限：插件内置声明 `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_CONNECTED_DEVICE` / `WAKE_LOCK` / `RECEIVE_BOOT_COMPLETED`，电池优化白名单申请在 JS 层（`utils/keepalive.ts`），需要应用 manifest 的 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`
 
 ## 编译验证（改本插件后建议先本地跑一遍）
 

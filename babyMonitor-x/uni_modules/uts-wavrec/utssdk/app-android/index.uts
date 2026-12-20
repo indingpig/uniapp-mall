@@ -23,8 +23,9 @@
  * - 数字字面量后禁止直接跟方法（0.toLong() 触发扫描器错误「Identifier cannot
  *   follow number」且生成破损 Kotlin）—— 一律先存 let 变量再调方法
  * - 全局可空变量跨线程不可智能转换，须捕获局部 val 再调用
- * - okhttp3 依赖由 uni-app x 基座内置提供（标准 com.squareup.okhttp3），
- *   config.json 不要再声明；ByteString 属于 okio 包（okhttp3.ByteString 不存在）
+ * - okhttp3 依赖由 uni-app x 基座内置提供（标准 com.squareup.okhttp3:3.12.12 Java 版，
+ *   传递依赖 okio 1.15.0），config.json 不要再声明；ByteString 属于 okio 包
+ *   （okhttp3.ByteString 不存在）。本地 check-uts 的 .uts-compile-libs 须放同版本 jar
  * - 继承 Java 类须写显式 constructor + super()
  * - interface.uts 只放文档零代码（函数声明会被当重载声明炸掉 overload 解析）
  */
@@ -36,8 +37,9 @@ import AtomicBoolean from 'java.util.concurrent.atomic.AtomicBoolean';
 import AtomicLong from 'java.util.concurrent.atomic.AtomicLong';
 import Thread from 'java.lang.Thread';
 import JSONObject from 'org.json.JSONObject';
-// uni-app x Android 基座内置标准 com.squareup.okhttp3 / okio（不再使用传统基座的
-// dc.squareup.* 重打包命名空间）；config.json 不要重复声明 okhttp 依赖。
+// uni-app x Android 基座内置标准 com.squareup.okhttp3:3.12.12 / okio 1.15.0
+// （HBuilderX 4.23+ UTS 内置依赖清单，不再使用传统基座的 dc.squareup.* 重打包命名空间）；
+// config.json 不要重复声明 okhttp 依赖。
 import OkHttpClient from 'okhttp3.OkHttpClient';
 import Request from 'okhttp3.Request';
 import Response from 'okhttp3.Response';

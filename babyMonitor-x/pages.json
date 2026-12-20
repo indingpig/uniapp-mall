@@ -3,7 +3,8 @@
     {
       "path": "pages/home/index",
       "style": {
-        "navigationBarTitleText": "宝宝监护器"
+        "navigationBarTitleText": "宝宝监护器",
+        "disableScroll": true
       }
     }
   ],

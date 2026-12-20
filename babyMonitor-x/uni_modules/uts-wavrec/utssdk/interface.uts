@@ -7,7 +7,7 @@
  * 相邻不同名的声明直接 panic（uts_transforms/overload.rs "overload error
  * X != Y"，2026-11-24 云端编译三次实证）。可行先例：uts-keepalive 的
  * interface.uts 即纯注释；类型一律定义在各平台 index.uts 内并导出。
- * JS 侧类型见 src/types/uts-wavrec.d.ts（真值源 = app-android/index.uts）。
+ * JS 侧类型见 types/uts-wavrec.d.ts（真值源 = app-android/index.uts）。
  *
  * API 契约（导出于 utssdk/app-android/index.uts）：
  * - connectWS(url): 建连（异步）；getState() 轮询: 0=未连 1=连接中 2=已连
@@ -34,5 +34,5 @@
  * AGC 与固件 config.h / 前端 audioData.ts 同参：目标 RMS 2500，限幅 0.25~64。
  * 目录：<外部私有>/files/BabyCry/<name>（与 saveWav.ts 同目录）。
  * iOS：无实现（空桩），产品采集端目前仅 Android 真机。
- * 约束：仅限 APP-PLUS 条件编译内导入（业务侧统一走 src/utils/nativeWavRec.ts）。
+ * 约束：仅限 APP-ANDROID 条件编译内导入（业务侧统一走 utils/nativeWavRec.ts）。
  */

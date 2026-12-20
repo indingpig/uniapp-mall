@@ -109,16 +109,10 @@
               "extVersion": "1.0.0",
               "minVersion": "12"
             },
-            "harmony": {
-              "extVersion": "1.0.0",
-              "minVersion": ""
-            }
+            "harmony": "x"
           },
           "mp": {
-            "weixin": {
-              "extVersion": "1.0.0",
-              "minVersion": ""
-            }
+            "weixin": "x"
           }
         }
       }
