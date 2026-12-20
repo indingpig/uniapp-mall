@@ -6,6 +6,13 @@
         "navigationBarTitleText": "宝宝监护器",
         "disableScroll": true
       }
+    },
+    {
+      "path": "pages/phase2-probe/index",
+      "style": {
+        "navigationBarTitleText": "Phase 2 真机验收",
+        "disableScroll": true
+      }
     }
   ],
   "globalStyle": {

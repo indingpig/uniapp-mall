@@ -1,5 +1,5 @@
 <template>
-  <scroll-view class="page-scroll" scroll-y>
+  <scroll-view class="page-scroll">
     <view class="page">
       <!-- 探针 1：状态栏避让（var(--status-bar-height) + calc） -->
       <view class="status-bar-probe">
@@ -61,6 +61,12 @@
         <view class="btn" @click="onProbeWavRec">
           <text class="btn-text">读取 uts-wavrec 状态</text>
         </view>
+        <view class="btn" @click="onOpenPhase2Probe">
+          <text class="btn-text">打开 Phase 2 真机验收探针</text>
+        </view>
+        <view class="btn" @click="onProbeLocalNotify">
+          <text class="btn-text">发送本地测试通知</text>
+        </view>
         <text v-if="phase2Probe" class="probe-line">{{ phase2Probe }}</text>
       </view>
 
@@ -99,9 +105,11 @@ import {
   isKeepAliveAvailable,
   isKeepAliveEnabled,
   isKeepAliveRunning,
+  notifyCryLocal,
   requestPostNotifications,
 } from '@/utils/keepalive';
 import { nativeGetState } from '@/utils/nativeWavRec';
+import { isNotificationAuthorized } from '@/utils/notify';
 import { getConnectedSsid, scanWifiQr } from '@/utils/wifi';
 
 const phone = ref('');
@@ -258,6 +266,28 @@ function onProbeNotification() {
 function onProbeWavRec() {
   const state = nativeGetState();
   phase2Probe.value = `uts-wavrec 连接态：${state}（0=未连接 / 1=连接中 / 2=已连接）`;
+}
+
+function onOpenPhase2Probe() {
+  uni.navigateTo({ url: '/pages/phase2-probe/index' });
+}
+
+function onProbeLocalNotify() {
+  if (!isKeepAliveAvailable()) {
+    phase2Probe.value = '本地通知仅支持 Android 端';
+    return;
+  }
+  if (!isNotificationAuthorized()) {
+    phase2Probe.value = '系统通知未授权，请先授权或在系统设置中允许本应用通知';
+    return;
+  }
+  const state = getNotificationPermissionState();
+  if (state !== 2) {
+    phase2Probe.value = `通知权限尚未授权（state=${state}），先点上方按钮申请`;
+    return;
+  }
+  notifyCryLocal('宝宝监护器测试通知', 'Phase 2 本地通知通道验证', false, -1);
+  phase2Probe.value = '已发送本地测试通知；请下拉通知栏确认';
 }
 
 onUnmounted(() => {

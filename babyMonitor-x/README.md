@@ -130,6 +130,7 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
   - `utils/keepalive.ts` / `utils/notify.ts` 替换为真实实现：电池优化查询与申请、厂商自启动页、`moveTaskToBack`、通知权限全轮询状态机、本地哭声通知（复用 `baby_cry_alert_v2` 原生渠道；系统设置引导暂用 `uni.showModal`）
   - 迁入 `utils/hmsPush.ts`、`utils/nativeWavRec.ts`、`utils/saveWav.ts`、`utils/firmwarePush.ts`、`utils/audioData.ts`、`utils/bleEnv.ts`、`hooks/useBLE.ts`、`hooks/useBackToBackground.ts`；新工程不迁 `wavStream.ts`；WEB 端 BLE 暂走 `mock/ble-adapter.ts` 模拟器
   - `App.uvue` 接 `syncHmsPushToken()` 与保活退后台；首页新增 Phase 2 原生能力探针；新增 `tests/firmwarePush.test.ts`（9 条）
+- [ ] **Phase 2 真机验收探针页**（`pages/phase2-probe/index.uvue`，已在 `pages.json` 手工注册；首页提供入口）：覆盖 BLE 扫描/连接/DeviceInfo/WiFi 列表/配网、WAV 原生连接/录制/停止、`saveWavBase64` 测试音、LAN OTA 探测/下载/32KB 分片直推/版本回连；首页探针另补本地测试通知按钮；待打自定义基座后在测试真机执行
 - [ ] **全量替换条件编译宏**：当前已迁入的业务封装层与 hooks 已改为 `APP-ANDROID` / `APP` / `WEB`，无 `APP-PLUS` / `H5` 宏残留；`useBatteryWhitelistPrompt.ts` 与 Phase 4/5 页面迁移时继续按新宏收口（旧版 `../uniapp/` 冻结不改）
 - [x] **清空 `plus.*` 调用并沉入 UTS**（Vapor `.ts`/`.uvue` 不出现 `plus.*` 或直调 `UTSAndroid`，原生调用全部经 `utssdk` 导出并同步 `types/*.d.ts`）：
   - `utils/keepalive.ts`：电池优化白名单、自启跳转、`moveTaskToBack`、通知权限与本地通知全部改走 `uts-keepalive` 导出
