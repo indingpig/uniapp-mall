@@ -1,0 +1,29 @@
+/**
+ * interface.uts
+ * uts-hms-push 后台离线推送插件接口契约（与 src/types/uts-hms-push.d.ts 保持一致）
+ *
+ * 设计定位（2026-12-03 方案-uts-keepalive独立进程与防杀优化.md §3，阶段二）：
+ * 只做「取 HMS Push Token」这一件事——消息下发由现有 Node.js server 直连华为
+ * REST API（huaweiPush.js）承担，App 被华为 iAware 强停（stopped=true）时由
+ * 系统常驻 HMS Core 通道把哭声告警弹到锁屏。
+ *
+ * API（全部无回调，结果经轮询承载——顶层导出禁 lambda 参数铁律）：
+ * - initAndFetchToken(appId)：异步获取 Push Token（getToken 是阻塞调用，内部
+ *   跑工作线程；幂等，取过/在取直接返回）。非华为机（无 HMS Core）静默降级
+ *   state=unavailable，不影响启动。
+ * - getPushTokenState()：轮询读状态 { state, token, error }：
+ *   state: 0=idle / 1=fetching / 2=ok / 3=error / 4=unavailable
+ *
+ * Android 实现（utssdk/app-android/）：
+ * - config.json 声明 com.huawei.hms:push 远程依赖（HBuilderX 默认 Gradle 模板
+ *   出厂自带 developer.huawei.com/repo，repositories 无需自定义）
+ * - 插件内置 AndroidManifest.xml 声明 meta-data com.huawei.hms.client.appid
+ *   （appid= 公开标识，无任何密钥——省掉 agconnect-services.json 与 agcp 插件）
+ * - Token 上报（POST /api/baby/push-token）与生命周期清理由业务层
+ *   src/utils/hmsPush.ts + server/src/services/huaweiPush.js 承担
+ * iOS（utssdk/app-ios/）：无 HMS 概念，空桩——iOS 离线提醒由 server 端
+ *   ntfy 兜底推送承担（server/src/services/notify.js）。
+ *
+ * 约束：本插件仅限 APP-PLUS 条件编译内导入（见 src/utils/hmsPush.ts），
+ * H5/小程序端的构建产物不得包含它。
+ */

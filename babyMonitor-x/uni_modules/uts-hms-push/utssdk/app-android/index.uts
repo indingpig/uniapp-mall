@@ -1,0 +1,147 @@
+/**
+ * uts-hms-push Android 实现
+ *
+ * 只做一件事：拿 HMS Push Token（2026-12-03 方案-uts-keepalive独立进程与防杀
+ * 优化.md §3 阶段二）。消息下发走现有 Node.js server 直连华为 REST API，
+ * App 被华为 iAware 强停（stopped=true）时由系统常驻 HMS Core 通道把哭声
+ * 告警弹到锁屏与通知栏——这是客户端自救（:keepalive 独立进程 + 哨兵 + Job
+ * 巡检）全部失效后的最后一道系统级防线。
+ *
+ * 实现要点：
+ * - HmsInstanceId.getToken(appId, "HCM") 是**阻塞调用**（官方明确禁止主线程
+ *   调），必须放工作线程；结果经原子变量跨线程回传，JS 侧轮询读；
+ * - 非华为机（无 HMS Core）用 HuaweiApiAvailability 可用性检测静默降级
+ *   state=unavailable，不影响 App 启动与主链路；
+ * - 全轮询 API（顶层导出禁 lambda 参数铁律）；幂等：fetching 中重复调用直接
+ *   返回，取完可再次调用刷新（华为 Token 会周期性轮换，业务层比对变化后上报）；
+ * - meta-data 喂 appid（见插件 AndroidManifest.xml），免 agconnect-services.json。
+ *
+ * service/receiver 均无（本插件没有常驻组件）；类引用无需 tree-shake 保险
+ * （bundleKotlin 只丢 manifest/字符串引用的类，本插件类全部被导出代码真实引用）。
+ */
+
+import Context from 'android.content.Context';
+import Thread from 'java.lang.Thread';
+import ConnectionResult from 'com.huawei.hms.api.ConnectionResult';
+import HuaweiApiAvailability from 'com.huawei.hms.api.HuaweiApiAvailability';
+import HmsInstanceId from 'com.huawei.hms.aaid.HmsInstanceId';
+import AtomicBoolean from 'java.util.concurrent.atomic.AtomicBoolean';
+import AtomicLong from 'java.util.concurrent.atomic.AtomicLong';
+import AtomicReference from 'java.util.concurrent.atomic.AtomicReference';
+
+/* 状态机（getPushTokenState().state 口径；数字常量一律 let——字面量内联剥转换） */
+let STATE_IDLE : Long = 0;
+let STATE_FETCHING : Long = 1;
+let STATE_OK : Long = 2;
+let STATE_ERROR : Long = 3;
+let STATE_UNAVAILABLE : Long = 4;
+const ZERO_LONG : Long = 0;
+/* HMS.scope 固定 HCM（华为 Push 的标准 scope 串） */
+const HCM_SCOPE = 'HCM';
+
+/* 跨线程状态（取 Token 在工作线程、JS 在主线程轮询读） */
+let state = new AtomicLong(ZERO_LONG);
+/** 取到的 Token（可能为空串） */
+let tokenRef = new AtomicReference('');
+/** 最近一次错误描述（成功/未开始为空串） */
+let errRef = new AtomicReference('');
+/** 单飞闸：fetching 中重复 initAndFetchToken 直接忽略（幂等） */
+let fetching = new AtomicBoolean(false);
+
+/** 轮询读口返回结构（type 字面量——UTS110111163：对象字面量不用 interface） */
+type PushTokenState = {
+  state : number,
+  token : string,
+  error : string,
+}
+
+/**
+ * 初始化并异步获取 HMS Push Token（幂等：在取中重复调用直接返回）。
+ * @param appId AGC 的应用 ID（与插件 AndroidManifest meta-data 同值，公开标识）
+ * 流程：① appId 空 → unavailable；② HMS Core 可用性检测不过（非华为机/未装）
+ * → unavailable 静默降级；③ 工作线程阻塞 getToken；结果轮询 getPushTokenState。
+ */
+export function initAndFetchToken(appId : string) {
+  if (appId.length == 0) {
+    errRef.set('appId 为空，未初始化 HMS Push');
+    state.set(STATE_UNAVAILABLE);
+    return;
+  }
+  const ctx = UTSAndroid.getAppContext();
+  if (ctx == null) {
+    errRef.set('AppContext 不可用');
+    state.set(STATE_ERROR);
+    return;
+  }
+  /* 非 HMS 设备静默降级：监护告警主链路（:keepalive 壳 WS）不依赖本插件 */
+  try {
+    const status = HuaweiApiAvailability.getInstance().isHuaweiMobileServicesAvailable(ctx);
+    if (status != ConnectionResult.SUCCESS) {
+      errRef.set('HMS Core 不可用（非华为机或未装 HMS Core），状态码 ' + status + '，跳过取 Token');
+      state.set(STATE_UNAVAILABLE);
+      return;
+    }
+  }
+  catch (e) {
+    errRef.set('HMS 可用性检测失败: ' + e);
+    state.set(STATE_UNAVAILABLE);
+    return;
+  }
+  if (!fetching.compareAndSet(false, true)) {
+    return;
+  }
+  state.set(STATE_FETCHING);
+  const th = new Thread(new TokenTask(appId));
+  th.start();
+}
+
+/**
+ * 取 Token 工作任务：getToken 是阻塞调用（HTTP 往返 HMS Core，秒级超时），
+ * 绝不能在主线程跑。失败不重试——业务层在登录/启动时机重新触发即可
+ * （华为 Token 周期性轮换，重复调用是预期路径，重试语义在业务层）。
+ */
+class TokenTask implements Runnable {
+  private appId : string = '';
+
+  constructor(appId : string) {
+    this.appId = appId;
+  }
+
+  override run() {
+    try {
+      const ctx = UTSAndroid.getAppContext();
+      if (ctx == null) {
+        errRef.set('AppContext 不可用');
+        state.set(STATE_ERROR);
+        return;
+      }
+      const inst = HmsInstanceId.getInstance(ctx);
+      const token = inst.getToken(this.appId, HCM_SCOPE);
+      const t = token ?? '';
+      if (t.length > 0) {
+        tokenRef.set(t);
+        errRef.set('');
+        state.set(STATE_OK);
+      }
+      else {
+        errRef.set('HMS 返回空 token');
+        state.set(STATE_ERROR);
+      }
+    }
+    catch (e) {
+      errRef.set('getToken 失败: ' + e);
+      state.set(STATE_ERROR);
+    }
+    fetching.set(false);
+  }
+}
+
+/**
+ * 轮询读口：{ state, token, error }。业务层在 fetching→ok 后取 token 上报，
+ * state=error 时按 error 文案记日志，unavailable 静默跳过。
+ */
+export function getPushTokenState() : PushTokenState {
+  const st = state.get().toInt();
+  const result : PushTokenState = { state: st, token: tokenRef.get() ?? '', error: errRef.get() ?? '' };
+  return result;
+}

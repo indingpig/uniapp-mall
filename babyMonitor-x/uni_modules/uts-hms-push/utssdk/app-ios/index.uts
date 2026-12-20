@@ -1,0 +1,26 @@
+/**
+ * uts-hms-push iOS 空桩
+ *
+ * iOS 无 HMS 概念：华为 Push Kit 仅覆盖华为/HMS 机型。iOS 端 App 切后台被
+ * 系统挂起后的哭声提醒由 server 端系统级兜底推送承担
+ * （server/src/services/notify.js → ntfy；APNs 接入为远期候选，不在本方案）。
+ *
+ * 本文件仅为 iOS 构建提供合法入口，签名与返回结构（type PushTokenState）和
+ * Android 实现保持一致，保证 src/utils/hmsPush.ts 跨端调用无平台分叉。
+ */
+
+type PushTokenState = {
+  state : number,
+  token : string,
+  error : string,
+}
+
+export function initAndFetchToken(appId : string) {
+  // 空实现：iOS 无 HMS
+}
+
+export function getPushTokenState() : PushTokenState {
+  // 恒 unavailable（业务层据此静默跳过）
+  const result : PushTokenState = { state: 4, token: '', error: 'iOS 无 HMS，离线提醒走 ntfy 兜底' };
+  return result;
+}

@@ -74,14 +74,16 @@ pnpm install              # 仅安装工具链依赖（typescript / tsx / @dclou
 pnpm run scan:legacy      # 只读扫描 ../uniapp/src，输出迁移基线（追加 --json 输出逐文件明细）
 pnpm test                 # node --test + tsx，运行 tests/**/*.test.ts（支持 tsconfig 的 @/ 别名）
 pnpm run type-check       # tsc --noEmit，校验根目录纯 TS 层（api/ constants/ hooks/ utils/）
+node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本机 HBuilderX；可传插件 id 或全量）
 ```
 
 - **本地联调**：复制 `.env.development.example` 为 `.env.development`（已被 `.gitignore` 忽略，勿提交）并填入局域网 server 地址；`pages/home/index.uvue` 顶部会展示 `VITE_WS_URL` 注入结果
 - **目录约定**：本工程为 HBuilderX 根目录结构，`api/`、`constants/`、`hooks/`、`utils/`、`types/`、`tests/` 均在项目根目录（无 `src/`），`@/*` 与 HBuilderX 一致映射到项目根 `./`
 - `tsconfig.json`：仅覆盖上述根目录的 `.ts` 与 `types/**/*.d.ts`（`main.ts` 入口依赖 `.uvue`/`vue`，交由 HBuilderX 校验）；全局类型由 `types/env.d.ts` 提供 `uni`（`@dcloudio/types`）与 `ImportMetaEnv`（`VITE_API_BASE_URL` / `VITE_WS_URL`）
 - lint 方案：`@uni-helper/eslint-config` 当前不解析 `.uvue`，本工程暂不接 ESLint；以 HBuilderX 编译 + `tsc --noEmit`（纯 TS 层）+ 单测作为守卫，Phase 3 样式底座落地后再评估
-- UTS 类型壳：随插件在 Phase 2 迁入 `types/*.d.ts`（顶层不加 `export`，保持 `declare module` 环境声明），与 `uni_modules` 源码同步维护
-- 单测基线：覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`firmwarePush.ts` 分片/取消状态机、`family.ts` 解析与错误码映射（随 Phase 1 平移一并落；当前 `tests/smoke.test.ts` 为空仓期冒烟）
+- UTS 类型壳：已迁入 `types/*.d.ts`（uts-keepalive / uts-wavrec / uts-hms-push / bin-bluetooth；顶层不加 `export`，保持 `declare module` 环境声明），与 `uni_modules` 源码同步维护
+- UTS 本地编译 classpath：`libVapor` 不含 okhttp/okio 与 HMS 依赖，本地自查前把对应 jar/aar 放进 `.uts-compile-libs/<pluginId>/`（已 gitignore，勿提交；HMS 三个 aar：push/base/opendevice）
+- 单测基线：已覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`family.ts` 解析与脱敏（23 条）；`firmwarePush.ts` 分片/取消状态机待 Phase 2 迁入后补
 
 ---
 
@@ -118,17 +120,18 @@ pnpm run type-check       # tsc --noEmit，校验根目录纯 TS 层（api/ cons
 
 目标：彻底移除 5+ Runtime（`plus.*`）与 `#ifdef APP-PLUS`，补齐 `manifest.json` 权限与模块，4 个 UTS 插件编译通过并完成核心原生链路真机验证。
 
-- [ ] **先补本地 UTS 编译校验脚本**：适配 `../uniapp/scripts/check-uts.mjs` 的 uni-app x classpath 模式（原脚本绑传统 `lib.5plus.base-release.jar`），改完插件先秒级本地自查再提交 20 分钟云端基座
-- [ ] **补齐 `manifest.json` 权限与模块**：
-  - 迁入原 `manifest.config.ts` 的全部 Android 权限（BLE 扫描/连接、定位、`CAMERA`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`RECEIVE_BOOT_COMPLETED`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`WAKE_LOCK`、`VIBRATE`、`CHANGE_NETWORK_STATE`/`CHANGE_WIFI_STATE`/`ACCESS_*`、`bluetooth_le` 硬件声明）
-  - 开启 `uni.scanCode` 所需的扫码模块（如 `uni-barcode-scanning`）
+- [x] **先补本地 UTS 编译校验脚本**：`scripts/check-uts.mjs` 适配 uni-app x 蒸汽模式（`isX: true` + `getDefaultJar(3)` libVapor classpath + adm-zip 解 aar）；4 个插件本地 kotlinc 均通过；okhttp/okio jar 与 HMS aar 放 `.uts-compile-libs/<pluginId>/` 本地缓存（已 gitignore，勿提交）
+- [x] **补齐 `manifest.json` 权限与模块**：
+  - 原 `manifest.config.ts` 的 20 条 Android 权限已迁入 `app-android.distribute.permissions`（BLE 扫描/连接、定位、`CAMERA`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`RECEIVE_BOOT_COMPLETED`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`WAKE_LOCK`、`VIBRATE`、`CHANGE_NETWORK_STATE`/`CHANGE_WIFI_STATE`/`ACCESS_*`）
+  - `uni.scanCode` 在 uni-app x 为内置实现（camera/MLKit 自动带入），无需 `uni-barcode-scanning` 模块，仅需 `CAMERA` 权限
+  - 待办：`uses-feature android.hardware.bluetooth_le` 不在 manifest.json 支持范围内，需 `nativeResources/android/AndroidManifest.xml`（需正式包名，Phase 6 切正式包名后补）
 - [ ] **全量替换条件编译宏**：按 Phase 1 扫描基线清扫全仓 `#ifdef APP-PLUS`（横跨 `keepalive.ts`、`notify.ts`、`hmsPush.ts`、`nativeWavRec.ts`、`saveWav.ts`、`wavStream.ts`、`useBatteryWhitelistPrompt.ts` 及页面文件），按语义改为 `APP-ANDROID` 或 `APP`
 - [ ] **清空 4 个文件中的 `plus.*` 调用并沉入 UTS**（注意 Vapor `lang="ts"` 不能直调 `UTSAndroid`，原生调用须全部经 `utssdk` 导出，并同步更新 `types/*.d.ts`）：
   - `utils/keepalive.ts`：将 `PowerManager` / `Intent` / `Settings` / `Uri` / `Build`（电池优化白名单、自启跳转、`moveTaskToBack`）迁入 `uts-keepalive`
   - `utils/notify.ts`：Android 13+ `POST_NOTIFICATIONS` 运行时授权通过 `uts-keepalive` 导出的 `UTSAndroid.requestSystemPermission` 封装调用；**定案统一复用 `uts-keepalive` 的原生 `NotificationManager`（`baby_cry_alert_v2` 通道）发本地哭声通知**，不引入 `uni-push 2.0`
   - `utils/saveWav.ts`：移除 `plus.android` / `plus.io`，原生直写迁入 `uts-wavrec`
   - `utils/wavStream.ts`：废弃旧 JS 桥流式写路，统一走 `uts-wavrec` 原生收流写盘
-- [ ] **适配 4 个 `uni_modules` UTS 插件**（同步更新对应 `types/*.d.ts` 类型声明）：
+- [ ] **适配 4 个 `uni_modules` UTS 插件**（本地适配与编译自查已完成：okhttp 命名空间改标准 `okhttp3.*`/`okio.*`、`response!.code()` 改属性 `response!.code`、`package.json` 补 `uni-app-x` 声明、`types/*.d.ts` 已迁入；4 插件本地 kotlinc 均通过，待云端基座与真机验证）：
   - `uts-keepalive`：将 `dc.squareup.okhttp3.*` 改为标准 `okhttp3.*`（切勿在 `config.json` 重复声明 okhttp 依赖）；核对 uni-app x 内置 OkHttp 版本对 `response!.code()` 的兼容性；补齐 `package.json` 的 `uni-app-x` 声明；保留 Service/Receiver 显式引用防 tree-shake；**验证 `:keepalive` 独立进程冷启（如开机广播）下 `UTSAndroid.getAppContext()` 可用性**（Service/Receiver 内部优先直接透传 `this`/`context`）
   - `uts-wavrec`：将 `dc.squareup.okhttp3.*` / `dc.squareup.okio.ByteString` 改为 `okhttp3.*` / `okio.ByteString`；补齐 `uni-app-x` 声明
   - `uts-hms-push`：补齐 `uni-app-x` 声明；本插件通过 `AndroidManifest.xml` 的 `<meta-data android:name="com.huawei.hms.client.appid">` 注入公开 AppID（**不依赖 `agconnect-services.json`**）。**注意**：AGC 强绑定 `AppID + 包名 + 签名 SHA-256`，开发期使用临时包名无法拿到真实 Token——本阶段仅验证编译通过与失败/非华为机静默降级，真实 Token 上报与离线收推后置至 Phase 6 切回正式包名与签名后验证

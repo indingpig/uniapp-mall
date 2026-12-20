@@ -30,3 +30,6 @@ agconnect-services.json
 # 本地测试音频与调试导出
 *.wav
 *.pcm
+
+# UTS 插件本地编译 classpath（云端 Maven 依赖的本地 jar/aar 缓存，见 scripts/check-uts.mjs）
+.uts-compile-libs/
