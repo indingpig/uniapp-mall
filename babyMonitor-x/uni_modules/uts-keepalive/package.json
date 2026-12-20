@@ -11,7 +11,7 @@
   ],
   "engines": {
     "HBuilderX": "^3.95",
-    "uni-app-x": "^5.41"
+    "uni-app-x": "^5.39"
   },
   "dcloudext": {
     "type": "uts",

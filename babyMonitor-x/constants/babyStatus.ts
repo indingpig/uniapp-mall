@@ -8,7 +8,7 @@
  * 双轴取色（规范第 6 节，勿混淆）：
  * - STATUS_META.color = 状态语义色（标题色轴）
  * - ACTION_BADGES.tone = 动作级别色（绿=仅记录、琥珀=记录+事件、红=立即推送）
- * 表情双轨制（第 1 节）：face 为首页大表情，固定品牌橙 #E8825A（*-orange.svg，
+ * 表情双轨制（第 1 节）：face 为首页大表情，固定品牌橙 #E8825A（*-orange.png，
  * 亲和不焦虑）；事件流/图例小图标随状态语义色（EVENT_META）。
  * 色值与 styles/uni.scss 的状态 token 保持一致（TS 侧无法引用 SCSS 变量，改动需两边同步）。
  */
@@ -49,12 +49,12 @@ export interface StatusMeta {
 }
 
 export const STATUS_META: Record<CardState, StatusMeta> = {
-  sleep: { text: '正在安睡', color: colors.primaryDeep, face: '/static/icons/face-sleep-orange.svg' },
-  awake: { text: '清醒中', color: colors.amber, face: '/static/icons/face-awake-orange.svg' },
-  active: { text: '清醒活跃', color: colors.orange, face: '/static/icons/face-active.svg' },
-  noise: { text: '有动静', color: colors.warmGray, face: '/static/icons/face-pulse.svg' },
-  cry: { text: '正在哭泣', color: colors.danger, face: '/static/icons/face-cry-orange.svg' },
-  offline: { text: '设备离线', color: colors.warmGray, face: '/static/icons/face-sleep-offline.svg' },
+  sleep: { text: '正在安睡', color: colors.primaryDeep, face: '/static/icons/face-sleep-orange.png' },
+  awake: { text: '清醒中', color: colors.amber, face: '/static/icons/face-awake-orange.png' },
+  active: { text: '清醒活跃', color: colors.orange, face: '/static/icons/face-active.png' },
+  noise: { text: '有动静', color: colors.warmGray, face: '/static/icons/face-pulse.png' },
+  cry: { text: '正在哭泣', color: colors.danger, face: '/static/icons/face-cry-orange.png' },
+  offline: { text: '设备离线', color: colors.warmGray, face: '/static/icons/face-sleep-offline.png' },
 };
 
 /** 状态 → 动作级别徽章（Pill 的 tone），离线态无动作徽章 */

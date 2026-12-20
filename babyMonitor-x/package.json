@@ -7,6 +7,10 @@
   "scripts": {
     "preinstall": "npx only-allow pnpm",
     "scan:legacy": "node scripts/scan-legacy.mjs",
+    "convert:rpx": "node scripts/convert-rpx.mjs",
+    "check:ucss": "node scripts/check-ucss.mjs",
+    "gen:iconfont": "node scripts/gen-iconfont.mjs",
+    "gen:illustrations": "node scripts/gen-illustrations.mjs",
     "test": "node --import tsx --test \"tests/**/*.test.ts\"",
     "type-check": "tsc --noEmit"
   },

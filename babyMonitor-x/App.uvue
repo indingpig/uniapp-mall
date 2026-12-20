@@ -65,6 +65,12 @@ onExit(() => {
 </script>
 
 <style>
+/* 全局图标字体（38 枚单色交互图标，配套 components/AppIcon/AppIcon.uvue Unicode 直显） */
+@font-face {
+  font-family: 'baby-monitor';
+  src: url('/static/fonts/baby-monitor.ttf');
+}
+
 /* 每个页面公共css */
 .uni-row {
   flex-direction: row;

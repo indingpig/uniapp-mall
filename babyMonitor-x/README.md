@@ -43,7 +43,7 @@ babycryMonitor/
 ### 3.1 导入 HBuilderX
 
 - 请直接将 **`babyMonitor-x/` 本目录**作为独立项目导入 HBuilderX，**不要导入外层仓库根目录**，避免与 `../uniapp/` 的项目识别、基座与构建缓存冲突。
-- HBuilderX 版本建议 **≥ 5.41**（确保完整支持蒸汽模式与 `<script setup lang="ts">`）。
+- HBuilderX 版本建议 **≥ 5.39**（确保完整支持蒸汽模式与 `<script setup lang="ts">`）。
 
 ### 3.2 启动共用后端
 
@@ -138,8 +138,8 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
   - `utils/saveWav.ts`：改走 `uts-wavrec.saveWavBase64` 原生直写；WEB 保留浏览器下载
   - `utils/wavStream.ts`：新工程不再迁入，采集统一走 `uts-wavrec` 原生收流写盘
 - [ ] **适配 4 个 `uni_modules` UTS 插件**（本地适配与编译自查已完成：okhttp 命名空间改标准 `okhttp3.*`/`okio.*`、`response!.code()` 保留带括号方法调用（uni-app x 内置 OkHttp 3.12.12 为 Java 版）、`package.json` 补 `uni-app-x` 声明、`types/*.d.ts` 已迁入；4 插件本地 kotlinc 均通过，待云端基座与真机验证）：
-  - `uts-keepalive`：将 `dc.squareup.okhttp3.*` 改为标准 `okhttp3.*`（云基座内置 `com.squareup.okhttp3:okhttp:3.12.12`，切勿在 `config.json` 重复声明依赖）；OkHttp 版本已核对为 3.12.12（Java 版），`response!.code()` 带括号调用；补齐 `package.json` 的 `uni-app-x` 声明；保留 Service/Receiver 显式引用防 tree-shake；`:keepalive` 独立进程已改为 Service 缓存 ApplicationContext + 透传 `this` 落盘（WS 回调不再依赖 `UTSAndroid.getAppContext()`）；新增导出 `isIgnoringBatteryOptimizations` / `requestIgnoreBatteryOptimizations` / `openAutoStartSettings` / `moveTaskToBack` / `requestPostNotifications` / `getNotificationPermissionState` / `notifyCryLocal` 与 iOS 空桩，业务层已接线；待真机验证
-  - `uts-wavrec`：将 `dc.squareup.okhttp3.*` / `dc.squareup.okio.ByteString` 改为 `okhttp3.*` / `okio.ByteString`；补齐 `uni-app-x` 声明；新增 `saveWavBase64` 原生直写与 iOS 空桩，`utils/saveWav.ts` 已切换；待真机验证
+  - `uts-keepalive`：将 `dc.squareup.okhttp3.*` 改为标准 `okhttp3.*`；实测 uni-app x 云打包中各 UTS 插件为独立 Gradle 子模块（编译期不自动继承宿主 classpath），需在 `config.json` 显式声明与宿主一致的 `com.squareup.okhttp3:okhttp:3.12.12`（Java 版，`response!.code()` 带括号调用）；补齐 `package.json` 的 `uni-app-x` 声明；保留 Service/Receiver 显式引用防 tree-shake；`:keepalive` 独立进程已改为 Service 缓存 ApplicationContext + 透传 `this` 落盘（WS 回调不再依赖 `UTSAndroid.getAppContext()`）；新增导出 `isIgnoringBatteryOptimizations` / `requestIgnoreBatteryOptimizations` / `openAutoStartSettings` / `moveTaskToBack` / `requestPostNotifications` / `getNotificationPermissionState` / `notifyCryLocal` 与 iOS 空桩，业务层已接线；待真机验证
+  - `uts-wavrec`：将 `dc.squareup.okhttp3.*` / `dc.squareup.okio.ByteString` 改为 `okhttp3.*` / `okio.ByteString`，并在 `config.json` 显式声明 `com.squareup.okhttp3:okhttp:3.12.12` 与 `com.squareup.okio:okio:1.15.0`；补齐 `uni-app-x` 声明；新增 `saveWavBase64` 原生直写与 iOS 空桩，`utils/saveWav.ts` 已切换；待真机验证
   - `uts-hms-push`：补齐 `uni-app-x` 声明；业务层 `utils/hmsPush.ts` 已迁入并在 `App.uvue` 冷启接 `syncHmsPushToken()`；本插件通过 `AndroidManifest.xml` 的 `<meta-data android:name="com.huawei.hms.client.appid">` 注入公开 AppID（**不依赖 `agconnect-services.json`**）。**注意**：AGC 强绑定 `AppID + 包名 + 签名 SHA-256`，开发期使用临时包名无法拿到真实 Token——本阶段仅验证编译通过与失败/非华为机静默降级，真实 Token 上报与离线收推后置至 Phase 6 切回正式包名与签名后验证
   - `bin-bluetooth`：核对插件市场最新蒸汽模式兼容版本（当前 `package.json` 已声明 `uni-app-x`），`hooks/useBLE.ts` / `utils/bleEnv.ts` 已迁入（WEB 暂走 `mock/ble-adapter.ts` 模拟器），重点实测 `@UTSJS.keepAlive` 持续回调与完整配网扫描/连接/订阅链路
 - [ ] **扩展与权限/二进制网络 API 核对**：
@@ -152,12 +152,12 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 
 目标：按 Phase 1 探针结果与基线清单建好 UCSS 底座和自动化转换脚本，迁完 6 个公共组件，完成 Go/No-Go 里程碑评审。
 
-- [ ] **编写批量转换脚本**（基于 Phase 1 精确基线）：
-  - 批量将字面 `rpx` 与 `rpx($px)` 统一换算为 `px`（按设计稿 390px 逻辑宽：`750rpx = 390px`）
-  - 校验残留的 `#ifdef APP-PLUS`、`gap` / `.gap-*`、无 `flex-row` 的 scoped `display: flex`、后代/兄弟/伪元素选择器与 `position: sticky`
-- [ ] **图标与静态 SVG 改造**：
-  - 38 个单色交互图标（原 `utils/icons.ts` 的 base64 SVG）：`baby-monitor.json` 现有 34 个字形、需补齐缺失的 4 个；复用 `../uniapp/scripts/gen-iconfont.mjs` 前先检查新增 SVG 是否含 `transform=` 或非自闭合标签；产出 `/static/fonts/baby-monitor.ttf`，封装 `<AppIcon>` 用 `uni.loadFontFace` / `@font-face` + `<text>` Unicode 直显
-  - 10 个静态 `.svg` 插画（`face-*.svg` × 6、`ic-radar*.svg` × 3、`ic-monitor-wave.svg` × 1）：批量栅格化为 3x 高清 PNG / WebP（注意 `STATUS_META` 引用的 3 个 `face-*-orange.svg` 源文件在 `../uniapp/src/static/icons/` 而非 `disign/` 图标库）
+- [x] **编写批量转换脚本**（基于 Phase 1 精确基线）：
+  - `scripts/convert-rpx.mjs`（`pnpm run convert:rpx`）：批量将字面 `rpx` 与 `rpx($px)` 按设计稿 390px 逻辑宽（`750rpx = 390px`）换算为 `px`，保护注释/`url()`/`@function`，实测 dry-run 精确命中旧工程全部 385 处 `rpx()` 与 778 处字面 `rpx`（0 漏报）
+  - `scripts/check-ucss.mjs`（`pnpm run check:ucss`）：静态扫描校验残留 `#ifdef APP-PLUS`/`H5`、`rpx`、`gap`/`.gap-*`、未配 `flex-direction` 的 `display: flex`、后代/兄弟/伪元素/结构伪类选择器、多字体栈、`position: sticky` 与 `plus.*`/`UTSAndroid`
+- [x] **图标与静态 SVG 改造**：
+  - 38 个单色交互图标（`scripts/gen-iconfont.mjs`，`pnpm run gen:iconfont`）：沿用 `baby-monitor.json` 原 34 个码点并补齐 `error` / `radar-f1` / `radar-f3` / `radar-off` 共 38 字形；修复旧管线弧线中心偏移与 TrueType 三次曲线失真，支持按 SVG `viewBox` 居中、反白镂空（`error` 感叹号）与 `[DESCENT=-150, ASCENT=850]` 垂直居中；产出 `/static/fonts/baby-monitor.ttf`、`constants/iconGlyphs.ts`，已在 `App.uvue` 注册 `@font-face` 并封装 `components/AppIcon/AppIcon.uvue`（`easycom` 嵌套目录 + `defineOptions({ styleIsolation: 'app' })`）
+  - 10 个静态 `.svg` 插画（`scripts/gen-illustrations.mjs`，`pnpm run gen:illustrations`）：从 `../uniapp/src/static/icons/` 批量栅格化为 3x 高清 PNG（6 张大脸 `312×312`、`ic-monitor-wave` `256×256`、3 张雷达帧 `112×112`，共 59.3 KB）至 `static/icons/*.png`，并同步更新 `constants/babyStatus.ts` `STATUS_META` 路径为 `.png`
 - [ ] **UCSS 样式体系重构**（按 Phase 1 SCSS 探针结论落地）：
   - 统一尺寸单位为 `px` / `%`，彻底清除全部 `rpx`
   - 原 `vite.config.ts` `additionalData` 自动注入的 6 个 SCSS 文件（`uni.scss`、`page-layout.scss`、`state.scss`、`list-item.scss`、`section.scss`、`patterns.scss`）：按 Phase 1 探针结果收口至根 `uni.scss` 或各文件显式 `@use`（若实测某 mixin 不兼容则直接展平）

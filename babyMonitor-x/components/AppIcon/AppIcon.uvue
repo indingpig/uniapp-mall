@@ -1,0 +1,51 @@
+<script setup lang="ts">
+import { computed } from 'vue';
+import { colors, type ColorName } from '@/constants/colors';
+import { ICON_GLYPHS, type IconName } from '@/constants/iconGlyphs';
+
+defineOptions({
+  styleIsolation: 'app',
+});
+
+const props = withDefaults(defineProps<{
+  /** 图标名称（对应 /static/fonts/baby-monitor.ttf 中 38 枚单色字形） */
+  name: IconName;
+  /** 图标尺寸：传数字时自动按 px 处理（设计稿 390px 逻辑宽口径） */
+  size?: number | string;
+  /** 颜色：优先解析 constants/colors.ts 语义色名（如 'primary'/'ink'/'white'），否则透传原色值 */
+  color?: ColorName | string;
+}>(), {
+  size: 20,
+  color: 'ink',
+});
+
+const glyph = computed(() => ICON_GLYPHS[props.name] ?? '');
+
+const resolvedColor = computed(() => {
+  const palette = colors as Record<string, string>;
+  return palette[props.color] ?? props.color;
+});
+
+const resolvedSize = computed(() => (
+  typeof props.size === 'number' ? `${props.size}px` : props.size
+));
+
+const iconStyle = computed(() => ({
+  fontSize: resolvedSize.value,
+  lineHeight: resolvedSize.value,
+  color: resolvedColor.value,
+}));
+</script>
+
+<template>
+  <text class="app-icon" :style="iconStyle">{{ glyph }}</text>
+</template>
+
+<style lang="scss">
+.app-icon {
+  font-family: baby-monitor;
+  font-style: normal;
+  font-weight: normal;
+  text-align: center;
+}
+</style>
