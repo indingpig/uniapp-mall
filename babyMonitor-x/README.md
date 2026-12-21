@@ -181,12 +181,12 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
   - 完成 `pages/home/index.uvue`（主 Tab 单页容器壳 + 双向交叉转场 + 返回退后台拦截 + `onShow` 驱动 `checkBatteryWhitelistPrompt` 与 `onHide` 统一收口 `AppModal`/`AppSheet`；原探针页保留至 `pages/poc-probe/index.uvue`）
   - 完成 **`views/tabs/HomeTab.uvue`**（完整三分支视图：未登录首屏 / 首次空态 / 正常与离线仪表盘 + 加入家庭双弹框，17 枚图标切 `<AppIcon>`、静态插画切 `.png`、零 `rpx`/`gap`/后代选择器），并迁入 `hooks/useBatteryWhitelistPrompt.ts` 与 `hooks/useCapsuleGap.ts`
   - **真机验收与工期校准**：华为真机已验收未登录首屏、手动加入码弹框（快捷称呼高亮、红底校验提示、取消收口）与编译零告警；真机日志抓到旧自定义基座未打入 `uni-clipboard`（`detectClipboardCode` 已加 `try/catch` 静默降级，待 Step 4b/Phase 5 新 API 汇总后统一重打一次自定义基座）；**样板速率验证极快**（单页 1,812 行最复杂视图一次通过 `check:ucss` 零违规与蒸汽模式零警告编译），后续 Step 4b（`login`/`register`/`account` + 3 个 Tab）与 Phase 5 可按该模板直接提速推进
-- [ ] **Step 4b：其余主 Tab 与认证链路**
+- [x] **Step 4b：其余主 Tab 与认证链路（2026-12-21 全部完成）**
   - [x] `pages/login/index.uvue`、`pages/register/index.uvue`、`pages/account/index.uvue`（2026-12-21 已迁移并登记进 `pages.json`，华为真机实测登录页五态/固定节距报错/忘记密码弹框与注册页 5 字段布局零报错通过）
-  - [ ] 其余 3 个 Tab 视图（与 `HomeTab` 均须声明顶层 `defineOptions({ styleIsolation: 'app' })`，取代旧 `options: { virtualHost: true, styleIsolation: 'shared' }`）：
-    - `HistoryTab`（`<scroll-view>` 升级为 `<list-view>`）
-    - `SettingsTab`
-    - `StatsTab`
+  - [x] 其余 3 个 Tab 视图全部迁入并接入 `pages/home/index.uvue` 主壳（均声明顶层 `defineOptions({ styleIsolation: 'app' })`，通过 `check:ucss` 零违规与 HBuilderX 5.39 零警告差量编译）：
+    - `views/tabs/HistoryTab.uvue`（时间线滚动区升级为原生 `<list-view>` + `<list-item>`）
+    - `views/tabs/StatsTab.uvue`（固定顶栏 + `<scroll-view>`，拆清后代/兄弟选择器）
+    - `views/tabs/SettingsTab.uvue`（显式行分割线、`online-badge` 显式 `<text>`、开发者选项内挂 3 个探针页入口）
 
 ### Phase 5：硬件、家庭共享与开发者二级页迁移（按 Step 4a 实测速率排期）
 

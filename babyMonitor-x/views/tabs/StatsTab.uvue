@@ -1,0 +1,1042 @@
+<script setup lang="ts">
+import type { CryEpisode, DailySegmentStat } from '@/api/baby';
+import { computed, onMounted, ref, watch } from 'vue';
+import { fetchDailyStats, fetchStatsRange } from '@/api/baby';
+import { CACHE_KEY } from '@/constants/cache';
+import { colors } from '@/constants/colors';
+import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { fmtDateKey, fmtDuration } from '@/utils/babyEvents';
+import { switchMainTab } from '@/utils/mainTab';
+
+/**
+ * 统计 Tab 面板（uni-app x 蒸汽模式 + UCSS 版）
+ *
+ * 改造要点：
+ * - 顶层声明 styleIsolation: 'app' 复用全局原子类
+ * - 固定顶栏 + flex: 1 <scroll-view> 替代 .sticky-top
+ * - 清除全部后代/兄弟选择器（trend-badge / bars--month / dist-row--emphasized / partial-banner + card）
+ * - 图标全切 <AppIcon>，空态插画切 .png，按钮切 AppButton props
+ */
+defineOptions({
+  styleIsolation: 'app',
+});
+
+const props = defineProps<{
+  active: boolean;
+  pageVisible: boolean;
+}>();
+
+const visible = computed(() => props.active && props.pageVisible);
+const { capsuleTopGap } = useCapsuleGap();
+
+/* ------------------------------------------------------------------ */
+/*  首次空态门控                                                        */
+/* ------------------------------------------------------------------ */
+const hasPairedDevice = ref<boolean>(true);
+
+function onTabShow() {
+  const paired = uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE) as { name?: string } | string | null;
+  hasPairedDevice.value = !!(paired && typeof paired === 'object' && paired.name);
+  loadPeriod();
+}
+
+function goPairing() {
+  uni.navigateTo({
+    url: '/pages/pairing/index',
+    fail: () => {
+      uni.showToast({ title: '配对页将在 Phase 5 迁入', icon: 'none' });
+    },
+  });
+}
+
+function onHelpTap() {
+  uni.showToast({ title: '帮助中心开发中', icon: 'none' });
+}
+
+/* ------------------------------------------------------------------ */
+/*  周期分段（今日 / 本周 / 本月）                                       */
+/* ------------------------------------------------------------------ */
+type Period = 'today' | 'week' | 'month';
+const PERIODS: { key: Period; label: string }[] = [
+  { key: 'today', label: '今日' },
+  { key: 'week', label: '本周' },
+  { key: 'month', label: '本月' },
+];
+const period = ref<Period>('week');
+
+const daily = ref<DailySegmentStat[]>([]);
+const sleepMs = ref(0);
+const sleepMsByDay = ref<Record<string, number>>({});
+const cryEpisodes = ref<CryEpisode[]>([]);
+const distribution = ref<{ status: string; ms: number; ratio: number }[]>([]);
+const sleepSplit = ref<{ nightMs: number; napMs: number }>({ nightMs: 0, napMs: 0 });
+const monitoredMs = ref(0);
+const selectedDayIndex = ref<number | null>(null);
+const selectedSeg = ref<string | null>(null);
+const prevDayCry = ref(0);
+const prevDaySleepMs = ref(0);
+const WEEKDAY = '日一二三四五六';
+
+const DIST_META: Record<string, { label: string; color: string }> = {
+  sleeping: { label: '安睡', color: colors.primary },
+  awake: { label: '清醒', color: colors.gold },
+  playing: { label: '清醒活跃', color: colors.orange },
+  crying: { label: '哭闹', color: colors.danger },
+};
+
+function setPeriod(key: Period) {
+  if (period.value === key)
+    return;
+  period.value = key;
+  selectedDayIndex.value = null;
+  selectedSeg.value = null;
+  loadPeriod();
+}
+
+function toggleDay(i: number) {
+  selectedDayIndex.value = selectedDayIndex.value === i ? null : i;
+}
+
+function dayStart(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+function applyRange(range: Awaited<ReturnType<typeof fetchStatsRange>>) {
+  sleepMs.value = range.summary.sleepMs;
+  sleepMsByDay.value = range.sleepByDay;
+  cryEpisodes.value = range.cryEpisodes;
+  distribution.value = range.distribution;
+  sleepSplit.value = range.sleepSplit;
+  monitoredMs.value = range.summary.monitoredMs;
+}
+
+async function loadPeriod() {
+  if (!hasPairedDevice.value)
+    return;
+  try {
+    const now = Date.now();
+    if (period.value === 'today') {
+      const todayStart = dayStart(now);
+      const [todayRange, prevDaily] = await Promise.all([
+        fetchStatsRange(todayStart, now),
+        fetchDailyStats(2),
+      ]);
+      applyRange(todayRange);
+      daily.value = todayRange.days;
+      prevDayCry.value = prevDaily.length > 1 ? prevDaily[0].cryCount : 0;
+      prevDaySleepMs.value = prevDaily.length > 1 ? prevDaily[0].sleepMs : 0;
+      return;
+    }
+
+    if (period.value === 'week') {
+      const start = dayStart(now - 6 * 86_400_000);
+      const range = await fetchStatsRange(start, now);
+      daily.value = range.days;
+      applyRange(range);
+      return;
+    }
+
+    const d = new Date();
+    const thisMonthStart = new Date(d.getFullYear(), d.getMonth(), 1);
+    thisMonthStart.setHours(0, 0, 0, 0);
+    const prevMonthStart = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+    prevMonthStart.setHours(0, 0, 0, 0);
+    const spanDays = Math.ceil((now - prevMonthStart.getTime()) / 86_400_000) + 1;
+    const [dailyStats, range] = await Promise.all([
+      fetchDailyStats(spanDays),
+      fetchStatsRange(thisMonthStart.getTime(), now),
+    ]);
+    daily.value = dailyStats;
+    applyRange(range);
+  }
+  catch { /* 离线时保留空数据 */ }
+}
+
+/* ------------------------------------------------------------------ */
+/*  展示计算                                                            */
+/* ------------------------------------------------------------------ */
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+const dayOfMonth = (dateKey: string): number => Number(dateKey.slice(8));
+const todayKey = computed(() => fmtDateKey(Date.now()));
+const monthPrefix = computed(() => todayKey.value.slice(0, 7));
+const prevMonthPrefix = computed(() => {
+  const d = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+});
+const elapsedDays = computed(() => Math.max(1, dayOfMonth(todayKey.value)));
+
+const todayEpisodes = computed(() =>
+  cryEpisodes.value.filter(e => fmtDateKey(e.startTime) === todayKey.value),
+);
+
+const todaySleepMs = computed(() => sleepMsByDay.value[todayKey.value] ?? 0);
+const yestSleepMs = computed(() =>
+  period.value === 'today'
+    ? prevDaySleepMs.value
+    : (sleepMsByDay.value[fmtDateKey(Date.now() - 86_400_000)] ?? 0),
+);
+const todayMonitoredMs = computed(() => monitoredMs.value);
+
+function sumSleepByDay(prefix: string): number {
+  let s = 0;
+  for (const [k, ms] of Object.entries(sleepMsByDay.value)) {
+    if (k.startsWith(prefix))
+      s += ms;
+  }
+  return s;
+}
+
+const monthSleepMs = computed(() => sumSleepByDay(monthPrefix.value));
+const prevMonthSleepMs = computed(() =>
+  daily.value
+    .filter(d => d.date.startsWith(prevMonthPrefix.value))
+    .reduce((s, d) => s + d.sleepMs, 0),
+);
+const monthMaxSleep = computed(() => {
+  const entries = Object.entries(sleepMsByDay.value).filter(([k, ms]) => k.startsWith(monthPrefix.value) && ms > 0);
+  if (entries.length === 0)
+    return null;
+  return entries.reduce((a, b) => (b[1] > a[1] ? b : a));
+});
+const monthSleepAvg = computed(() => monthSleepMs.value / elapsedDays.value);
+
+const cryTotal = computed(() => {
+  const scope = period.value === 'month'
+    ? daily.value.filter(d => d.date.startsWith(monthPrefix.value))
+    : period.value === 'today'
+      ? daily.value.filter(d => d.date === todayKey.value)
+      : daily.value;
+  return scope.reduce((s, d) => s + d.cryCount, 0);
+});
+const prevMonthCry = computed(() =>
+  daily.value.filter(d => d.date.startsWith(prevMonthPrefix.value)).reduce((s, d) => s + d.cryCount, 0),
+);
+
+const monthBuckets = computed(() => {
+  if (period.value !== 'month')
+    return [];
+  const n = new Date();
+  const monthLen = new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate();
+  const bounds: [number, number][] = [[1, 7], [8, 14], [15, 21], [22, 28], [29, monthLen]];
+  const cur = daily.value.filter(d => d.date.startsWith(monthPrefix.value));
+  return bounds.map(([a, b]) => {
+    const seg = cur.filter(d => dayOfMonth(d.date) >= a && dayOfMonth(d.date) <= b);
+    return {
+      key: `${a}-${b}日`,
+      label: `${a}-${b}日`,
+      sleepMs: seg.reduce((s, d) => s + d.sleepMs, 0),
+      cry: seg.reduce((s, d) => s + d.cryCount, 0),
+    };
+  });
+});
+
+const chartBars = computed(() => {
+  if (period.value === 'week') {
+    return daily.value.map((d, i) => {
+      const isToday = i === daily.value.length - 1;
+      const incomplete = !isToday && !d.hasData;
+      return {
+        key: d.date,
+        label: isToday ? '今天' : `周${WEEKDAY[new Date(`${d.date}T00:00:00`).getDay()]}`,
+        sleepMs: d.sleepMs,
+        cry: d.cryCount,
+        selectable: !incomplete,
+        isToday,
+        incomplete,
+      };
+    });
+  }
+  return monthBuckets.value.map(b => ({ ...b, selectable: false, isToday: false, incomplete: false }));
+});
+const sleepMax = computed(() => Math.max(1, ...chartBars.value.map(b => b.sleepMs)));
+const cryMax = computed(() => Math.max(1, ...chartBars.value.map(b => b.cry)));
+
+const weekIncompleteDays = computed(() =>
+  period.value === 'week' ? chartBars.value.filter(b => b.incomplete).length : 0,
+);
+const weekValidDays = computed(() => daily.value.filter(d => d.hasData).length);
+const hasPartialBanner = computed(() => weekIncompleteDays.value > 0 && period.value === 'week');
+
+function barHeight(value: number, max: number): string {
+  if (max <= 0 || value <= 0)
+    return '6%';
+  return `${Math.max(6, Math.round((value / max) * 100))}%`;
+}
+
+const selectedDay = computed(() => (selectedDayIndex.value === null ? null : daily.value[selectedDayIndex.value]));
+
+function drillToDay() {
+  const d = selectedDay.value;
+  if (!d)
+    return;
+  if (selectedDayIndex.value === daily.value.length - 1) {
+    setPeriod('today');
+    return;
+  }
+  switchMainTab('history', { drillDate: d.date });
+}
+
+const sleepValue = computed(() => {
+  if (selectedDay.value)
+    return fmtDuration(sleepMsByDay.value[selectedDay.value.date] ?? 0);
+  if (period.value === 'today')
+    return fmtDuration(todaySleepMs.value);
+  if (period.value === 'month')
+    return `日均 ${fmtDuration(monthSleepAvg.value)}`;
+  return fmtDuration(sleepMs.value);
+});
+
+const sleepAvgText = computed(() => {
+  const n = Math.max(1, daily.value.filter(d => d.hasData).length);
+  return fmtDuration(sleepMs.value / n);
+});
+
+const sleepMaxDay = computed(() => {
+  const entries = Object.entries(sleepMsByDay.value).filter(([, ms]) => ms > 0);
+  if (entries.length === 0)
+    return null;
+  return entries.reduce((a, b) => (b[1] > a[1] ? b : a));
+});
+
+const selectedDayLabel = computed(() => {
+  const d = selectedDay.value;
+  if (!d)
+    return '';
+  const date = new Date(`${d.date}T00:00:00`);
+  const isToday = d.date === todayKey.value;
+  return `${isToday ? '今天' : `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())}`} · 周${WEEKDAY[date.getDay()]}`;
+});
+
+const sleepSub = computed(() => {
+  if (selectedDay.value)
+    return `已选中：${selectedDayLabel.value} · 点击空白处返回汇总`;
+  if (period.value === 'today') {
+    if (todayMonitoredMs.value === 0)
+      return '今天暂未监测到设备数据';
+    return `夜间 ${fmtDuration(sleepSplit.value.nightMs)} · 小睡 ${fmtDuration(sleepSplit.value.napMs)}`;
+  }
+  if (period.value === 'month') {
+    const max = monthMaxSleep.value;
+    return `合计 ${fmtDuration(monthSleepMs.value)} · 最长 ${max ? `${fmtDuration(max[1])}（${max[0].slice(5, 7)}/${pad2(dayOfMonth(max[0]))}）` : '--'}`;
+  }
+  if (weekIncompleteDays.value > 0)
+    return `日均（按 ${weekValidDays.value} 个有效日计算）`;
+  return `日均 ${sleepAvgText.value}${sleepMaxDay.value ? ` · 最长 ${fmtDuration(sleepMaxDay.value[1])}（周${WEEKDAY[new Date(`${sleepMaxDay.value[0]}T00:00:00`).getDay()]}）` : ''}`;
+});
+
+function trendOf(cur: number, base: number): 'up' | 'down' | null {
+  if ((cur === 0 && base === 0) || cur === base)
+    return null;
+  return cur > base ? 'up' : 'down';
+}
+
+const trendSleep = computed<'up' | 'down' | null>(() => {
+  if (period.value === 'today')
+    return trendOf(todaySleepMs.value, yestSleepMs.value);
+  if (period.value === 'month')
+    return trendOf(monthSleepMs.value, prevMonthSleepMs.value);
+  return null;
+});
+
+const trendCry = computed<'up' | 'down' | null>(() => {
+  if (period.value === 'today')
+    return trendOf(cryTotal.value, prevDayCry.value);
+  if (period.value === 'month')
+    return trendOf(cryTotal.value, prevMonthCry.value);
+  return null;
+});
+
+const cryBadgeText = computed(() => {
+  if (period.value === 'today') {
+    const diff = cryTotal.value - prevDayCry.value;
+    return `较昨日 ${diff > 0 ? `+${diff}` : diff}`;
+  }
+  return `较上月 ${trendCry.value === 'up' ? '↑' : '↓'}`;
+});
+
+const cryValue = computed(() => `${selectedDay.value ? selectedDay.value.cryCount : cryTotal.value} 次`);
+
+const subEpisodes = computed(() => {
+  if (period.value === 'today')
+    return todayEpisodes.value;
+  if (period.value === 'month')
+    return cryEpisodes.value.filter(e => fmtDateKey(e.startTime).startsWith(monthPrefix.value));
+  return cryEpisodes.value;
+});
+
+const cryAvgText = computed(() => {
+  const list = subEpisodes.value.map(e => e.durationMs);
+  if (list.length === 0)
+    return '--';
+  return fmtDuration(list.reduce((s, ms) => s + ms, 0) / list.length);
+});
+
+const cryMaxText = computed(() => {
+  const list = subEpisodes.value.map(e => e.durationMs);
+  return list.length > 0 ? fmtDuration(Math.max(...list)) : '--';
+});
+
+const crySub = computed(() => {
+  if (selectedDay.value)
+    return `已选中：${selectedDayLabel.value} · 点击空白处返回汇总`;
+  if (period.value === 'month')
+    return `平均每周 ${(cryTotal.value * 7 / elapsedDays.value).toFixed(1)} 次 · 单次最长 ${cryMaxText.value}`;
+  if (period.value === 'week' && weekIncompleteDays.value > 0)
+    return `有效日数据 · ${weekIncompleteDays.value} 天部分数据未计入`;
+  return `平均单次 ${cryAvgText.value} · 最长 ${cryMaxText.value}`;
+});
+
+function hhmm(ts: number): string {
+  const d = new Date(ts);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+const neutralRatio = computed(() =>
+  Math.max(0, 1 - distribution.value.reduce((s, d) => s + d.ratio, 0)),
+);
+
+const currentPeriodLabel = computed(() => PERIODS.find(p => p.key === period.value)?.label ?? '');
+
+onMounted(() => {
+  if (visible.value)
+    onTabShow();
+});
+
+watch(visible, (v) => {
+  if (v)
+    onTabShow();
+});
+</script>
+
+<template>
+  <view class="stats-shell">
+    <!-- 顶部固定标题栏 -->
+    <view class="navbar" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : undefined">
+      <text class="page-title text-main font-bold">统计</text>
+    </view>
+
+    <scroll-view class="stats-scroll">
+      <view class="stats-body">
+        <!-- ========= 首次空态门控 ========= -->
+        <template v-if="!hasPairedDevice">
+          <view class="empty">
+            <image class="empty__img" src="/static/icons/ic-monitor-wave.png" mode="aspectFit" />
+            <text class="empty__title text-main font-semibold">还没有统计数据</text>
+            <text class="empty__text text-secondary">连接宝宝监护器后，这里会展示宝宝的睡眠与哭闹统计</text>
+          </view>
+          <AppButton size="cta" icon="bluetooth" text="去配对设备" @click="goPairing" />
+          <text class="help-link text-secondary text-center" @click="onHelpTap">如何配对？查看教程</text>
+          <view class="card rights-card bg-card rounded-lg mt-6">
+            <text class="rights-card__title text-main font-bold">连接后你将看到</text>
+            <view class="rights-row flex items-center mt-4">
+              <view class="event-chip rounded-full bg-primary-soft flex items-center justify-center shrink-0">
+                <AppIcon name="moon" :size="16" color="primary" />
+              </view>
+              <text class="rights-row__text text-main ml-3 flex-1">睡眠时长趋势与周/月对比</text>
+            </view>
+            <view class="rights-row flex items-center mt-3">
+              <view class="event-chip rounded-full bg-danger-soft flex items-center justify-center shrink-0">
+                <AppIcon name="droplet" :size="16" color="danger" />
+              </view>
+              <text class="rights-row__text text-main ml-3 flex-1">哭闹次数与持续时长</text>
+            </view>
+            <view class="rights-row flex items-center mt-3">
+              <view class="event-chip rounded-full bg-amber-soft flex items-center justify-center shrink-0">
+                <AppIcon name="bar-chart" :size="16" color="amber" />
+              </view>
+              <text class="rights-row__text text-main ml-3 flex-1">状态时间分布占比</text>
+            </view>
+          </view>
+        </template>
+
+        <template v-else>
+          <!-- ========= 周期分段控件 ========= -->
+          <view class="seg bg-card rounded-pill flex items-center px-1">
+            <view
+              v-for="p in PERIODS"
+              :key="p.key"
+              class="seg__item flex-1 flex items-center justify-center rounded-pill"
+              :class="{ 'seg__item--active bg-primary': period === p.key }"
+              @click="setPeriod(p.key)"
+            >
+              <text class="seg__label" :class="period === p.key ? 'text-white font-medium' : 'text-secondary'">{{ p.label }}</text>
+            </view>
+          </view>
+
+          <!-- 部分数据提示条（本周有离线整天时） -->
+          <view v-if="hasPartialBanner" class="partial-banner rounded-lg flex items-center">
+            <AppIcon name="wifi-off" :size="16" color="amberInk" />
+            <text class="partial-banner__text ml-2 flex-1">本周有 {{ weekIncompleteDays }} 天设备离线，相关数据未计入</text>
+          </view>
+
+          <!-- ========= 睡眠时长卡 ========= -->
+          <view
+            class="card bg-card rounded-card"
+            :class="hasPartialBanner ? 'mt-4' : 'mt-6'"
+            @click="selectedDayIndex = null"
+          >
+            <view class="flex items-center justify-between">
+              <text class="card__title text-main font-semibold">睡眠时长</text>
+              <view
+                v-if="trendSleep"
+                class="trend-badge rounded-pill flex items-center"
+                :class="{ 'trend-badge--rose': trendSleep === 'down' }"
+              >
+                <text
+                  class="trend-badge__text"
+                  :class="{ 'trend-badge__text--rose': trendSleep === 'down' }"
+                >
+                  {{ period === 'today' ? '较昨日' : '较上月' }} {{ trendSleep === 'up' ? '↑' : '↓' }}
+                </text>
+              </view>
+            </view>
+            <view
+              class="stat-value-row flex items-center"
+              @click.stop="selectedDay && drillToDay()"
+            >
+              <text class="stat-value text-main font-bold flex-1">{{ sleepValue }}</text>
+              <template v-if="selectedDay">
+                <text class="drill-hint text-secondary">查看当天</text>
+                <view class="ml-1">
+                  <AppIcon name="chevron-right" :size="14" color="muted" />
+                </view>
+              </template>
+            </view>
+            <text class="stat-sub text-secondary">{{ sleepSub }}</text>
+
+            <!-- 今日：夜间/小睡分解条 -->
+            <template v-if="period === 'today' && todaySleepMs > 0">
+              <view class="sleep-split flex overflow-hidden rounded-pill mt-4">
+                <view class="sleep-split__seg" :style="{ flexGrow: sleepSplit.nightMs, backgroundColor: colors.primary }" />
+                <view
+                  v-if="sleepSplit.napMs > 0"
+                  class="sleep-split__seg"
+                  :style="{ flexGrow: sleepSplit.napMs, backgroundColor: colors.zone1 }"
+                />
+              </view>
+              <view class="mt-2 flex flex-col">
+                <view class="dist-row flex items-center mt-2">
+                  <view class="dist-row__dot rounded-full" :style="{ backgroundColor: colors.primary }" />
+                  <text class="dist-row__label text-main flex-1 ml-2">夜间睡眠</text>
+                  <text class="dist-row__value text-secondary">
+                    {{ fmtDuration(sleepSplit.nightMs) }} · {{ Math.round(sleepSplit.nightMs / todaySleepMs * 100) }}%
+                  </text>
+                </view>
+                <view class="dist-row flex items-center mt-2">
+                  <view class="dist-row__dot rounded-full" :style="{ backgroundColor: colors.zone1 }" />
+                  <text class="dist-row__label text-main flex-1 ml-2">小睡</text>
+                  <text class="dist-row__value text-secondary">
+                    {{ fmtDuration(sleepSplit.napMs) }} · {{ Math.round(sleepSplit.napMs / todaySleepMs * 100) }}%
+                  </text>
+                </view>
+              </view>
+            </template>
+
+            <!-- 本周 / 本月柱状图 -->
+            <view v-else-if="period !== 'today'" class="bars flex items-end justify-between mt-4">
+              <view
+                v-for="(b, i) in chartBars"
+                :key="b.key"
+                class="bars__col flex-1 flex flex-col"
+                :class="{ 'bars__col--gap': i > 0 }"
+                @click.stop="b.selectable && toggleDay(i)"
+              >
+                <view class="bars__zone flex-1 w-full flex items-end justify-center">
+                  <view v-if="b.incomplete" class="bars__offline">
+                    <AppIcon name="wifi-off" :size="20" color="amberInk" />
+                  </view>
+                  <view
+                    v-else
+                    class="bars__bar rounded-sm w-full"
+                    :class="{ 'bars__bar--month': period === 'month' }"
+                    :style="{
+                      height: barHeight(b.sleepMs, sleepMax),
+                      backgroundColor: selectedDayIndex === i ? colors.primaryDeep : (b.isToday ? colors.primary : colors.zone1),
+                    }"
+                  />
+                </view>
+                <text
+                  class="bars__label text-secondary"
+                  :class="{
+                    'bars__label--today text-main': b.isToday || selectedDayIndex === i,
+                    'bars__label--incomplete': b.incomplete,
+                  }"
+                >
+                  {{ b.label }}
+                </text>
+              </view>
+            </view>
+          </view>
+
+          <!-- ========= 哭闹次数卡 ========= -->
+          <view class="card bg-card rounded-card mt-6" @click="selectedDayIndex = null">
+            <view class="flex items-center justify-between">
+              <text class="card__title text-main font-semibold">哭闹次数</text>
+              <view v-if="period === 'week' && cryTotal > 0" class="trend-badge trend-badge--amber rounded-pill">
+                <text class="trend-badge__text trend-badge__text--amber">{{ cryTotal }} 次</text>
+              </view>
+              <view
+                v-else-if="trendCry"
+                class="trend-badge rounded-pill"
+                :class="{ 'trend-badge--rose': trendCry === 'up' }"
+              >
+                <text
+                  class="trend-badge__text"
+                  :class="{ 'trend-badge__text--rose': trendCry === 'up' }"
+                >
+                  {{ cryBadgeText }}
+                </text>
+              </view>
+            </view>
+            <view
+              class="stat-value-row flex items-center"
+              @click.stop="selectedDay && drillToDay()"
+            >
+              <text class="stat-value text-main font-bold flex-1">{{ cryValue }}</text>
+              <template v-if="selectedDay">
+                <text class="drill-hint text-secondary">查看当天</text>
+                <view class="ml-1">
+                  <AppIcon name="chevron-right" :size="14" color="muted" />
+                </view>
+              </template>
+            </view>
+            <text class="stat-sub text-secondary">{{ crySub }}</text>
+
+            <!-- 今日：哭闹明细行 -->
+            <view v-if="period === 'today' && todayEpisodes.length > 0" class="mt-1 flex flex-col">
+              <view
+                v-for="ep in todayEpisodes"
+                :key="ep.startTime"
+                class="episode-row flex items-center mt-2"
+              >
+                <text class="episode-row__time text-secondary">{{ hhmm(ep.startTime) }}</text>
+                <view class="episode-row__dot rounded-full ml-2" />
+                <text class="episode-row__text text-main flex-1 ml-2">哭闹 · 持续 {{ fmtDuration(ep.durationMs) }}</text>
+              </view>
+            </view>
+
+            <!-- 本周 / 本月柱状图 -->
+            <view v-else-if="period !== 'today'" class="bars flex items-end justify-between mt-4">
+              <view
+                v-for="(b, i) in chartBars"
+                :key="b.key"
+                class="bars__col flex-1 flex flex-col"
+                :class="{ 'bars__col--gap': i > 0 }"
+                @click.stop="b.selectable && toggleDay(i)"
+              >
+                <view class="bars__zone flex-1 w-full flex items-end justify-center">
+                  <view v-if="b.incomplete" class="bars__offline">
+                    <AppIcon name="wifi-off" :size="20" color="amberInk" />
+                  </view>
+                  <view
+                    v-else
+                    class="bars__bar rounded-sm w-full"
+                    :class="{ 'bars__bar--month': period === 'month' }"
+                    :style="{
+                      height: barHeight(b.cry, cryMax),
+                      backgroundColor: selectedDayIndex === i ? colors.dangerInk : (b.isToday && b.cry > 0 ? colors.danger : colors.zone3),
+                    }"
+                  />
+                </view>
+                <text
+                  class="bars__label text-secondary"
+                  :class="{
+                    'bars__label--today text-main': b.isToday || selectedDayIndex === i,
+                    'bars__label--incomplete': b.incomplete,
+                  }"
+                >
+                  {{ b.label }}
+                </text>
+              </view>
+            </view>
+          </view>
+
+          <!-- ========= 状态时间分布卡 ========= -->
+          <view class="card bg-card rounded-card mt-6">
+            <view class="flex items-center justify-between">
+              <text class="card__title text-main font-semibold">状态时间分布</text>
+              <text class="period-meta text-secondary">{{ currentPeriodLabel }}</text>
+            </view>
+            <view v-if="distribution.length > 0" class="dist-bar flex overflow-hidden rounded-pill mt-4">
+              <view
+                v-for="(d, i) in distribution"
+                :key="d.status"
+                :style="{ flexGrow: d.ratio, backgroundColor: DIST_META[d.status]?.color ?? colors.cardSoft }"
+                class="dist-bar__seg"
+                :class="{
+                  'dist-bar__seg--first': i === 0,
+                  'dist-bar__seg--last': i === distribution.length - 1 && neutralRatio <= 0,
+                }"
+                @click.stop="selectedSeg = selectedSeg === d.status ? null : d.status"
+              />
+              <view
+                v-if="neutralRatio > 0"
+                class="dist-bar__seg"
+                :style="{ flexGrow: neutralRatio, backgroundColor: colors.cardSoft }"
+              />
+            </view>
+            <view v-if="distribution.length > 0" class="mt-4 flex flex-col">
+              <view
+                v-for="d in distribution"
+                :key="d.status"
+                class="dist-row flex items-center mt-2"
+              >
+                <view class="dist-row__dot rounded-full" :style="{ backgroundColor: DIST_META[d.status]?.color }" />
+                <text
+                  class="dist-row__label text-main flex-1 ml-2"
+                  :class="{ 'dist-row__label--emphasized': selectedSeg === d.status }"
+                >
+                  {{ DIST_META[d.status]?.label ?? d.status }}
+                </text>
+                <text
+                  class="dist-row__value text-secondary"
+                  :class="{ 'dist-row__value--emphasized': selectedSeg === d.status }"
+                >
+                  {{ fmtDuration(d.ms) }} · {{ Math.round(d.ratio * 100) }}%
+                </text>
+              </view>
+            </view>
+            <text v-else class="dist-empty text-secondary mt-4">暂无采样数据</text>
+            <text class="footnote text-muted text-center mt-3">其余为有动静事件片段，不计入状态时长</text>
+          </view>
+        </template>
+      </view>
+    </scroll-view>
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.stats-shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+.navbar {
+  flex-shrink: 0;
+  padding-top: calc(var(--status-bar-height) + 6px);
+  padding-left: 20px;
+  padding-right: 20px;
+  padding-bottom: 12px;
+  background-color: $color-bg;
+}
+
+.page-title {
+  @include page-title;
+  font-family: $font-family-base;
+  line-height: 36px;
+}
+
+.stats-scroll {
+  flex: 1;
+}
+
+.stats-body {
+  display: flex;
+  flex-direction: column;
+  padding-top: 4px;
+  padding-left: 20px;
+  padding-right: 20px;
+  @include pb-safe(92px);
+}
+
+/* ---------- 分段控件（h42 r22） ---------- */
+.seg {
+  height: 42px;
+  border: 1px solid $color-border;
+
+  &__item {
+    height: 36px;
+
+    &--active {
+      box-shadow: 0 1px 4px rgba(60, 50, 30, 0.08);
+    }
+  }
+
+  &__label {
+    font-family: $font-family-base;
+    font-size: 14px;
+    line-height: 20px;
+  }
+}
+
+/* ---------- 卡片通用 ---------- */
+.card {
+  @include card-base($shadow: false);
+  display: flex;
+  flex-direction: column;
+}
+
+.card__title {
+  font-family: $font-family-base;
+  font-size: 16px;
+  line-height: 22px;
+}
+
+.period-meta {
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.stat-value {
+  margin-top: 8px;
+  font-family: $font-family-base;
+  font-size: 22px;
+  line-height: 28px;
+}
+
+.stat-sub {
+  margin-top: 4px;
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* ---------- 环比徽章 ---------- */
+.trend-badge {
+  padding: 3px 9px;
+  background-color: $color-primary-soft;
+
+  &--amber {
+    background-color: $color-amber-soft;
+  }
+
+  &--rose {
+    background-color: $color-danger-soft;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: $color-primary-deep;
+  }
+
+  &__text--amber {
+    color: $color-amber-ink;
+  }
+
+  &__text--rose {
+    color: $color-danger;
+  }
+}
+
+/* ---------- 7 日柱状 / 本月周聚合 5 柱 ---------- */
+.bars {
+  height: 68px;
+
+  &__col {
+    height: 68px;
+  }
+
+  &__col--gap {
+    margin-left: 4px;
+  }
+
+  &__zone {
+    min-height: 0;
+  }
+
+  &__bar {
+    max-width: 21px;
+    min-height: 4px;
+    transition-property: height;
+    transition-duration: 150ms;
+    transition-timing-function: ease;
+  }
+
+  &__bar--month {
+    max-width: 44px;
+    border-radius: 8px;
+  }
+
+  &__offline {
+    margin-bottom: 5px;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+  }
+
+  &__label {
+    width: 100%;
+    margin-top: 4px;
+    text-align: center;
+    font-family: $font-family-base;
+    font-size: 10px;
+    line-height: 14px;
+
+    &--today {
+      font-weight: 500;
+    }
+
+    &--incomplete {
+      color: $color-amber-ink;
+    }
+  }
+}
+
+/* ---------- 今日睡眠分解条 ---------- */
+.sleep-split {
+  height: 22px;
+
+  &__seg {
+    min-width: 12px;
+  }
+}
+
+/* ---------- 状态分布堆叠条 ---------- */
+.dist-bar {
+  height: 12px;
+
+  &__seg--first {
+    border-radius: 6px 0 0 6px;
+  }
+
+  &__seg--last {
+    border-radius: 0 6px 6px 0;
+  }
+}
+
+.dist-row {
+  &__dot {
+    width: 7px;
+    height: 7px;
+  }
+
+  &__label {
+    font-family: $font-family-base;
+    font-size: 14px;
+    line-height: 20px;
+
+    &--emphasized {
+      font-weight: 700;
+    }
+  }
+
+  &__value {
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 18px;
+
+    &--emphasized {
+      color: $color-text-primary;
+      font-weight: 600;
+    }
+  }
+}
+
+.dist-empty {
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 19px;
+}
+
+/* ---------- 今日哭闹明细行 ---------- */
+.episode-row {
+  min-height: 24px;
+
+  &__time {
+    width: 44px;
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  &__dot {
+    width: 7px;
+    height: 7px;
+    background-color: $color-danger;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 14px;
+    line-height: 20px;
+  }
+}
+
+.footnote {
+  font-family: $font-family-base;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.drill-hint {
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+/* ---------- 首次空态 ---------- */
+.empty {
+  @include empty-state;
+
+  &__img {
+    @include empty-img;
+  }
+
+  &__title {
+    margin-top: 8px;
+    font-family: $font-family-base;
+    font-size: 19px;
+    line-height: 26px;
+  }
+
+  &__text {
+    @include empty-text;
+    max-width: 250px;
+    font-family: $font-family-base;
+  }
+}
+
+.help-link {
+  margin-top: 10px;
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.rights-card {
+  &__title {
+    font-family: $font-family-base;
+    font-size: 15px;
+    line-height: 21px;
+  }
+}
+
+.rights-row {
+  &__text {
+    font-family: $font-family-base;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+  }
+}
+
+.event-chip {
+  width: 32px;
+  height: 32px;
+}
+
+/* ---------- 部分数据态 ---------- */
+.partial-banner {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background-color: $color-amber-soft;
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    font-weight: 500;
+    color: $color-amber-ink;
+  }
+}
+</style>

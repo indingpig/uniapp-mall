@@ -14,13 +14,16 @@ import {
   switchMainTab,
   useMainTab,
 } from '@/utils/mainTab';
+import HistoryTab from '@/views/tabs/HistoryTab.uvue';
 import HomeTab from '@/views/tabs/HomeTab.uvue';
+import SettingsTab from '@/views/tabs/SettingsTab.uvue';
+import StatsTab from '@/views/tabs/StatsTab.uvue';
 
 /**
- * 单页 Tab 容器主壳（uni-app x 蒸汽模式版，Step 4a）
+ * 单页 Tab 容器主壳（uni-app x 蒸汽模式完整版，Phase 4 全部 4 个主 Tab 已接入）
  *
  * 结构：
- * - HomeTab 首屏挂载（常驻保活 WebSocket）；其余 3 个 Tab 面板懒挂载，Step 4b 依次替换为真实视图；
+ * - HomeTab 首屏挂载（常驻保活 WebSocket）；HistoryTab / StatsTab / SettingsTab 首访懒挂载；
  * - CustomTabBar 唯一常驻实例（未登录态隐藏）；
  * - AppModal / AppSheet 唯一挂载点，并在宿主 onHide 统一收口；
  * - 统一承载 Android 返回退后台拦截（useBackToBackground）与电池优化白名单首次引导。
@@ -110,10 +113,6 @@ function onTabChange(key: MainTabKey) {
   switchMainTab(key);
 }
 
-function openProbePage(path: string) {
-  uni.navigateTo({ url: path });
-}
-
 // Android 硬件返回键：后台保活开启时退后台而非退出进程
 useBackToBackground();
 
@@ -149,54 +148,18 @@ defineExpose({ getActiveMainTab });
 
 <template>
   <view class="shell">
-    <!-- 面板 1：HomeTab 常驻保活 -->
+    <!-- 4 个主 Tab 面板：HomeTab 常驻；其余首访懒挂载 -->
     <view class="tab-panel" :class="panelClass('home')">
       <HomeTab ref="homeTabRef" :active="activeTab === 'home'" :page-visible="pageVisible" />
     </view>
-
-    <!-- 面板 2：HistoryTab 占位（Step 4b 替换） -->
     <view v-if="visited.history" class="tab-panel" :class="panelClass('history')">
-      <view class="stub-page">
-        <view class="stub-header">
-          <text class="stub-title font-bold text-main">历史记录</text>
-        </view>
-        <view class="stub-card bg-card rounded-card border">
-          <text class="stub-desc text-secondary">HistoryTab（升级 &lt;list-view&gt;）将在 Step 4b 迁入。</text>
-        </view>
-      </view>
+      <HistoryTab :active="activeTab === 'history'" :page-visible="pageVisible" />
     </view>
-
-    <!-- 面板 3：StatsTab 占位（Step 4b 替换） -->
     <view v-if="visited.stats" class="tab-panel" :class="panelClass('stats')">
-      <view class="stub-page">
-        <view class="stub-header">
-          <text class="stub-title font-bold text-main">数据统计</text>
-        </view>
-        <view class="stub-card bg-card rounded-card border">
-          <text class="stub-desc text-secondary">StatsTab 将在 Step 4b 迁入。</text>
-        </view>
-      </view>
+      <StatsTab :active="activeTab === 'stats'" :page-visible="pageVisible" />
     </view>
-
-    <!-- 面板 4：SettingsTab 占位（Step 4b 替换，暂留探针调试入口） -->
     <view v-if="visited.settings" class="tab-panel" :class="panelClass('settings')">
-      <view class="stub-page">
-        <view class="stub-header">
-          <text class="stub-title font-bold text-main">设置</text>
-        </view>
-        <view class="stub-card bg-card rounded-card border">
-          <text class="stub-desc text-secondary">SettingsTab 将在 Step 4b 迁入。开发期可从此进入底层验收探针：</text>
-          <view class="mt-3">
-            <AppButton size="quick" variant="secondary" text="Phase 1 底层探针页" @click="openProbePage('/pages/poc-probe/index')" />
-          </view>
-          <view class="mt-2">
-            <AppButton size="quick" variant="secondary" text="Phase 2 原生链路探针" @click="openProbePage('/pages/phase2-probe/index')" />
-          </view>
-          <view class="mt-2">
-            <AppButton size="quick" variant="secondary" text="Phase 3 Go/No-Go 组件验收" @click="openProbePage('/pages/phase3-probe/index')" />
-          </view>
-        </view>
-      </view>
+      <SettingsTab :active="activeTab === 'settings'" :page-visible="pageVisible" />
     </view>
 
     <!-- 唯一常驻底栏实例 -->
@@ -304,37 +267,5 @@ defineExpose({ getActiveMainTab });
     opacity: 0;
     transform: translate3d(9px, 0, 0);
   }
-}
-
-.stub-page {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  padding-top: calc(var(--status-bar-height) + 12px);
-  padding-left: 20px;
-  padding-right: 20px;
-  background-color: $color-bg;
-}
-
-.stub-header {
-  padding-bottom: 12px;
-}
-
-.stub-title {
-  font-family: $font-family-base;
-  font-size: 26px;
-  line-height: 34px;
-}
-
-.stub-card {
-  @include card-base;
-  display: flex;
-  flex-direction: column;
-}
-
-.stub-desc {
-  font-family: $font-family-base;
-  font-size: 13px;
-  line-height: 20px;
 }
 </style>

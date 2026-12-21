@@ -1,0 +1,863 @@
+<script setup lang="ts">
+import type { DeviceData } from '@/api/baby';
+import type { MonitorSettings } from '@/utils/monitorSettings';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { logoutAccount } from '@/api/auth';
+import { fetchDevice, fetchDeviceSettings, updateDeviceSettings } from '@/api/baby';
+import { fetchFamilyOverview, removeFamilyMember } from '@/api/family';
+import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { showAppModal } from '@/utils/appModal';
+import { isDebugMode, setDebugMode } from '@/utils/debugMode';
+import {
+  clearFamilyIdentity,
+  familyErrorMessage,
+  getFamilyMember,
+  getFamilyOwner,
+  getFamilyRole,
+} from '@/utils/family';
+import { syncHmsPushToken, unbindHmsPushToken } from '@/utils/hmsPush';
+import {
+  isKeepAliveAvailable,
+  isKeepAliveRunning,
+  syncKeepAliveConfig,
+} from '@/utils/keepalive';
+import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
+import { ensureNotificationEnabled, guideOffSystemNotification, isNotificationAuthorized } from '@/utils/notify';
+import { clearPairingRecords, hasLocalPairing } from '@/utils/storage';
+
+/**
+ * 设置 Tab 面板（uni-app x 蒸汽模式 + UCSS 版）
+ *
+ * 改造要点：
+ * - 顶层声明 styleIsolation: 'app' 复用全局原子类
+ * - 固定顶栏 + flex: 1 <scroll-view> 替代 .sticky-top
+ * - 拆掉 .row--dim-body .row-body 后代选择器，行间用显式 <view class="row-divider" />
+ * - .online-badge 文案显式包在 <text> 内，图标全切 <AppIcon>
+ * - copyDebugToken 的 uni.setClipboardData 加 try/catch 防旧基座缺模块抛错
+ */
+defineOptions({
+  styleIsolation: 'app',
+});
+
+const props = defineProps<{
+  active: boolean;
+  pageVisible: boolean;
+}>();
+
+const visible = computed(() => props.active && props.pageVisible);
+const { capsuleTopGap } = useCapsuleGap();
+
+function navigateOrHint(url: string, fallbackTitle: string) {
+  uni.navigateTo({
+    url,
+    fail: () => {
+      uni.showToast({ title: fallbackTitle, icon: 'none' });
+    },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  设备信息                                                            */
+/* ------------------------------------------------------------------ */
+
+const device = ref<DeviceData>({
+  name: '婴儿监护器',
+  connectionText: '未连接',
+  signalStrength: 0,
+  isOnline: false,
+});
+
+const hasPairedDevice = ref(false);
+
+function loadDevice() {
+  fetchDevice().then((d) => {
+    if (d)
+      device.value = d;
+  }).catch(() => {
+    device.value = { ...device.value, isOnline: false, connectionText: '无法连接服务器' };
+  });
+}
+
+let devicePollTimer: ReturnType<typeof setInterval> | null = null;
+
+function startDevicePoll() {
+  if (devicePollTimer)
+    return;
+  devicePollTimer = setInterval(loadDevice, 5000);
+}
+
+function stopDevicePoll() {
+  if (devicePollTimer) {
+    clearInterval(devicePollTimer);
+    devicePollTimer = null;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  监控设置                                                            */
+/* ------------------------------------------------------------------ */
+
+const settings = ref<MonitorSettings>(loadMonitorSettings());
+const systemNotifyAuth = ref(true);
+
+const pushNotifySwitch = computed({
+  get: () => settings.value.pushNotify && systemNotifyAuth.value,
+  set: (v: boolean) => {
+    settings.value.pushNotify = v;
+  },
+});
+
+function loadSettings() {
+  settings.value = loadMonitorSettings();
+}
+
+function persistSettings() {
+  persistMonitorSettings(settings.value);
+}
+
+async function onPushNotifyChange() {
+  if (!settings.value.pushNotify) {
+    persistSettings();
+    syncKeepAliveConfig();
+    unbindHmsPushToken();
+    guideOffSystemNotification();
+    return;
+  }
+  const ok = await ensureNotificationEnabled();
+  if (ok) {
+    persistSettings();
+    syncKeepAliveConfig();
+    syncHmsPushToken();
+    return;
+  }
+  settings.value.pushNotify = false;
+  persistSettings();
+  uni.showToast({ title: '需在系统设置中允许通知后再开启', icon: 'none' });
+}
+
+const cryAlertSaving = ref(false);
+let cryAlertSeq = 0;
+
+function onCryAlertChange() {
+  if (cryAlertSaving.value)
+    return;
+  const next = settings.value.cryAlert;
+  const seq = ++cryAlertSeq;
+  cryAlertSaving.value = true;
+  persistSettings();
+  updateDeviceSettings({ cryAlertEnabled: next }).catch((e) => {
+    if (seq !== cryAlertSeq)
+      return;
+    settings.value.cryAlert = !next;
+    persistSettings();
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  }).finally(() => {
+    if (seq === cryAlertSeq)
+      cryAlertSaving.value = false;
+  });
+}
+
+function syncCryAlertFromServer() {
+  fetchDeviceSettings().then((s) => {
+    if (s && typeof s.cryAlertEnabled === 'boolean') {
+      settings.value.cryAlert = s.cryAlertEnabled;
+      persistSettings();
+    }
+  }).catch(() => {});
+}
+
+/* ------------------------------------------------------------------ */
+/*  后台守护                                                            */
+/* ------------------------------------------------------------------ */
+
+const keepAliveAvailable = isKeepAliveAvailable();
+const keepAliveRunning = ref(false);
+
+const guardState = computed<'off' | 'running' | 'interrupted'>(() => {
+  if (!settings.value.keepAlive)
+    return 'off';
+  return keepAliveRunning.value ? 'running' : 'interrupted';
+});
+
+const guardAlertVisible = computed(() => keepAliveAvailable && guardState.value === 'interrupted');
+
+function goBackgroundGuard() {
+  navigateOrHint('/pages/background-guard/index', '后台守护页将在 Phase 5 迁入');
+}
+
+/* ------------------------------------------------------------------ */
+/*  开发者选项（连续点击「关于与帮助」5 次开启）                           */
+/* ------------------------------------------------------------------ */
+
+const devVisible = ref<boolean>(false);
+let devTaps = 0;
+let devTapTimer: ReturnType<typeof setTimeout> | null = null;
+
+function onAboutTap() {
+  devTaps++;
+  if (devTapTimer)
+    clearTimeout(devTapTimer);
+  devTapTimer = setTimeout(() => {
+    devTaps = 0;
+  }, 1500);
+  if (devTaps >= 5) {
+    devVisible.value = true;
+    devTaps = 0;
+    uni.showToast({ title: '已开启开发者选项', icon: 'none' });
+  }
+}
+
+function onDebugModeChange(v: boolean) {
+  setDebugMode(v);
+  uni.showToast({ title: v ? '调试模式已开启' : '调试模式已关闭', icon: 'none' });
+}
+
+function copyDebugToken() {
+  const token = getFamilyOwner()?.token;
+  if (!token) {
+    uni.showToast({ title: '无可用 Token', icon: 'none' });
+    return;
+  }
+  try {
+    uni.setClipboardData({
+      data: token,
+      success: () => uni.showToast({ title: '已复制，请勿外泄', icon: 'none' }),
+      fail: () => uni.showToast({ title: '复制失败', icon: 'none' }),
+    });
+  }
+  catch {
+    uni.showToast({ title: '当前基座未编入剪贴板模块', icon: 'none' });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  导航与操作                                                          */
+/* ------------------------------------------------------------------ */
+
+function goPairing() {
+  navigateOrHint('/pages/pairing/index', '配对页将在 Phase 5 迁入');
+}
+
+const familyQuotaText = ref('');
+
+function refreshFamilyQuota() {
+  if (!hasPairedDevice.value || getFamilyRole() !== 'owner') {
+    familyQuotaText.value = '';
+    return;
+  }
+  fetchFamilyOverview().then((data) => {
+    familyQuotaText.value = `${data.quota.used}/${data.quota.max}`;
+  }).catch(() => {
+    familyQuotaText.value = '';
+  });
+}
+
+function onShareTap() {
+  navigateOrHint('/pages/family-share/index', '家庭共享页将在 Phase 5 迁入');
+}
+
+function goBLETest() {
+  navigateOrHint('/pages/ble-test/index', 'BLE 测试页将在 Phase 5 迁入');
+}
+
+function goCollect() {
+  navigateOrHint('/pages/collect/index', '数据采集页将在 Phase 5 迁入');
+}
+
+function openProbe(url: string) {
+  uni.navigateTo({ url });
+}
+
+function onDeviceTap() {
+  navigateOrHint('/pages/device-detail/index', '设备详情页将在 Phase 5 迁入');
+}
+
+function onDeviceRowTap() {
+  if (!hasPairedDevice.value) {
+    goPairing();
+    return;
+  }
+  onDeviceTap();
+}
+
+function onAddDeviceTap() {
+  if (hasPairedDevice.value)
+    return;
+  goPairing();
+}
+
+/* ------------------------------------------------------------------ */
+/*  账号入口                                                            */
+/* ------------------------------------------------------------------ */
+
+const familyRole = ref<'owner' | 'member' | 'none'>('none');
+const accountName = ref('');
+
+function refreshAccount() {
+  familyRole.value = getFamilyRole();
+  accountName.value = getFamilyMember()?.name || getFamilyOwner()?.name || '';
+}
+
+const accountText = computed(() => {
+  if (familyRole.value === 'owner')
+    return accountName.value ? `${accountName.value} · 所有者` : '所有者';
+  if (familyRole.value === 'member')
+    return accountName.value ? `${accountName.value} · 家庭成员` : '家庭成员';
+  return '';
+});
+
+function onAccountTap() {
+  if (familyRole.value === 'none') {
+    uni.showToast({ title: '尚未登录或加入家庭', icon: 'none' });
+    return;
+  }
+  uni.navigateTo({ url: '/pages/account/index' });
+}
+
+async function onMemberExit() {
+  const me = getFamilyMember();
+  if (!me)
+    return;
+  const ok = await showAppModal({
+    title: '退出家庭共享',
+    content: '退出后将立即失去查看与接收提醒的权限，历史数据不会删除；如需再查看，请让家人重新邀请。',
+    confirmText: '退出',
+    danger: true,
+  });
+  if (!ok)
+    return;
+  removeFamilyMember(me.id).then(() => {
+    clearFamilyIdentity();
+    clearPairingRecords();
+    uni.showToast({ title: '已退出家庭共享', icon: 'none' });
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }).catch((e) => {
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  });
+}
+
+async function onLogout() {
+  if (familyRole.value === 'member') {
+    onMemberExit();
+    return;
+  }
+  if (familyRole.value === 'none')
+    return;
+  const ok = await showAppModal({
+    title: '退出登录',
+    content: '退出后将清除本机登录身份并吊销当前设备会话，其他已登录设备不受影响；配对记录与服务器地址保留。',
+    confirmText: '退出登录',
+    danger: true,
+  });
+  if (!ok)
+    return;
+  logoutAccount().catch(() => {});
+  clearFamilyIdentity();
+  uni.showToast({ title: '已退出登录', icon: 'none' });
+  setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+}
+
+/* ------------------------------------------------------------------ */
+/*  生命周期                                                            */
+/* ------------------------------------------------------------------ */
+
+function onTabShow() {
+  loadSettings();
+  hasPairedDevice.value = hasLocalPairing();
+  loadDevice();
+  refreshAccount();
+  startDevicePoll();
+  systemNotifyAuth.value = isNotificationAuthorized();
+  syncCryAlertFromServer();
+  refreshFamilyQuota();
+  keepAliveRunning.value = isKeepAliveRunning();
+}
+
+function onTabHide() {
+  stopDevicePoll();
+}
+
+onMounted(() => {
+  if (visible.value)
+    onTabShow();
+});
+
+watch(visible, (v) => {
+  if (v)
+    onTabShow();
+  else
+    onTabHide();
+});
+
+onBeforeUnmount(() => {
+  stopDevicePoll();
+  if (devTapTimer) {
+    clearTimeout(devTapTimer);
+    devTapTimer = null;
+  }
+});
+</script>
+
+<template>
+  <view class="settings-shell">
+    <!-- 顶部固定标题栏 -->
+    <view class="page-header" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : undefined">
+      <text class="page-title text-main font-bold">设置</text>
+    </view>
+
+    <scroll-view class="settings-scroll">
+      <view class="main">
+        <!-- ========= 守护中断提示条（仅 Android 且 keepAlive 已开但服务中断） ========= -->
+        <view v-if="guardAlertVisible" class="alert-strip rounded-md flex items-center mb-4" @click="goBackgroundGuard">
+          <view class="alert-strip__badge rounded-full flex flex-col items-center justify-center shrink-0">
+            <view class="alert-strip__badge-bar" />
+            <view class="alert-strip__badge-dot" />
+          </view>
+          <text class="alert-strip__text ml-2">后台守护已中断，可能收不到提醒</text>
+          <view class="flex-1" />
+          <text class="alert-strip__action ml-2">去处理 ›</text>
+        </view>
+
+        <!-- ========= 设备管理 ========= -->
+        <view class="section">
+          <text class="section__title mb-2">设备管理</text>
+          <view class="group bg-card rounded-lg">
+            <view class="row" @click="onDeviceRowTap">
+              <view
+                class="chip rounded-full flex items-center justify-center shrink-0"
+                :class="hasPairedDevice ? 'chip--green' : 'chip--gray'"
+              >
+                <AppIcon name="device" :size="15" :color="hasPairedDevice ? 'primaryDeep' : 'muted'" />
+              </view>
+              <view class="row-body flex-1 flex flex-col ml-3">
+                <text class="row-title text-main">{{ hasPairedDevice ? device.name : '未配对设备' }}</text>
+                <text class="row-desc text-secondary">
+                  {{ hasPairedDevice ? `USB 供电 · ${device.connectionText}` : '配对后可在这里查看设备状态' }}
+                </text>
+              </view>
+              <view
+                v-if="hasPairedDevice"
+                class="online-badge rounded-pill"
+                :class="device.isOnline ? 'online-badge--on' : 'online-badge--off'"
+              >
+                <text
+                  class="online-badge__text"
+                  :class="device.isOnline ? 'online-badge__text--on' : 'online-badge__text--off'"
+                >
+                  {{ device.isOnline ? '在线' : '离线' }}
+                </text>
+              </view>
+              <view class="ml-1">
+                <AppIcon name="chevron-right" :size="14" color="muted" />
+              </view>
+            </view>
+
+            <template v-if="familyRole === 'owner'">
+              <view class="row-divider" />
+              <view class="row" @click="onShareTap">
+                <view class="chip chip--green rounded-full flex items-center justify-center shrink-0">
+                  <AppIcon name="users" :size="15" color="primaryDeep" />
+                </view>
+                <view class="row-body flex-1 flex flex-col ml-3">
+                  <text class="row-title text-main">分享给家人</text>
+                  <text class="row-desc text-secondary">家人加入后可只读查看宝宝状态</text>
+                </view>
+                <text v-if="familyQuotaText" class="row-value text-secondary">{{ familyQuotaText }}</text>
+                <view class="ml-1">
+                  <AppIcon name="chevron-right" :size="14" color="muted" />
+                </view>
+              </view>
+
+              <view class="row-divider" />
+              <view class="row" :class="{ 'row--disabled': hasPairedDevice }" @click="onAddDeviceTap">
+                <view class="chip chip--gray rounded-full flex items-center justify-center shrink-0">
+                  <AppIcon name="plus" :size="15" :color="hasPairedDevice ? 'muted' : 'secondary'" />
+                </view>
+                <view class="row-body flex-1 flex flex-col ml-3">
+                  <text class="row-title text-main">添加新设备</text>
+                  <text class="row-desc text-secondary">
+                    {{ hasPairedDevice ? '暂不支持添加第二台设备' : '通过蓝牙连接新设备' }}
+                  </text>
+                </view>
+                <view v-if="!hasPairedDevice" class="ml-1">
+                  <AppIcon name="chevron-right" :size="14" color="muted" />
+                </view>
+              </view>
+            </template>
+          </view>
+        </view>
+
+        <!-- ========= 提醒设置 ========= -->
+        <view class="section mt-4">
+          <text class="section__title mb-2">提醒设置</text>
+          <view class="group bg-card rounded-lg">
+            <view class="row">
+              <view class="row-body flex-1 flex flex-col">
+                <text class="row-title text-main">推送通知</text>
+                <text class="row-desc text-secondary">关闭后本机不再接收任何提醒</text>
+              </view>
+              <AppSwitch v-model="pushNotifySwitch" @change="onPushNotifyChange" />
+            </view>
+
+            <template v-if="familyRole === 'owner'">
+              <view class="row-divider" />
+              <view class="row">
+                <view class="row-body flex-1 flex flex-col">
+                  <text class="row-title text-main">哭声提醒</text>
+                  <text class="row-desc text-secondary">关闭后设备检测到哭闹不再通知任何人</text>
+                </view>
+                <AppSwitch v-model="settings.cryAlert" :disabled="cryAlertSaving" @change="onCryAlertChange" />
+              </view>
+            </template>
+
+            <view class="row-divider" />
+            <view class="row">
+              <view class="row-body flex-1 flex flex-col" :class="{ 'row-body--dim': !pushNotifySwitch }">
+                <text class="row-title text-main">离线警告推送</text>
+                <text class="row-desc text-secondary">关闭后不再接收设备离线提醒</text>
+              </view>
+              <AppSwitch v-model="settings.offlinePushEnabled" :disabled="!pushNotifySwitch" @change="persistSettings" />
+            </view>
+
+            <template v-if="keepAliveAvailable">
+              <view class="row-divider" />
+              <view class="row" @click="goBackgroundGuard">
+                <text class="row-title text-main">后台守护</text>
+                <view class="flex-1" />
+                <text class="row-value" :class="`row-value--guard-${guardState}`">
+                  {{ guardState === 'off' ? '已关闭' : (guardState === 'running' ? '运行中' : '已中断') }}
+                </text>
+                <view class="ml-1">
+                  <AppIcon name="chevron-right" :size="14" color="muted" />
+                </view>
+              </view>
+            </template>
+          </view>
+        </view>
+
+        <!-- ========= 通用 ========= -->
+        <view class="section mt-4">
+          <text class="section__title mb-2">通用</text>
+          <view class="group bg-card rounded-lg">
+            <view class="row" @click="onAccountTap">
+              <text class="row-title text-main">{{ familyRole === 'member' ? '个人资料' : '账号管理' }}</text>
+              <view class="flex-1" />
+              <text class="row-value text-secondary">{{ accountText }}</text>
+              <view class="ml-1">
+                <AppIcon name="chevron-right" :size="14" color="muted" />
+              </view>
+            </view>
+            <view class="row-divider" />
+            <view class="row" @click="onAboutTap">
+              <text class="row-title text-main">关于与帮助</text>
+              <view class="flex-1" />
+              <text class="row-value text-secondary">v1.2.0</text>
+              <view class="ml-1">
+                <AppIcon name="chevron-right" :size="14" color="muted" />
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <!-- ========= 退出操作 ========= -->
+        <view v-if="familyRole !== 'none'" class="section mt-4">
+          <view class="group bg-card rounded-lg row row--center" @click="onLogout">
+            <text class="logout-text">{{ familyRole === 'member' ? '退出家庭共享' : '退出登录' }}</text>
+          </view>
+          <text v-if="familyRole === 'member'" class="footnote text-secondary">
+            家庭成员为只读成员，不可管理设备与其他成员。
+          </text>
+        </view>
+
+        <!-- ========= 开发者选项（连续点击关于与帮助 5 次开启） ========= -->
+        <view v-if="devVisible" class="section mt-4">
+          <text class="section__title mb-2">开发者选项</text>
+          <view class="group bg-card rounded-lg">
+            <view class="row" @click="goBLETest">
+              <text class="row-title text-main">BLE 串口测试</text>
+              <view class="flex-1" />
+              <text class="row-value text-secondary">蓝牙收发调试</text>
+              <view class="ml-1">
+                <AppIcon name="chevron-right" :size="14" color="muted" />
+              </view>
+            </view>
+            <view class="row-divider" />
+            <view class="row" @click="goCollect">
+              <text class="row-title text-main">哭声数据采集</text>
+              <view class="flex-1" />
+              <text class="row-value text-secondary">Edge Impulse 训练数据</text>
+              <view class="ml-1">
+                <AppIcon name="chevron-right" :size="14" color="muted" />
+              </view>
+            </view>
+            <view class="row-divider" />
+            <view class="row">
+              <view class="row-body flex-1 flex flex-col">
+                <text class="row-title text-main">调试模式（高频推送）</text>
+                <text class="row-desc text-secondary">绕过 60 秒推送节流并显示诊断条，重启自动关闭</text>
+              </view>
+              <AppSwitch v-model="isDebugMode" @change="onDebugModeChange" />
+            </view>
+            <template v-if="familyRole === 'owner'">
+              <view class="row-divider" />
+              <view class="row" @click="copyDebugToken">
+                <text class="row-title text-main">复制调试 Token</text>
+                <view class="flex-1" />
+                <text class="row-value text-secondary">供 Web 调试台使用</text>
+                <view class="ml-1">
+                  <AppIcon name="chevron-right" :size="14" color="muted" />
+                </view>
+              </view>
+            </template>
+            <view class="row-divider" />
+            <view class="row" @click="openProbe('/pages/poc-probe/index')">
+              <text class="row-title text-main">Phase 1 底层探针</text>
+              <view class="flex-1" />
+              <text class="row-value text-secondary">蒸汽模式探针</text>
+              <view class="ml-1">
+                <AppIcon name="chevron-right" :size="14" color="muted" />
+              </view>
+            </view>
+            <view class="row-divider" />
+            <view class="row" @click="openProbe('/pages/phase2-probe/index')">
+              <text class="row-title text-main">Phase 2 原生探针</text>
+              <view class="flex-1" />
+              <text class="row-value text-secondary">BLE / WAV / OTA</text>
+              <view class="ml-1">
+                <AppIcon name="chevron-right" :size="14" color="muted" />
+              </view>
+            </view>
+            <view class="row-divider" />
+            <view class="row" @click="openProbe('/pages/phase3-probe/index')">
+              <text class="row-title text-main">Phase 3 组件验收</text>
+              <view class="flex-1" />
+              <text class="row-value text-secondary">UCSS / TabBar</text>
+              <view class="ml-1">
+                <AppIcon name="chevron-right" :size="14" color="muted" />
+              </view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.settings-shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+.page-header {
+  flex-shrink: 0;
+  padding-top: calc(var(--status-bar-height) + 6px);
+  padding-left: 20px;
+  padding-right: 20px;
+  padding-bottom: 12px;
+  background-color: $color-bg;
+}
+
+.page-title {
+  @include page-title;
+  font-family: $font-family-base;
+  line-height: 36px;
+}
+
+.settings-scroll {
+  flex: 1;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  padding-top: 4px;
+  padding-left: 20px;
+  padding-right: 20px;
+  @include pb-safe(92px);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+}
+
+.section__title {
+  @include section-title;
+  padding-left: 2px;
+  font-family: $font-family-base;
+}
+
+/* ------------------------------------------------------------------ */
+/*  守护中断提示条                                                      */
+/* ------------------------------------------------------------------ */
+.alert-strip {
+  height: 36px;
+  padding: 0 12px;
+  background-color: $color-amber-soft;
+
+  &__badge {
+    width: 14px;
+    height: 14px;
+    background-color: $color-amber;
+  }
+
+  &__badge-bar {
+    width: 2px;
+    height: 5px;
+    border-radius: 1px;
+    background-color: $color-white;
+  }
+
+  &__badge-dot {
+    width: 2px;
+    height: 2px;
+    margin-top: 2px;
+    border-radius: 999px;
+    background-color: $color-white;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: $color-amber-ink;
+  }
+
+  &__action {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 600;
+    color: $color-amber-ink;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  卡片分组与行                                                        */
+/* ------------------------------------------------------------------ */
+.group {
+  display: flex;
+  flex-direction: column;
+  box-shadow: $shadow-card;
+}
+
+.row {
+  @include list-row;
+
+  &--center {
+    justify-content: center;
+  }
+
+  &--disabled {
+    opacity: 0.45;
+  }
+}
+
+.row-divider {
+  @include list-divider;
+}
+
+.row-body {
+  min-width: 0;
+  margin-right: 8px;
+
+  &--dim {
+    opacity: 0.45;
+  }
+}
+
+.row-title {
+  font-family: $font-family-base;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 500;
+}
+
+.row-desc {
+  margin-top: 3px;
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.row-value {
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 18px;
+
+  &--guard-off {
+    color: $color-text-secondary;
+  }
+
+  &--guard-running {
+    color: $color-primary-deep;
+  }
+
+  &--guard-interrupted {
+    color: $color-amber-ink;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  在线徽章 / 行首图标圆                                               */
+/* ------------------------------------------------------------------ */
+.online-badge {
+  padding: 3px 10px;
+
+  &--on {
+    background-color: $color-primary-soft;
+  }
+
+  &--off {
+    background-color: $color-card-soft;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 500;
+  }
+
+  &__text--on {
+    color: $color-primary-deep;
+  }
+
+  &__text--off {
+    color: $color-warm-gray;
+  }
+}
+
+.chip {
+  width: 32px;
+  height: 32px;
+
+  &--green {
+    background-color: $color-primary-soft;
+  }
+
+  &--gray {
+    background-color: $color-card-soft;
+  }
+}
+
+.logout-text {
+  font-family: $font-family-base;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 500;
+  color: $color-danger;
+}
+
+.footnote {
+  margin-top: 8px;
+  padding: 0 2px;
+  font-family: $font-family-base;
+  font-size: 11px;
+  line-height: 16px;
+}
+</style>
