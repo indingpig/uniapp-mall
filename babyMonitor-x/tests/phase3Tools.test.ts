@@ -51,7 +51,7 @@ test('convertRpxText: 换算 rpx()、字面 rpx 并保护注释与 @function 定
 test('checkUcssSource: 捕获全部 UCSS / Vapor 违规项并放行合法写法', () => {
   const badUvue = `<template>
   <!-- #ifdef APP-PLUS -->
-  <view class="sticky-top gap-4" style="padding: 12rpx">
+  <view class="sticky-top gap-4" style="padding: 12rpx" :style="ok ? { paddingTop: '8px' } : undefined">
     <text>demo</text>
   </view>
   <!-- #endif -->
@@ -94,6 +94,7 @@ const y = UTSAndroid;
     'no-css-gap',
     'no-multi-font-family',
     'no-css-lines',
+    'no-nullable-style',
     'no-descendant-selector',
     'no-unsupported-display',
     'no-pseudo-element',

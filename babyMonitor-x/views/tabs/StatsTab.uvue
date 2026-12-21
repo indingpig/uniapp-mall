@@ -413,7 +413,7 @@ watch(visible, (v) => {
 <template>
   <view class="stats-shell">
     <!-- 顶部固定标题栏 -->
-    <view class="navbar" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : undefined">
+    <view class="navbar" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : {}">
       <text class="page-title text-main font-bold">统计</text>
     </view>
 
@@ -683,7 +683,7 @@ watch(visible, (v) => {
                 :key="d.status"
                 class="dist-row flex items-center mt-2"
               >
-                <view class="dist-row__dot rounded-full" :style="{ backgroundColor: DIST_META[d.status]?.color }" />
+                <view class="dist-row__dot rounded-full" :style="{ backgroundColor: DIST_META[d.status]?.color ?? colors.cardSoft }" />
                 <text
                   class="dist-row__label text-main flex-1 ml-2"
                   :class="{ 'dist-row__label--emphasized': selectedSeg === d.status }"

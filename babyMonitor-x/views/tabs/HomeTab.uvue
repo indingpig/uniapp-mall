@@ -761,7 +761,7 @@ onBeforeUnmount(() => {
     <view
       v-else
       class="header flex items-center justify-between"
-      :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : undefined"
+      :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : {}"
     >
       <text class="header__greeting text-main font-bold">{{ greeting }}，{{ userName }}</text>
       <view class="flex items-center">

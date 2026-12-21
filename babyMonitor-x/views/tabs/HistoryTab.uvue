@@ -4,7 +4,7 @@ import type { IconName } from '@/constants/iconGlyphs';
 import type { StatusEvent } from '@/utils/babyEvents';
 import { computed, onMounted, ref, watch } from 'vue';
 import { fetchHistoryRange } from '@/api/baby';
-import { EVENT_META } from '@/constants/babyStatus';
+import { EVENT_META, toCardState } from '@/constants/babyStatus';
 import { CACHE_KEY } from '@/constants/cache';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
 import { fmtDuration, segmentsToEvents } from '@/utils/babyEvents';
@@ -156,7 +156,7 @@ function buildRows(
   noiseEvents: TimelineEvent[],
 ): TimelineRow[] {
   const statusRows = statusEvents.map((e, idx) => {
-    const m = EVENT_META[e.to as keyof typeof EVENT_META] ?? EVENT_META.offline;
+    const m = EVENT_META[toCardState(e.to)];
     const carry = !e.startedInRange;
     const title = carry
       ? `${META_TITLE_CARRY[e.to] ?? '状态延续（跨日）'} · ${META_SUB_CARRY[e.to] ?? ''}`
@@ -202,7 +202,7 @@ watch(visible, (v) => {
 
 <template>
   <view class="page">
-    <view class="navbar" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : undefined">
+    <view class="navbar" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : {}">
       <text class="page-title text-main font-bold">历史</text>
     </view>
 

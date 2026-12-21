@@ -17,6 +17,7 @@
  * - no-pseudo-element / no-structural-pseudo / no-sibling-selector：禁止 ::before/::after、:not/:first-child 等、兄弟组合符
  * - no-multi-font-family：禁止逗号分隔的多字体栈（App 端仅支持单字体名）
  * - no-css-lines：禁止已废弃的 CSS lines 属性（蒸汽模式请改用 <text :max-lines="N">）
+ * - no-nullable-style：禁止 :style 绑定返回 undefined / null（蒸汽字节码 normalizeSharedDataStyle 会对空值调 Object.keys 崩溃）
  * - no-legacy-ifdef：禁止残留 #ifdef/#ifndef APP-PLUS 或 H5
  * - no-plus-or-utsandroid：禁止在业务 .uvue/.ts 中调用 plus.* 或直调 UTSAndroid
  *
@@ -332,6 +333,7 @@ export function checkUcssSource(raw, relPath) {
     scanRegex(blk.text, blk.baseLine, /(?<![\w.])-?\d+(?:\.\d+)?rpx\b/g, 'no-rpx-literal', '模板中禁止使用 rpx，请改用 px/%');
     scanRegex(blk.text, blk.baseLine, /\bgap-(?:[xy]-)?\d+\b/g, 'no-gap-class', '禁止使用 .gap-* 原子类，请改用子元素 margin');
     scanRegex(blk.text, blk.baseLine, /\bsticky-top\b/g, 'no-sticky', '禁止使用 .sticky-top 吸顶类');
+    scanRegex(blk.text, blk.baseLine, /:style\s*=\s*"[^"]*\b(?:undefined|null)\b[^"]*"/g, 'no-nullable-style', '蒸汽字节码 :style 绑定禁止返回 undefined/null（请改用空对象 {}），否则 normalizeSharedDataStyle 调 Object.keys 会导致真机闪退');
   }
 
   // 3) 脚本检查

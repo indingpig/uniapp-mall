@@ -401,7 +401,7 @@ onBeforeUnmount(() => {
 <template>
   <view class="settings-shell">
     <!-- 顶部固定标题栏 -->
-    <view class="page-header" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : undefined">
+    <view class="page-header" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : {}">
       <text class="page-title text-main font-bold">设置</text>
     </view>
 
