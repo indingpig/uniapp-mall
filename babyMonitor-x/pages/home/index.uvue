@@ -1,455 +1,340 @@
-<template>
-  <view class="page-root">
-    <scroll-view class="page-scroll">
-    <view class="page">
-      <!-- 探针 1：状态栏避让（var(--status-bar-height) + calc） -->
-      <view class="status-bar-probe">
-        <text class="probe-title-light">状态栏探针（padding-top: calc(var(--status-bar-height) + 12px)）</text>
-      </view>
-
-      <!-- 探针 2：底层能力 -->
-      <view class="probe-panel">
-        <text class="panel-title">Phase 1 底层探针</text>
-        <text class="probe-line">VITE_WS_URL：{{ envProbe }}</text>
-        <text class="probe-line">页面 route：{{ routeProbe }}</text>
-        <text class="probe-line">平台：{{ platformProbe }}</text>
-        <text class="probe-line">SCSS：$uni-color-primary 已注入 / 跨文件 @use '@/styles/probe.scss' 的 @mixin 生效</text>
-        <text class="probe-line">getWindowInfo：{{ windowInfoProbe }}</text>
-      </view>
-
-      <!-- 登录 -->
-      <view class="probe-panel">
-        <text class="panel-title">登录（Phase 1 PoC）</text>
-        <input v-model="phone" class="field" placeholder="手机号" type="number" />
-        <input v-model="password" class="field" placeholder="密码" password />
-        <view class="btn" @click="onLogin">
-          <text class="btn-text">{{ loggingIn ? '登录中...' : '登录' }}</text>
-        </view>
-        <text v-if="loginMsg" class="probe-line">{{ loginMsg }}</text>
-      </view>
-
-      <!-- 实时状态 -->
-      <view class="probe-panel">
-        <text class="panel-title">实时状态（WS + 轮询）</text>
-        <text class="status-text" :style="{ color: status.iconColor }">{{ status.statusText }}</text>
-        <text class="probe-line">设备：{{ device.name }} / {{ device.connectionText }}</text>
-        <text class="probe-line">音量：{{ volume.db }} dB（rms {{ volume.rms }}）</text>
-        <text class="probe-line">持续：{{ durationSec }}s ｜ 监听：{{ listening ? '是' : '否' }}</text>
-        <text class="probe-line">家庭身份：{{ roleText }}</text>
-      </view>
-
-      <!-- 探针 3：WiFi 扫码（保持 utils/wifi.ts 在依赖图内，防 uni.scanCode 被基座树摇裁掉） -->
-      <view class="probe-panel">
-        <text class="panel-title">WiFi 探针（scanCode / 当前 SSID）</text>
-        <view class="btn" @click="onScanWifi">
-          <text class="btn-text">扫描 WiFi 二维码</text>
-        </view>
-        <view class="btn" @click="onReadSsid">
-          <text class="btn-text">读取当前 WiFi SSID</text>
-        </view>
-        <text v-if="wifiProbe" class="probe-line">{{ wifiProbe }}</text>
-      </view>
-
-      <!-- 探针 5：Phase 2 原生能力（保活 / 电池优化 / 通知权限 / uts-wavrec） -->
-      <view class="probe-panel">
-        <text class="panel-title">Phase 2 原生能力探针</text>
-        <view class="btn" @click="onProbeKeepAlive">
-          <text class="btn-text">查询保活与电池优化状态</text>
-        </view>
-        <view class="btn" @click="onProbeNotification">
-          <text class="btn-text">申请通知权限并读取状态</text>
-        </view>
-        <view class="btn" @click="onProbeWavRec">
-          <text class="btn-text">读取 uts-wavrec 状态</text>
-        </view>
-        <view class="btn" @click="onOpenPhase2Probe">
-          <text class="btn-text">打开 Phase 2 真机验收探针</text>
-        </view>
-        <view class="btn" @click="onOpenPhase3Probe">
-          <text class="btn-text">打开 Phase 3 组件与动效验收</text>
-        </view>
-        <view class="btn" @click="onProbeLocalNotify">
-          <text class="btn-text">发送本地测试通知</text>
-        </view>
-        <text v-if="phase2Probe" class="probe-line">{{ phase2Probe }}</text>
-      </view>
-
-      <!-- 探针 6：底部安全区（env 与 --uni-safe-area-inset-bottom 同屏对比） -->
-      <view class="safe-area-probe">
-        <text class="panel-title">底部安全区探针</text>
-        <text class="probe-line">红色 = 对应变量产生的 padding-bottom；蓝色 = 固定 8px 内容条</text>
-        <view class="safe-probe-row">
-          <view class="safe-probe-col">
-            <text class="probe-line">env(safe-area-inset-bottom)</text>
-            <view class="safe-probe-track safe-probe-env">
-              <view class="safe-probe-inner"></view>
-            </view>
-          </view>
-          <view class="safe-probe-col safe-probe-col-right">
-            <text class="probe-line">var(--uni-safe-area-inset-bottom)</text>
-            <view class="safe-probe-track safe-probe-var">
-              <view class="safe-probe-inner"></view>
-            </view>
-          </view>
-        </view>
-      </view>
-      </view>
-    </scroll-view>
-    <AppModal />
-  </view>
-</template>
-
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue';
-import { authErrorOf, loginByPassword } from '@/api/auth';
-import { useBabyMonitor } from '@/hooks/useBabyMonitor';
+import type { MainTabKey } from '@/utils/mainTab';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { useBackToBackground } from '@/hooks/useBackToBackground';
+import { checkBatteryWhitelistPrompt } from '@/hooks/useBatteryWhitelistPrompt';
 import { resolveAppModal } from '@/utils/appModal';
-import { applyOwnerAuth, getFamilyOwner, useFamilyRole } from '@/utils/family';
+import { resolveAppSheet } from '@/utils/appSheet';
+import { syncFamilyRole, useFamilyRole } from '@/utils/family';
 import {
-  getKeepAliveWsState,
-  getNotificationPermissionState,
-  isIgnoringBatteryOptimizations,
-  isKeepAliveAvailable,
-  isKeepAliveEnabled,
-  isKeepAliveRunning,
-  notifyCryLocal,
-  requestPostNotifications,
-} from '@/utils/keepalive';
-import { nativeGetState } from '@/utils/nativeWavRec';
-import { isNotificationAuthorized } from '@/utils/notify';
-import { getConnectedSsid, scanWifiQr } from '@/utils/wifi';
+  getActiveMainTab,
+  MAIN_TABS,
+  onMainShellLoad,
+  resetMainTab,
+  switchMainTab,
+  useMainTab,
+} from '@/utils/mainTab';
+import HomeTab from '@/views/tabs/HomeTab.uvue';
 
-const phone = ref('');
-const password = ref('');
-const loggingIn = ref(false);
-const loginMsg = ref('');
-const wifiProbe = ref('');
+/**
+ * 单页 Tab 容器主壳（uni-app x 蒸汽模式版，Step 4a）
+ *
+ * 结构：
+ * - HomeTab 首屏挂载（常驻保活 WebSocket）；其余 3 个 Tab 面板懒挂载，Step 4b 依次替换为真实视图；
+ * - CustomTabBar 唯一常驻实例（未登录态隐藏）；
+ * - AppModal / AppSheet 唯一挂载点，并在宿主 onHide 统一收口；
+ * - 统一承载 Android 返回退后台拦截（useBackToBackground）与电池优化白名单首次引导。
+ */
+defineOptions({ name: 'MainShell' });
 
-const routeProbe = ref('(未获取)');
-const platformProbe = ref('unknown');
-const envProbe = ref('');
-const windowInfoProbe = ref('(未获取)');
-const phase2Probe = ref('');
-let notificationProbeTimer: ReturnType<typeof setInterval> | null = null;
-
-// 环境变量探针：try/catch 包住，env 未注入时展示原因而不是白屏
-try {
-  envProbe.value = import.meta.env?.VITE_WS_URL || '(空)';
-}
-catch (e) {
-  envProbe.value = `import.meta.env 不可用：${String(e)}`;
-}
-
-// 平台探针：条件编译替代 uni.getSystemInfoSync().platform
-let platform = 'unknown';
-// #ifdef APP-ANDROID
-platform = 'APP-ANDROID';
-// #endif
-// #ifdef WEB
-platform = 'WEB';
-// #endif
-platformProbe.value = platform;
-
-const { status, volume, device, durationSec, listening, reconnect } = useBabyMonitor();
+const { activeTab, visited } = useMainTab();
 const familyRole = useFamilyRole();
-const roleText = computed(() => {
-  if (familyRole.value === 'none')
-    return '未登录';
-  const owner = getFamilyOwner();
-  return owner?.name ? `${familyRole.value} · ${owner.name}` : familyRole.value;
+
+const pageVisible = ref(true);
+const homeTabRef = ref<{ onAppResume?: () => void } | null>(null);
+
+const showTabBar = computed(() => familyRole.value !== 'none');
+
+/* ------------------------------------------------------------------ */
+/*  内容区双向交叉转场（静止态严格无 transform / z-index，防遮罩错位）      */
+/* ------------------------------------------------------------------ */
+
+type TransitionDir = 'forward' | 'backward';
+
+const enteringTab = ref<MainTabKey | null>(null);
+const leavingTab = ref<MainTabKey | null>(null);
+const transitionDir = ref<TransitionDir>('forward');
+
+const LEAVE_CLEAR_MS = 170;
+const ENTER_CLEAR_MS = 250;
+
+let leaveTimer: ReturnType<typeof setTimeout> | null = null;
+let enterTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearTransition() {
+  if (leaveTimer) {
+    clearTimeout(leaveTimer);
+    leaveTimer = null;
+  }
+  if (enterTimer) {
+    clearTimeout(enterTimer);
+    enterTimer = null;
+  }
+  leavingTab.value = null;
+  enteringTab.value = null;
+}
+
+watch(activeTab, (next, prev) => {
+  if (!prev || next === prev)
+    return;
+
+  if (!pageVisible.value || familyRole.value === 'none') {
+    clearTransition();
+    return;
+  }
+
+  clearTransition();
+
+  const nextIdx = MAIN_TABS.indexOf(next);
+  const prevIdx = MAIN_TABS.indexOf(prev);
+  transitionDir.value = nextIdx >= prevIdx ? 'forward' : 'backward';
+  leavingTab.value = prev;
+  enteringTab.value = next;
+
+  leaveTimer = setTimeout(() => {
+    leavingTab.value = null;
+    leaveTimer = null;
+  }, LEAVE_CLEAR_MS);
+  enterTimer = setTimeout(() => {
+    enteringTab.value = null;
+    enterTimer = null;
+  }, ENTER_CLEAR_MS);
+});
+
+function panelClass(key: MainTabKey) {
+  const isActive = activeTab.value === key;
+  const isLeaving = leavingTab.value === key;
+  const isEntering = enteringTab.value === key;
+  const dir = transitionDir.value;
+  return {
+    'tab-panel--active': isActive,
+    'tab-panel--leaving': isLeaving,
+    'tab-panel--enter-forward': isEntering && dir === 'forward',
+    'tab-panel--enter-backward': isEntering && dir === 'backward',
+    'tab-panel--leave-forward': isLeaving && dir === 'forward',
+    'tab-panel--leave-backward': isLeaving && dir === 'backward',
+  };
+}
+
+function onTabChange(key: MainTabKey) {
+  switchMainTab(key);
+}
+
+function openProbePage(path: string) {
+  uni.navigateTo({ url: path });
+}
+
+// Android 硬件返回键：后台保活开启时退后台而非退出进程
+useBackToBackground();
+
+onLoad(() => {
+  onMainShellLoad();
 });
 
 onShow(() => {
-  try {
-    const pages = getCurrentPages();
-    const first = pages && pages.length > 0 ? pages[0] : null;
-    const route = first ? (first as unknown as { route?: string }).route : '';
-    routeProbe.value = route || '(无 route)';
-  }
-  catch (e) {
-    routeProbe.value = `getCurrentPages 失败：${String(e)}`;
-  }
+  pageVisible.value = true;
+  syncFamilyRole();
+  homeTabRef.value?.onAppResume?.();
+  checkBatteryWhitelistPrompt();
 });
 
-// 窗口真值探针：与上面的 CSS 变量同屏对照（需页面渲染后获取，放 onReady）
 onHide(() => {
+  pageVisible.value = false;
+  clearTransition();
   resolveAppModal(false);
+  resolveAppSheet(-1);
 });
 
-onReady(() => {
-  try {
-    const info = uni.getWindowInfo();
-    const safeBottom = info.safeAreaInsets?.bottom ?? '(无)';
-    windowInfoProbe.value = `statusBarHeight=${info.statusBarHeight}px / safeAreaInsets.bottom=${safeBottom}`;
-  }
-  catch (e) {
-    windowInfoProbe.value = `getWindowInfo 失败：${String(e)}`;
-  }
+watch(familyRole, (role, prev) => {
+  if (role === 'none' || role !== prev)
+    resetMainTab();
 });
 
-async function onLogin() {
-  if (loggingIn.value)
-    return;
-  if (!phone.value || !password.value) {
-    loginMsg.value = '请输入手机号和密码';
-    return;
-  }
-  loggingIn.value = true;
-  loginMsg.value = '';
-  try {
-    const data = await loginByPassword(phone.value.trim(), password.value);
-    applyOwnerAuth(data);
-    loginMsg.value = `登录成功：${data.name}`;
-    reconnect();
-  }
-  catch (e) {
-    const err = authErrorOf(e);
-    loginMsg.value = `登录失败：${err.message || '网络异常，请稍后再试'}`;
-  }
-  finally {
-    loggingIn.value = false;
-  }
-}
-
-async function onScanWifi() {
-  const res = await scanWifiQr();
-  if (res.status === 'ok')
-    wifiProbe.value = `扫码成功：SSID=${res.data.ssid}，密码长度=${res.data.password.length}`;
-  else if (res.status === 'invalid')
-    wifiProbe.value = '扫码结果不是 WiFi 二维码';
-  else
-    wifiProbe.value = '扫码取消或不可用';
-}
-
-async function onReadSsid() {
-  const ssid = await getConnectedSsid();
-  wifiProbe.value = `当前 SSID：${ssid || '(空 / 无权限)'}`;
-}
-
-function notificationStateLabel(state: number): string {
-  if (state === 1)
-    return '请求中';
-  if (state === 2)
-    return '已授权';
-  if (state === 3)
-    return '已拒绝/失败';
-  return '未请求/未确定';
-}
-
-function onProbeKeepAlive() {
-  phase2Probe.value = [
-    `保活可用=${isKeepAliveAvailable() ? '是' : '否'}`,
-    `开关=${isKeepAliveEnabled() ? '开' : '关'}`,
-    `运行中=${isKeepAliveRunning() ? '是' : '否'}`,
-    `壳WS=${getKeepAliveWsState()}`,
-    `电池优化已豁免=${isIgnoringBatteryOptimizations() ? '是' : '否'}`,
-  ].join(' / ');
-}
-
-function onProbeNotification() {
-  if (!isKeepAliveAvailable()) {
-    phase2Probe.value = '通知权限申请仅支持 Android 端';
-    return;
-  }
-  if (notificationProbeTimer != null) {
-    clearInterval(notificationProbeTimer);
-    notificationProbeTimer = null;
-  }
-  const before = getNotificationPermissionState();
-  requestPostNotifications();
-  const beganAt = Date.now();
-  const render = (state: number) => {
-    phase2Probe.value = `通知权限：请求前=${notificationStateLabel(before)}，当前=${notificationStateLabel(state)}（state=${state}）`;
-  };
-  render(getNotificationPermissionState());
-  notificationProbeTimer = setInterval(() => {
-    const state = getNotificationPermissionState();
-    render(state);
-    if (state === 2 || state === 3 || Date.now() - beganAt >= 60000) {
-      if (notificationProbeTimer != null) {
-        clearInterval(notificationProbeTimer);
-        notificationProbeTimer = null;
-      }
-    }
-  }, 500);
-}
-
-function onProbeWavRec() {
-  const state = nativeGetState();
-  phase2Probe.value = `uts-wavrec 连接态：${state}（0=未连接 / 1=连接中 / 2=已连接）`;
-}
-
-function onOpenPhase2Probe() {
-  uni.navigateTo({ url: '/pages/phase2-probe/index' });
-}
-
-function onOpenPhase3Probe() {
-  uni.navigateTo({ url: '/pages/phase3-probe/index' });
-}
-
-function onProbeLocalNotify() {
-  if (!isKeepAliveAvailable()) {
-    phase2Probe.value = '本地通知仅支持 Android 端';
-    return;
-  }
-  if (!isNotificationAuthorized()) {
-    phase2Probe.value = '系统通知未授权，请先授权或在系统设置中允许本应用通知';
-    return;
-  }
-  const state = getNotificationPermissionState();
-  if (state !== 2) {
-    phase2Probe.value = `通知权限尚未授权（state=${state}），先点上方按钮申请`;
-    return;
-  }
-  notifyCryLocal('宝宝监护器测试通知', 'Phase 2 本地通知通道验证', false, -1);
-  phase2Probe.value = '已发送本地测试通知；请下拉通知栏确认';
-}
-
-onUnmounted(() => {
-  if (notificationProbeTimer != null) {
-    clearInterval(notificationProbeTimer);
-    notificationProbeTimer = null;
-  }
+onBeforeUnmount(() => {
+  clearTransition();
 });
+
+defineExpose({ getActiveMainTab });
 </script>
 
-<style lang="scss">
-/* 跨文件 @use + @/ 路径解析探针：通过即说明蒸汽模式支持 SCSS 模块与路径别名 */
-@use '@/styles/probe.scss';
+<template>
+  <view class="shell">
+    <!-- 面板 1：HomeTab 常驻保活 -->
+    <view class="tab-panel" :class="panelClass('home')">
+      <HomeTab ref="homeTabRef" :active="activeTab === 'home'" :page-visible="pageVisible" />
+    </view>
 
-.page-root {
+    <!-- 面板 2：HistoryTab 占位（Step 4b 替换） -->
+    <view v-if="visited.history" class="tab-panel" :class="panelClass('history')">
+      <view class="stub-page">
+        <view class="stub-header">
+          <text class="stub-title font-bold text-main">历史记录</text>
+        </view>
+        <view class="stub-card bg-card rounded-card border">
+          <text class="stub-desc text-secondary">HistoryTab（升级 &lt;list-view&gt;）将在 Step 4b 迁入。</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 面板 3：StatsTab 占位（Step 4b 替换） -->
+    <view v-if="visited.stats" class="tab-panel" :class="panelClass('stats')">
+      <view class="stub-page">
+        <view class="stub-header">
+          <text class="stub-title font-bold text-main">数据统计</text>
+        </view>
+        <view class="stub-card bg-card rounded-card border">
+          <text class="stub-desc text-secondary">StatsTab 将在 Step 4b 迁入。</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 面板 4：SettingsTab 占位（Step 4b 替换，暂留探针调试入口） -->
+    <view v-if="visited.settings" class="tab-panel" :class="panelClass('settings')">
+      <view class="stub-page">
+        <view class="stub-header">
+          <text class="stub-title font-bold text-main">设置</text>
+        </view>
+        <view class="stub-card bg-card rounded-card border">
+          <text class="stub-desc text-secondary">SettingsTab 将在 Step 4b 迁入。开发期可从此进入底层验收探针：</text>
+          <view class="mt-3">
+            <AppButton size="quick" variant="secondary" text="Phase 1 底层探针页" @click="openProbePage('/pages/poc-probe/index')" />
+          </view>
+          <view class="mt-2">
+            <AppButton size="quick" variant="secondary" text="Phase 2 原生链路探针" @click="openProbePage('/pages/phase2-probe/index')" />
+          </view>
+          <view class="mt-2">
+            <AppButton size="quick" variant="secondary" text="Phase 3 Go/No-Go 组件验收" @click="openProbePage('/pages/phase3-probe/index')" />
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 唯一常驻底栏实例 -->
+    <CustomTabBar v-if="showTabBar" :model-value="activeTab" @change="onTabChange" />
+
+    <!-- 唯一全局弹层挂载点 -->
+    <AppModal />
+    <AppSheet />
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.shell {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  background-color: $color-bg;
 }
 
-.page-scroll {
+.tab-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  display: none;
+
+  &--active {
+    display: flex;
+    flex-direction: column;
+  }
+
+  &--leaving {
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  &--enter-forward {
+    z-index: 2;
+    animation: tab-enter-forward 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  &--enter-backward {
+    z-index: 2;
+    animation: tab-enter-backward 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  &--leave-forward {
+    animation: tab-leave-forward 160ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+
+  &--leave-backward {
+    animation: tab-leave-backward 160ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+}
+
+@keyframes tab-enter-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tab-enter-backward {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tab-leave-forward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+
+  to {
+    opacity: 0;
+    transform: translate3d(-9px, 0, 0);
+  }
+}
+
+@keyframes tab-leave-backward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+
+  to {
+    opacity: 0;
+    transform: translate3d(9px, 0, 0);
+  }
+}
+
+.stub-page {
   flex: 1;
-  background-color: $uni-bg-color-grey;
-}
-
-.page {
-  padding: 12px;
   display: flex;
   flex-direction: column;
-}
-
-.status-bar-probe {
   padding-top: calc(var(--status-bar-height) + 12px);
+  padding-left: 20px;
+  padding-right: 20px;
+  background-color: $color-bg;
+}
+
+.stub-header {
   padding-bottom: 12px;
-  padding-left: 12px;
-  padding-right: 12px;
-  background-color: $uni-color-primary;
-  border-radius: 8px;
-  margin-bottom: 12px;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
 }
 
-.probe-panel {
-  @include probe.probe-panel;
+.stub-title {
+  font-family: $font-family-base;
+  font-size: 26px;
+  line-height: 34px;
+}
+
+.stub-card {
+  @include card-base;
   display: flex;
   flex-direction: column;
 }
 
-.probe-title-light {
-  color: #ffffff;
-  font-size: 12px;
-  font-family: sans-serif;
-}
-
-.panel-title {
-  color: $uni-color-primary;
-  font-size: 16px;
-  font-family: sans-serif;
-  font-weight: bold;
-  margin-bottom: 6px;
-}
-
-.probe-line {
-  color: $uni-text-color;
+.stub-desc {
+  font-family: $font-family-base;
   font-size: 13px;
-  font-family: sans-serif;
-  margin-bottom: 4px;
-}
-
-.status-text {
-  font-size: 22px;
-  font-family: sans-serif;
-  font-weight: bold;
-  margin-bottom: 6px;
-}
-
-.field {
-  height: 40px;
-  border: 1px solid $uni-border-color;
-  border-radius: 8px;
-  padding: 0 10px;
-  margin-bottom: 8px;
-  font-size: 14px;
-  color: $uni-text-color;
-}
-
-.btn {
-  height: 40px;
-  background-color: $uni-color-primary;
-  border-radius: 8px;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 4px;
-}
-
-.btn-text {
-  color: #ffffff;
-  font-size: 15px;
-  font-family: sans-serif;
-  font-weight: bold;
-}
-
-.safe-area-probe {
-  @include probe.probe-panel;
-  display: flex;
-  flex-direction: column;
-  background-color: $uni-bg-color;
-}
-
-.safe-probe-row {
-  display: flex;
-  flex-direction: row;
-}
-
-.safe-probe-col {
-  flex: 1;
-  padding: 8px;
-  border: 1px solid $uni-border-color;
-  border-radius: 8px;
-  background-color: $uni-bg-color-grey;
-}
-
-.safe-probe-col-right {
-  margin-left: 12px;
-}
-
-.safe-probe-track {
-  margin-top: 4px;
-  border-radius: 4px;
-  background-color: $uni-color-error;
-}
-
-.safe-probe-env {
-  padding-bottom: env(safe-area-inset-bottom);
-}
-
-.safe-probe-var {
-  padding-bottom: var(--uni-safe-area-inset-bottom);
-}
-
-.safe-probe-inner {
-  height: 8px;
-  border-radius: 4px;
-  background-color: $uni-color-primary;
+  line-height: 20px;
 }
 </style>

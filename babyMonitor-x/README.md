@@ -177,10 +177,10 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 
 > **注意**：uni-app x 无 `vite-plugin-uni-pages`，Phase 4～5 涉及的 **12 个页面需逐一手工登记进 `pages.json`**（并删除 `home` 页顶部 `<route>` 块）。
 
-- [ ] **Step 4a：单页样板测速（预估 2～3 晚）**
-  - 完成 `pages/home/index.uvue`（主 Tab 单页容器壳 + 返回退后台拦截 + 转发 `onShow`/`onHide` 驱动电池白名单首次引导与 `AppModal` 收口）
-  - 单独迁完 **`HomeTab`**（1,812 行，覆盖项目最复杂的状态/音量/WS/弹框/吸顶/图标模式），完成真机视觉与功能验收
-  - **工期校准点**：根据 `HomeTab` 的实际耗时与踩坑密度，重估 Step 4b 与 Phase 5 剩余 15 个页面/视图的真实排期
+- [x] **Step 4a：单页样板测速（2026-12-21 完成，单晚 1 轮落地 + 真机首轮验证通过）**
+  - 完成 `pages/home/index.uvue`（主 Tab 单页容器壳 + 双向交叉转场 + 返回退后台拦截 + `onShow` 驱动 `checkBatteryWhitelistPrompt` 与 `onHide` 统一收口 `AppModal`/`AppSheet`；原探针页保留至 `pages/poc-probe/index.uvue`）
+  - 完成 **`views/tabs/HomeTab.uvue`**（完整三分支视图：未登录首屏 / 首次空态 / 正常与离线仪表盘 + 加入家庭双弹框，17 枚图标切 `<AppIcon>`、静态插画切 `.png`、零 `rpx`/`gap`/后代选择器），并迁入 `hooks/useBatteryWhitelistPrompt.ts` 与 `hooks/useCapsuleGap.ts`
+  - **真机验收与工期校准**：华为真机已验收未登录首屏、手动加入码弹框（快捷称呼高亮、红底校验提示、取消收口）与编译零告警；真机日志抓到旧自定义基座未打入 `uni-clipboard`（`detectClipboardCode` 已加 `try/catch` 静默降级，待 Step 4b/Phase 5 新 API 汇总后统一重打一次自定义基座）；**样板速率验证极快**（单页 1,812 行最复杂视图一次通过 `check:ucss` 零违规与蒸汽模式零警告编译），后续 Step 4b（`login`/`register`/`account` + 3 个 Tab）与 Phase 5 可按该模板直接提速推进
 - [ ] **Step 4b：其余主 Tab 与认证链路**
   - `pages/login/index.uvue`、`pages/register/index.uvue`、`pages/account/index.uvue`
   - 其余 3 个 Tab 视图（与 `HomeTab` 均须声明顶层 `defineOptions({ styleIsolation: 'app' })`，取代旧 `options: { virtualHost: true, styleIsolation: 'shared' }`）：
