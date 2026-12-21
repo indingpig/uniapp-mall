@@ -18,10 +18,19 @@ defineOptions({
 const inputValue = ref('');
 const placeholderStyle = `color: ${colors.muted};`;
 
-// 每次打开用 content（editable 模式下的初始值）重置输入框
+// 每次打开用 content（editable 模式下的初始值）重置输入框；关闭时主动收起软键盘，防焦点穿透落入底层输入框
 watch(() => state.visible, (visible) => {
-  if (visible)
+  if (visible) {
     inputValue.value = state.content;
+  }
+  else {
+    try {
+      uni.hideKeyboard();
+    }
+    catch {
+      // 非交互场景或测试环境无键盘 API 时静默忽略
+    }
+  }
 });
 
 function onConfirm() {
@@ -43,6 +52,7 @@ function onConfirm() {
         :placeholder="state.placeholderText"
         :placeholder-style="placeholderStyle"
         :focus="state.editable"
+        :adjust-position="false"
         confirm-type="done"
         @confirm="onConfirm"
       />

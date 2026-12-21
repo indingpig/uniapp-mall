@@ -163,15 +163,15 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
   - 原 6 个零输出 SCSS 模块（`styles/uni.scss`、`page-layout.scss`、`state.scss`、`list-item.scss`、`section.scss`、`patterns.scss`）经根目录 `uni.scss` 使用 `@use '@/styles/...' as *;` 统一自动注入（HBuilderX 5.39 实测原样内联注入子目录 `.uvue`，相对路径与 `@forward` 均失效），保留 `$uni-*` 兼容变量且实测零顶层 CSS 输出；全局原子类 `styles/utilities.scss` 在 `App.uvue` 经 `@use` 引入一次
   - 适配 UCSS 默认 `flex-direction: column`：`utilities.scss` 的 `.flex` 显式声明 `flex-direction: row` 并置于 `.flex-col` 之前；所有 mixin / 组件显式 `display: flex` 均同块写明 `flex-direction`
   - 清理全部 Flex `gap` / `.gap-*`，新增 `@include list-divider` / `@include list-row-border-top` / `@include fixed-header` 替代旧 `& + &::after`、`:not(:first-child)` 与 `.sticky-top`
-  - 清理 `display: grid` / `block` / `inline`、通配符 `*` 与伪元素重置，`.truncate` / `.line-clamp-N` / `@include ellipsis-line` 改用 UCSS 原生 `lines`
+  - 清理 `display: grid` / `block` / `inline`、通配符 `*` 与伪元素重置，移除已废弃的 CSS `lines`（新增 `check:ucss` 规则 `no-css-lines`）；单行省略用 `.truncate` / `@mixin ellipsis-line`（`white-space: nowrap` + `text-overflow: ellipsis`），多行省略统一用 `<text :max-lines="N" class="text-ellipsis">`
 - [x] **迁移 6 个公共组件与 `easycom` 目录重构**（全部落盘 `components/<Name>/<Name>.uvue` 并顶层声明 `defineOptions({ styleIsolation: 'app' })`）：
   - `AppIcon`、`AppField`（切 `<AppIcon>`、固定 82px 节距、零 `gap`）、`AppSwitch`（拆掉 `.switch--on .switch__knob` 后代选择器）
   - `AppButton`：改 `<view>` + 显式 `<AppIcon>` / loading 环 / `<text>` 结构（支持 `text` / `icon` / `loading` props 与默认 slot，禁用/加载态统一拦截点击）
   - `AppModal`（+ `utils/appModal.ts`）、`AppSheet`（+ `utils/appSheet.ts`）：移除组件内 `onHide` 依赖（改由宿主页面 `onHide` 与 `utils/mainTab.ts` 切 Tab 统一收口），拆掉 `:not(:first-child)`；`utils/notify.ts` 系统设置引导已切换走 `showAppModal`
   - `CustomTabBar`（+ `utils/mainTab.ts`）：拆掉全部后代选择器、图标切双层 `<AppIcon>`，保留 `left`/`right` 水滴动画并提供 `fallbackTransform` 降级开关；`utils/mainTab.ts` 同步归一 `getCurrentPages().route` 前导 `/`
-- [x] **Go/No-Go 里程碑评审（2026-12-21 结论：GO）**：在华为 Android 真机（EMUI）+ 自定义调试基座实测 `pages/phase3-probe/index.uvue`，全程 0 崩溃 / 0 JS 报错——全部 7 个公共组件（`AppIcon` 含 `error` 镂空感叹号、`AppButton`、`AppSwitch`、`AppField`、`AppModal` 确认/输入、`AppSheet` 遮罩覆盖 TabBar、`CustomTabBar`）、PNG 插画/空态图、4 面板 `display: flex/none` 切换与状态保持、以及 `left/right` 水滴和 `transform` 降级双动效均验证通过；记录两项待 Phase 4 前/中收口的真机差异：
-  - `lines: N` 在 5.39 蒸汽模式编译报非标准属性告警且真机实测不截断（4 行测试文案完整展开），后续需调整 `styles/utilities.scss` 与 `styles/patterns.scss` 的截断写法
-  - 含输入页软键盘弹起时 Android 默认 `adjustPan` 会将自定义 `nav-header` 顶进系统状态栏，且 `AppModal` 输入框关闭后焦点落入下方 `AppField` 未收键盘——需在 `pages.json` 对应页配 `softinputMode: "adjustResize"` 并在 `AppModal` 关闭时调用 `uni.hideKeyboard()`
+- [x] **Go/No-Go 里程碑评审（2026-12-21 结论：GO，零遗留项）**：在华为 Android 真机（EMUI）+ 自定义调试基座实测 `pages/phase3-probe/index.uvue`，全程 0 崩溃 / 0 JS 报错 / 0 编译警告——全部 7 个公共组件（`AppIcon` 含 `error` 镂空感叹号、`AppButton`、`AppSwitch`、`AppField`、`AppModal` 确认/输入、`AppSheet` 遮罩覆盖 TabBar、`CustomTabBar`）、PNG 插画/空态图、4 面板 `display: flex/none` 切换与状态保持、以及 `left/right` 水滴和 `transform` 降级双动效均验证通过；真机暴露的两项问题已当场收口并二次真机复验通过：
+  - 已将废弃的 CSS `lines: N` 替换为 `<text :max-lines="N">` + `.text-ellipsis` / `.truncate`（`white-space: nowrap`），`check:ucss` 已新增 `no-css-lines` 守卫，实测单/双行省略号生效且编译告警归零
+  - `AppModal` 输入框已设 `:adjust-position="false"` 并在关闭时主动调用 `uni.hideKeyboard()`，`AppField` 已暴露 `adjustPosition` prop，实测输入弹框弹起/关闭不再顶飞顶部导航栏且软键盘立即收起
 
 ### Phase 4：样板测速与主 Tab + 认证链路迁移（先测速再定总排期）
 
@@ -223,7 +223,7 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
    - 不支持 `grid`、`block`、`inline` 布局；吸顶顶栏改用「根容器 `flex-direction: column; height: 100%` + 固定顶栏 + `flex: 1` 滚动区」或原生 `<sticky-header>`。
 6. **样式隔离 2.0**：`styleIsolationVersion: "2"` 下组件默认 `isolated`，需要使用全局原子类（`utilities.scss`）的组件必须显式声明顶层 `defineOptions({ styleIsolation: 'app' })`。
 7. **文本与选择器收敛**：
-   - 所有文本均须放在 `<text>` 内，并在 `<text>` 上显式声明 `color`、`font-size`、`font-family`（不依赖父级 `<view>` 继承）；注意 5.39 蒸汽模式真机实测 `lines: N` 编译告警且运行时不截断，多行省略需按官方蒸汽模式规范改写（勿依赖 `lines`）；
+   - 所有文本均须放在 `<text>` 内，并在 `<text>` 上显式声明 `color`、`font-size`、`font-family`（不依赖父级 `<view>` 继承）；5.39 蒸汽模式已废弃 CSS `lines`，多行省略统一在 `<text>` 上写 `:max-lines="N"` 搭配 `.text-ellipsis`，单行用 `.truncate` + `:max-lines="1"`；
    - App 端 `font-family` 不支持逗号分隔的多字体回退列表，仅支持单字体名；图标字体放 `/static/fonts/*.ttf` 并用 Unicode 直显；
    - App 端仅支持单类选择器，**不支持后代选择器（`.a .b`）、伪元素（`::before`/`::after`）与兄弟/结构伪类（`& + &`、`:not(:first-child)`）**，状态切换一律直接绑类到目标元素，点击态用 `hover-class`，列表分割线改用条件类或显式分割线 `<view>`。
 8. **OkHttp 与独立进程注意**：
@@ -232,7 +232,7 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 9. **UTS 语法注意**：异常捕获一律写 `catch (e) {}`（禁止省略变量）；蒸汽模式 UTS 插件中不依赖 `getApp().globalData`。
 10. **根 `uni.scss` 注入与软键盘避让（2026-12-21 真机实证）**：
     - HBuilderX 5.39 会把根目录 `uni.scss` 原样内联拼接到每个 `.uvue` 的 `<style lang="scss">` 顶部，因此内部引入 `styles/*.scss` **必须使用 `@use '@/styles/...' as *;`**（写 `./styles/...` 会在子目录页面报错，写 `@forward` 不会把变量/mixin 暴露到当前页面作用域）；
-    - 自定义固定顶栏页面若含输入框，需在 `pages.json` 配置 `softinputMode: "adjustResize"`，避免 Android 默认 `adjustPan` 把顶栏顶进系统状态栏；关闭带输入框的全局弹层（`AppModal`）时主动调用 `uni.hideKeyboard()`。
+    - uni-app x 不再支持旧版 `app-plus.softinputMode`；自定义固定顶栏页面若需避免键盘把顶栏顶进状态栏，可在 `<input>` / `<AppField>` 上使用 `:adjust-position="false"` 配合滚动避让；关闭带输入框的全局弹层（`AppModal`）时须主动调用 `uni.hideKeyboard()`。
 
 ---
 

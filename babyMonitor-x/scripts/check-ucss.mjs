@@ -16,6 +16,7 @@
  * - no-descendant-selector：禁止扁平与嵌套后代选择器
  * - no-pseudo-element / no-structural-pseudo / no-sibling-selector：禁止 ::before/::after、:not/:first-child 等、兄弟组合符
  * - no-multi-font-family：禁止逗号分隔的多字体栈（App 端仅支持单字体名）
+ * - no-css-lines：禁止已废弃的 CSS lines 属性（蒸汽模式请改用 <text :max-lines="N">）
  * - no-legacy-ifdef：禁止残留 #ifdef/#ifndef APP-PLUS 或 H5
  * - no-plus-or-utsandroid：禁止在业务 .uvue/.ts 中调用 plus.* 或直调 UTSAndroid
  *
@@ -322,6 +323,7 @@ export function checkUcssSource(raw, relPath) {
     scanRegex(blk.text, blk.baseLine, /::(?:before|after)\b/g, 'no-pseudo-element', 'UCSS 不支持 ::before / ::after 伪元素');
     scanRegex(blk.text, blk.baseLine, /:(?:not\(|first-child|last-child|nth-child)/g, 'no-structural-pseudo', 'UCSS 不支持结构伪类（:not/:first-child/:last-child/:nth-child）');
     scanRegex(blk.text, blk.baseLine, /font-family\s*:\s*[^;{}]+,[^;{}]+/g, 'no-multi-font-family', 'App 端 font-family 仅支持单字体名，不支持逗号回退列表');
+    scanRegex(blk.text, blk.baseLine, /(?:^|[\s;{])lines\s*:/g, 'no-css-lines', 'uni-app x 蒸汽模式已废弃 CSS lines 属性，请改用 <text :max-lines="N">');
     inspectStyleBlocks(blk.text, blk.baseLine, rawLines, relPath, issues);
   }
 

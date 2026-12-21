@@ -38,6 +38,8 @@ interface Props {
   maxlength?: number;
   /** 键盘右下角按钮类型（如 done = 直达提交） */
   confirmType?: 'done' | 'send' | 'search' | 'next' | 'go';
+  /** 键盘弹起时是否自动上推页面（自定义固定顶栏页如需防顶栏被顶进状态栏，可传 false 配合滚动） */
+  adjustPosition?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -49,6 +51,7 @@ const props = withDefaults(defineProps<Props>(), {
   disabled: false,
   maxlength: 20,
   confirmType: undefined,
+  adjustPosition: true,
 });
 
 const emit = defineEmits<{
@@ -104,6 +107,7 @@ function onConfirm(e: { detail: { value: string } }) {
         :maxlength="maxlength"
         :disabled="disabled"
         :confirm-type="confirmType"
+        :adjust-position="adjustPosition"
         @input="onInput"
         @confirm="onConfirm"
       />

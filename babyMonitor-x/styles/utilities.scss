@@ -112,19 +112,16 @@ $space-scale: (
 .text-center { text-align: center; }
 .text-right { text-align: right; }
 
-/* 单行与多行省略（UCSS 原生 lines，仅用于 <text>） */
+/* 单行省略与通用省略基底（5.39 蒸汽模式已废弃 CSS lines，多行截断请在 <text> 上写 :max-lines="N" 并搭配 .text-ellipsis） */
 .truncate {
-  lines: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-@each $n in 1 2 3 {
-  .line-clamp-#{$n} {
-    lines: $n;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+.text-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ========== 颜色 ========== */

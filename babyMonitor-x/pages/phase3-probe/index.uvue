@@ -296,16 +296,21 @@ async function onTestSheet() {
         </view>
       </scroll-view>
 
-      <!-- 面板 3：模拟统计 Tab（验证多行截断与三分区色） -->
+      <!-- 面板 3：模拟统计 Tab（验证 <text :max-lines> 多行/单行截断） -->
       <scroll-view
         class="tab-pane"
         :class="{ 'tab-pane--hidden': activeTab !== 'stats' }"
       >
         <view class="pane-body">
           <view class="demo-card bg-card rounded-card border">
-            <text class="card-title">统计面板占位（lines 截断验证）</text>
-            <text class="clamp-demo line-clamp-2 mt-2">
-              这是一段用于验证 UCSS 原生 lines 多行省略能力的示例说明文字，当文案长度超过两行时应自动截断并显示省略号，而不依赖 Web 专属的 -webkit-box。
+            <text class="card-title">统计面板占位（max-lines 截断验证）</text>
+            <text class="row-desc mt-2">两行截断（:max-lines="2" + .text-ellipsis）：</text>
+            <text class="clamp-demo text-ellipsis mt-1" :max-lines="2">
+              这是一段用于验证 uni-app x 蒸汽模式 max-lines 多行省略能力的示例说明文字，当文案长度超过两行时应自动截断并显示省略号，而不依赖已废弃的 CSS lines 或 Web 专属的 -webkit-box。
+            </text>
+            <text class="row-desc mt-3">单行截断（:max-lines="1" + .truncate）：</text>
+            <text class="clamp-demo truncate mt-1" :max-lines="1">
+              这是一段用于验证单行截断省略号能力的超长标题文案，超过一行时应在末尾显示省略号。
             </text>
           </view>
           <view class="tabbar-spacer" />

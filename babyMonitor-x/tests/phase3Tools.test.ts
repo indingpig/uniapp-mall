@@ -65,6 +65,7 @@ const y = UTSAndroid;
   display: flex;
   gap: 8px;
   font-family: 'PingFang SC', sans-serif;
+  lines: 2;
   .child {
     position: sticky;
     display: block;
@@ -92,6 +93,7 @@ const y = UTSAndroid;
     'flex-missing-direction',
     'no-css-gap',
     'no-multi-font-family',
+    'no-css-lines',
     'no-descendant-selector',
     'no-unsupported-display',
     'no-pseudo-element',

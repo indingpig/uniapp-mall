@@ -1,7 +1,7 @@
 /**
  * 跨页面重复样式收口层（通用模式 mixin 集，UCSS 版）
  *
- * 经根目录 uni.scss @forward 注入每个 <style lang="scss">，页面与组件可直接 @include。
+ * 经根目录 uni.scss @use '@/styles/...' as * 注入每个 <style lang="scss">，页面与组件可直接 @include。
  * 本文件必须保持零顶层 CSS 输出（只允许 mixin / @function），避免在每个组件重复产出样式。
  */
 
@@ -148,11 +148,11 @@
 
 /* ---------- 文字 ---------- */
 
-/// 单行省略（UCSS 原生 lines 截断，需写在 <text> 上）。
+/// 单行省略（需写在 <text> 上；5.39 蒸汽模式已废弃 CSS lines，多行请直接用 <text :max-lines="N">）
 @mixin ellipsis-line {
-  lines: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---------- 安全区 ---------- */
