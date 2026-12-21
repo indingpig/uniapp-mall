@@ -1,0 +1,233 @@
+/**
+ * Tailwind 风格原子化工具类（UCSS 版，由 App.uvue 引入一次）
+ *
+ * UCSS 适配约定：
+ * - 间距/尺寸 1 单位 = 4px（设计稿 390px 逻辑宽），如 p-4 = 16px，彻底移除 rpx
+ * - 仅保留 UCSS 支持的 display: flex / none（移除 block / inline-* / grid）
+ * - .flex 显式声明 flex-direction: row，且位于 .flex-col 之前，覆盖 UCSS 默认 column
+ * - 移除所有 Flex gap（.gap-*）、.sticky-top、通配符 * 与伪元素重置
+ * - 自定义组件如需使用本文件原子类，必须在 <script setup> 顶层声明
+ *   defineOptions({ styleIsolation: 'app' })
+ */
+
+@use 'sass:math';
+@use './uni.scss' as *;
+
+/* ========== 原子类专用补充 token ========== */
+$shadow-sm: 0 1px 4px rgba(31, 31, 31, 0.04);
+$shadow-md: 0 4px 12px rgba(31, 31, 31, 0.08);
+
+/* 间距/尺寸刻度（数字 → px，1 单位 = 4px） */
+$space-scale: (
+  0: 0px,
+  1: 4px,
+  2: 8px,
+  3: 12px,
+  4: 16px,
+  5: 20px,
+  6: 24px,
+  8: 32px,
+  10: 40px,
+  12: 48px,
+  16: 64px,
+);
+
+/* ========== 布局 display（UCSS 仅支持 flex / none） ========== */
+.flex {
+  display: flex;
+  flex-direction: row;
+}
+.hidden { display: none; }
+
+/* ========== Flex（.flex-col 必须在 .flex 之后以覆盖 row） ========== */
+.flex-row { flex-direction: row; }
+.flex-col { flex-direction: column; }
+.flex-wrap { flex-wrap: wrap; }
+.flex-nowrap { flex-wrap: nowrap; }
+.items-start { align-items: flex-start; }
+.items-center { align-items: center; }
+.items-end { align-items: flex-end; }
+.items-stretch { align-items: stretch; }
+.justify-start { justify-content: flex-start; }
+.justify-center { justify-content: center; }
+.justify-end { justify-content: flex-end; }
+.justify-between { justify-content: space-between; }
+.justify-around { justify-content: space-around; }
+.justify-evenly { justify-content: space-evenly; }
+.flex-1 { flex: 1; }
+.shrink-0 { flex-shrink: 0; }
+.grow { flex-grow: 1; }
+.self-start { align-self: flex-start; }
+.self-center { align-self: center; }
+.self-end { align-self: flex-end; }
+
+/* ========== 间距与尺寸刻度（无 Flex gap，子项间距改用 margin） ========== */
+@each $k, $v in $space-scale {
+  .p-#{$k} { padding: $v; }
+  .px-#{$k} { padding-left: $v; padding-right: $v; }
+  .py-#{$k} { padding-top: $v; padding-bottom: $v; }
+  .pt-#{$k} { padding-top: $v; }
+  .pr-#{$k} { padding-right: $v; }
+  .pb-#{$k} { padding-bottom: $v; }
+  .pl-#{$k} { padding-left: $v; }
+
+  .m-#{$k} { margin: $v; }
+  .mx-#{$k} { margin-left: $v; margin-right: $v; }
+  .my-#{$k} { margin-top: $v; margin-bottom: $v; }
+  .mt-#{$k} { margin-top: $v; }
+  .mr-#{$k} { margin-right: $v; }
+  .mb-#{$k} { margin-bottom: $v; }
+  .ml-#{$k} { margin-left: $v; }
+
+  .w-#{$k} { width: $v; }
+  .h-#{$k} { height: $v; }
+}
+
+/* ========== 尺寸 ========== */
+.w-full { width: 100%; }
+.h-full { height: 100%; }
+.w-auto { width: auto; }
+.min-w-0 { min-width: 0; }
+
+/* 自动外边距 */
+.mx-auto { margin-left: auto; margin-right: auto; }
+.ml-auto { margin-left: auto; }
+.mr-auto { margin-right: auto; }
+
+/* ========== 文字（UCSS 须显式挂在 <text> 上） ========== */
+.text-xs { font-size: $font-size-xs; line-height: 16px; }
+.text-sm { font-size: $font-size-sm; line-height: 20px; }
+.text-base { font-size: $font-size-base; line-height: 22px; }
+.text-md { font-size: $font-size-md; line-height: 22px; }
+.text-lg { font-size: $font-size-lg; line-height: 25px; }
+.text-xl { font-size: $font-size-xl; line-height: 29px; }
+.text-2xl { font-size: $font-size-xxl; line-height: 36px; }
+
+.font-normal { font-weight: 400; }
+.font-medium { font-weight: 500; }
+.font-semibold { font-weight: 600; }
+.font-bold { font-weight: 700; }
+
+.text-left { text-align: left; }
+.text-center { text-align: center; }
+.text-right { text-align: right; }
+
+/* 单行与多行省略（UCSS 原生 lines，仅用于 <text>） */
+.truncate {
+  lines: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@each $n in 1 2 3 {
+  .line-clamp-#{$n} {
+    lines: $n;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* ========== 颜色 ========== */
+.text-primary { color: $color-primary; }
+.text-primary-soft { color: $color-primary-soft; }
+.text-primary-deep { color: $color-primary-deep; }
+.text-amber { color: $color-amber; }
+.text-amber-ink { color: $color-amber-ink; }
+.text-danger { color: $color-danger; }
+.text-orange { color: $color-orange; }
+.text-coral { color: $color-coral; }
+.text-coral-soft { color: $color-coral-soft; }
+.text-main { color: $color-text-primary; }
+.text-secondary { color: $color-text-secondary; }
+.text-muted { color: $color-text-muted; }
+.text-disabled { color: $color-disabled; }
+.text-white { color: $color-white; }
+
+.bg-primary { background-color: $color-primary; }
+.bg-primary-soft { background-color: $color-primary-soft; }
+.bg-amber { background-color: $color-amber; }
+.bg-amber-soft { background-color: $color-amber-soft; }
+.bg-danger { background-color: $color-danger; }
+.bg-danger-soft { background-color: $color-danger-soft; }
+.bg-coral { background-color: $color-coral; }
+.bg-coral-soft { background-color: $color-coral-soft; }
+.bg-page { background-color: $color-bg; }
+.bg-card { background-color: $color-card; }
+.bg-card-soft { background-color: $color-card-soft; }
+.bg-white { background-color: $color-white; }
+
+/* ========== 边框与圆角 ========== */
+.border { border: 1px solid $color-border; }
+.border-t { border-top: 1px solid $color-border; }
+.border-b { border-bottom: 1px solid $color-border; }
+.border-l { border-left: 1px solid $color-border; }
+.border-r { border-right: 1px solid $color-border; }
+.border-none { border-width: 0; }
+
+.rounded-none { border-radius: 0px; }
+.rounded-sm { border-radius: $radius-sm; }
+.rounded-md { border-radius: $radius-md; }
+.rounded-lg { border-radius: $radius-lg; }
+.rounded-card { border-radius: $radius-card; }
+.rounded-card-lg { border-radius: $radius-card-lg; }
+.rounded-input { border-radius: $radius-input; }
+.rounded-pill { border-radius: $radius-pill; }
+.rounded-full { border-radius: 999px; }
+
+/* ========== 投影 ========== */
+.shadow-sm { box-shadow: $shadow-sm; }
+.shadow-md { box-shadow: $shadow-md; }
+.shadow-none { box-shadow: none; }
+
+/* ========== 定位 ========== */
+.relative { position: relative; }
+.absolute { position: absolute; }
+.fixed { position: fixed; }
+
+.fixed-inset {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.absolute-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.inset-0 {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+.top-0 { top: 0; }
+.right-0 { right: 0; }
+.bottom-0 { bottom: 0; }
+.left-0 { left: 0; }
+
+.z-0 { z-index: 0; }
+.z-10 { z-index: 10; }
+.z-20 { z-index: 20; }
+.z-50 { z-index: 50; }
+.z-100 { z-index: 100; }
+
+/* ========== 溢出 ========== */
+.overflow-hidden { overflow: hidden; }
+.overflow-visible { overflow: visible; }
+
+/* ========== 透明度 ========== */
+@each $o in 0 25 50 75 100 {
+  .opacity-#{$o} { opacity: math.div($o, 100); }
+}
+
+/* ========== 过渡 ========== */
+.transition {
+  transition-property: color, background-color, opacity, transform;
+  transition-duration: 150ms;
+  transition-timing-function: ease;
+}

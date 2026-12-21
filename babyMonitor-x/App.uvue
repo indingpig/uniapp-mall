@@ -64,7 +64,9 @@ onExit(() => {
 // #endif
 </script>
 
-<style>
+<style lang="scss">
+@use './styles/utilities.scss';
+
 /* 全局图标字体（38 枚单色交互图标，配套 components/AppIcon/AppIcon.uvue Unicode 直显） */
 @font-face {
   font-family: 'baby-monitor';

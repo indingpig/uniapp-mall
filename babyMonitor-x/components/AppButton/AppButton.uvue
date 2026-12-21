@@ -1,0 +1,253 @@
+<script setup lang="ts">
+/**
+ * 通用按钮（设计规范 v1.1 第 8 节「按钮」，UCSS 版）
+ *
+ * 放弃 <button> 混塞图文 slot，改为 <view> + 显式 <AppIcon> / <text> 结构：
+ * - UCSS 要求所有文字显式放在 <text> 内并独立声明 color/font-size，不依赖父容器继承
+ * - 四种形态：primary / secondary / danger / danger-outline
+ * - 四种尺寸：cta (h50) / quick (h48) / small (104×34) / inline (h36 自适应宽)
+ * - 内置 icon 与 loading 态，统一按 variant / disabled 自动配色；也保留默认 slot 供自定义内容
+ * - 点击事件经 disabled / loading 守卫后同时派发 click 与 tap，兼容新旧写法
+ *
+ * @example
+ *   <AppButton size="cta" icon="bluetooth" text="去配对设备" @click="goPairing" />
+ *   <AppButton size="quick" variant="secondary" :disabled="offline" text="静音提醒" />
+ *   <AppButton size="cta" :loading="submitting" :disabled="submitting" text="注册中…" />
+ *   <AppButton variant="danger" text="退出登录" />
+ */
+import { computed } from 'vue';
+import { colors, type ColorName } from '@/constants/colors';
+import type { IconName } from '@/constants/iconGlyphs';
+
+defineOptions({
+  styleIsolation: 'app',
+});
+
+interface Props {
+  variant?: 'primary' | 'secondary' | 'danger' | 'danger-outline';
+  size?: 'cta' | 'quick' | 'small' | 'inline';
+  /** 按钮主文案（优先走 prop 以统一继承 variant / size 文本样式） */
+  text?: string;
+  /** 可选前置单色图标（走 AppIcon 字体图标） */
+  icon?: IconName;
+  /** 图标尺寸（px，默认随 size 自动匹配） */
+  iconSize?: number;
+  /** 提交中状态：展示旋转环并拦截点击 */
+  loading?: boolean;
+  /** 禁用态：#EDE6D8 底 + #A39B8C 图标文字，拦截点击 */
+  disabled?: boolean;
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  variant: 'primary',
+  size: 'quick',
+  text: '',
+  icon: undefined,
+  iconSize: undefined,
+  loading: false,
+  disabled: false,
+});
+
+const emit = defineEmits<{
+  click: [event: unknown];
+  tap: [event: unknown];
+}>();
+
+const isInactive = computed(() => props.disabled || props.loading);
+const hoverClass = computed(() => (isInactive.value ? 'none' : 'app-btn--hover'));
+
+const resolvedIconSize = computed(() => {
+  if (props.iconSize !== undefined)
+    return props.iconSize;
+  if (props.size === 'cta')
+    return 18;
+  if (props.size === 'quick')
+    return 16;
+  return 14;
+});
+
+const resolvedIconColor = computed<ColorName>(() => {
+  if (props.disabled)
+    return 'disabled';
+  if (props.variant === 'primary')
+    return 'white';
+  if (props.variant === 'secondary')
+    return 'ink';
+  return 'danger';
+});
+
+const spinnerStyle = computed(() => {
+  const fg = colors[resolvedIconColor.value];
+  const track = props.variant === 'primary' && !props.disabled
+    ? 'rgba(255, 255, 255, 0.35)'
+    : 'rgba(140, 133, 120, 0.28)';
+  return {
+    borderColor: track,
+    borderTopColor: fg,
+  };
+});
+
+function onPress(e: unknown) {
+  if (isInactive.value)
+    return;
+  emit('click', e);
+  emit('tap', e);
+}
+</script>
+
+<template>
+  <view
+    class="app-btn"
+    :class="[`app-btn--${variant}`, `app-btn--${size}`, { 'app-btn--disabled': disabled }]"
+    :hover-class="hoverClass"
+    :hover-stay-time="60"
+    @click="onPress"
+  >
+    <view
+      v-if="loading"
+      class="app-btn__spinner"
+      :class="{ 'app-btn__leading': !!text }"
+      :style="spinnerStyle"
+    />
+    <AppIcon
+      v-else-if="icon"
+      :class="{ 'app-btn__leading': !!text }"
+      :name="icon"
+      :size="resolvedIconSize"
+      :color="resolvedIconColor"
+    />
+    <text
+      v-if="text"
+      class="app-btn__text"
+      :class="[
+        `app-btn__text--${variant}`,
+        `app-btn__text--${size}`,
+        { 'app-btn__text--disabled': disabled },
+      ]"
+    >{{ text }}</text>
+    <slot v-else />
+  </view>
+</template>
+
+<style scoped lang="scss">
+.app-btn {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  box-sizing: border-box;
+  background-color: transparent;
+}
+
+/* 尺寸 */
+.app-btn--cta {
+  height: 50px;
+  border-radius: 25px;
+}
+
+.app-btn--quick {
+  height: 48px;
+  border-radius: 24px;
+}
+
+.app-btn--small {
+  width: 104px;
+  height: 34px;
+  border-radius: 17px;
+}
+
+/* 行内紧凑档：按内容自适应宽度（输入行内不挤扁左侧输入框） */
+.app-btn--inline {
+  width: auto;
+  height: 36px;
+  padding-left: 14px;
+  padding-right: 14px;
+  border-radius: 18px;
+}
+
+/* 形态背景与描边 */
+.app-btn--primary {
+  background-color: $color-primary;
+}
+
+.app-btn--secondary {
+  background-color: $color-card;
+  border: 1px solid $color-border-btn;
+}
+
+.app-btn--danger {
+  height: 48px;
+  background-color: transparent;
+}
+
+.app-btn--danger-outline {
+  background-color: $color-card;
+  border: 1px solid $color-border-btn;
+}
+
+/* 禁用态（12.1：#EDE6D8 底，去除描边） */
+.app-btn--disabled {
+  background-color: $color-card-soft;
+  border-width: 0;
+}
+
+.app-btn--hover {
+  opacity: 0.8;
+}
+
+/* 前置图标/加载环与文案间距（替代 Flex gap: 6px） */
+.app-btn__leading {
+  margin-right: 6px;
+}
+
+.app-btn__spinner {
+  @include spinner-ring(14px);
+}
+
+/* 文本样式显式挂在 <text> 上，零后代选择器 */
+.app-btn__text {
+  font-family: $font-family-base;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.app-btn__text--cta {
+  font-size: 15px;
+}
+
+.app-btn__text--quick {
+  font-size: 14px;
+}
+
+.app-btn__text--small {
+  font-size: 13px;
+}
+
+.app-btn__text--inline {
+  font-size: 13px;
+}
+
+.app-btn__text--primary {
+  color: $color-white;
+}
+
+.app-btn__text--secondary {
+  color: $color-text-primary;
+  font-weight: 500;
+}
+
+.app-btn__text--danger {
+  color: $color-danger;
+  font-weight: 500;
+}
+
+.app-btn__text--danger-outline {
+  color: $color-danger;
+  font-weight: 500;
+}
+
+.app-btn__text--disabled {
+  color: $color-disabled;
+}
+</style>

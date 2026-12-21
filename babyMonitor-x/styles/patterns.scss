@@ -1,0 +1,163 @@
+/**
+ * 跨页面重复样式收口层（通用模式 mixin 集，UCSS 版）
+ *
+ * 经根目录 uni.scss @forward 注入每个 <style lang="scss">，页面与组件可直接 @include。
+ * 本文件必须保持零顶层 CSS 输出（只允许 mixin / @function），避免在每个组件重复产出样式。
+ */
+
+@use './uni.scss' as *;
+
+/* ---------- 遮罩 ---------- */
+
+/// 全屏遮罩（弹框/动作条统一口径）：z-200 高于固定顶栏，
+/// $color-mask 压暗。$bottom=true 内容贴底（底部动作条），否则居中（弹框）。
+@mixin mask-overlay($bottom: false) {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-mask;
+  @if $bottom {
+    justify-content: flex-end;
+  } @else {
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+/* ---------- 弹框白卡 ---------- */
+
+/// 弹框白卡基底（flex 列布局、内容水平居中）。两档口径：
+/// - 确认/输入小卡（A 族）：dialog-card(334px, 24px 20px 20px, 20px)
+/// - 展示大卡（B 族）：dialog-card(307px, 24px 20px 16px, 16px, $border: false)
+/// $align-center=false 用于顶部对齐的列表型弹框（配对页网络列表）。
+@mixin dialog-card($width, $padding, $radius, $border: true, $align-center: true) {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  @if $align-center {
+    align-items: center;
+  }
+  width: $width;
+  padding: $padding;
+  background-color: $color-card;
+  @if $border {
+    border: 1px solid $color-border;
+  }
+  border-radius: $radius;
+}
+
+/// 弹框输入框基底：h48 + 发丝线描边（join-dialog__input / name-field__input / AppModal 同款）。
+@mixin field-input($height: 48px, $font-size: 14px, $radius: 12px) {
+  box-sizing: border-box;
+  width: 100%;
+  height: $height;
+  padding: 0 14px;
+  font-size: $font-size;
+  color: $color-text-primary;
+  background-color: $color-card;
+  border: 1px solid $color-border;
+  border-radius: $radius;
+}
+
+/* ---------- 加载指示 ---------- */
+
+/// 按钮内旋转环（提交中指示器，14px 环）。
+@mixin spinner-ring($size: 14px, $color: $color-white, $track-color: rgba(255, 255, 255, 0.35)) {
+  width: $size;
+  height: $size;
+  border: 2px solid $track-color;
+  border-top-color: $color;
+  border-radius: 999px;
+  animation: app-spin 0.8s linear infinite;
+
+  @keyframes app-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+
+/* ---------- 固定顶栏与导航 ---------- */
+
+/// 顶部固定栏（替代旧 .sticky-top）：配合父级 flex-col + 下方 flex: 1 <scroll-view>。
+/// 状态栏避让写在顶栏自身，确保系统状态栏区域与顶栏底色一致。
+@mixin fixed-header($pad-top: 16px, $pad-bottom: 10px, $pad-h: 16px) {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-shrink: 0;
+  padding-top: calc(var(--status-bar-height) + #{$pad-top});
+  padding-bottom: $pad-bottom;
+  padding-left: $pad-h;
+  padding-right: $pad-h;
+  background-color: $color-bg;
+}
+
+/// 二级页返回键导航行（固定在页面顶部，不使用 position: sticky 与 Flex gap）。
+/// 标准档：状态栏避让 +16px / 底 10px / 标题 17px。
+/// 调试页紧凑档：nav-back-row(4px, 0px, 17px)。
+@mixin nav-back-row($pad-top: 16px, $pad-bottom: 10px, $title-size: 17px, $gap: 10px) {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-shrink: 0;
+  padding-top: calc(var(--status-bar-height) + #{$pad-top});
+  @if $pad-bottom != null {
+    padding-bottom: $pad-bottom;
+  }
+  background-color: $color-bg;
+
+  &__back {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+  }
+
+  &__title {
+    margin-left: $gap;
+    font-size: $title-size;
+    color: $color-text-primary;
+  }
+}
+
+/* ---------- 容器 ---------- */
+
+/// 白卡容器基底：p16 + 可选卡片投影。
+@mixin card-base($shadow: true) {
+  padding: 16px;
+  @if $shadow {
+    box-shadow: $shadow-card;
+  }
+}
+
+/// 内页大标题（设置/统计/历史三页同款）。
+@mixin page-title {
+  padding: 8px 2px 0;
+  font-size: 28px;
+  color: $color-text-primary;
+}
+
+/* ---------- 文字 ---------- */
+
+/// 单行省略（UCSS 原生 lines 截断，需写在 <text> 上）。
+@mixin ellipsis-line {
+  lines: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 安全区 ---------- */
+
+/// 底部安全区避让：内容高度 + env(safe-area-inset-bottom)（仅用于底部）。
+@mixin pb-safe($extra: 0px) {
+  padding-bottom: calc(#{$extra} + env(safe-area-inset-bottom));
+}

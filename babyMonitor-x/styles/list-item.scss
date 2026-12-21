@@ -1,0 +1,39 @@
+@use './uni.scss' as *;
+
+/**
+ * 分组列表行（「卡内单行 cell」，UCSS 版）：设置页菜单行、配对页设备行等
+ *
+ * UCSS 不支持 Flex gap、兄弟选择器（& + &）与伪元素（::after），因此：
+ * - 行内子元素间距改由子项自身 margin-left / margin-right 承担
+ * - 行间缩进分割线改用显式 `<view class="list-divider" />`（@include list-divider）
+ *   或条件类 `@include list-row-border-top`（通栏顶边线）
+ *
+ * 配合模板结构：
+ *   <view class="group bg-card rounded-lg">
+ *     <view class="row">...</view>
+ *     <view class="list-divider" />
+ *     <view class="row">...</view>
+ *   </view>
+ */
+
+@mixin list-row($pad-v: 12px, $pad-h: 16px) {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  position: relative;
+  min-height: 44px;
+  padding: $pad-v $pad-h;
+}
+
+/** 缩进 16px 的卡内行间分割线（替代旧 & + &::after） */
+@mixin list-divider($inset: 16px) {
+  height: 1px;
+  margin-left: $inset;
+  margin-right: $inset;
+  background-color: $color-divider;
+}
+
+/** 通栏顶部分割线（用于配合条件类 `:class="{ 'item--divider': i > 0 }"`） */
+@mixin list-row-border-top {
+  border-top: 1px solid $color-divider;
+}

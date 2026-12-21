@@ -21,6 +21,7 @@
  * 只在壳缺失/未连接/非 Android 端兜底。
  */
 
+import { showAppModal } from '@/utils/appModal';
 import { incrementDebugNotify, isDebugMode } from '@/utils/debugMode';
 import { getNotificationPermissionState, isKeepAliveRunning, isKeepAliveWsConnected, notifyCryLocal, requestPostNotifications } from '@/utils/keepalive';
 import { loadMonitorSettings } from '@/utils/monitorSettings';
@@ -62,25 +63,13 @@ function getNotificationAuthorized(): string {
   return res?.notificationAuthorized ?? '';
 }
 
-/**
- * Phase 3 迁移 AppModal 前的系统设置引导兜底：统一走 uni.showModal，
- * 交互签名先与 showAppModal 保持一致，后续替换时调用方无需改动。
- */
+/** 引导弹框：统一走全局 AppModal（宿主页面需挂载 <AppModal />） */
 function confirmWithModal(title: string, content: string, confirmText: string, cancelText: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      uni.showModal({
-        title,
-        content,
-        confirmText,
-        cancelText,
-        success: res => resolve(!!res.confirm),
-        fail: () => resolve(false),
-      });
-    }
-    catch (e) {
-      resolve(false);
-    }
+  return showAppModal({
+    title,
+    content,
+    confirmText,
+    cancelText,
   });
 }
 

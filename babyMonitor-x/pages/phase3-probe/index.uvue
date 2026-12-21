@@ -1,0 +1,477 @@
+<script setup lang="ts">
+import { ref } from 'vue';
+import type { IconName } from '@/constants/iconGlyphs';
+import { resolveAppModal, showAppModal, showAppModalInput } from '@/utils/appModal';
+import { resolveAppSheet, showAppSheet } from '@/utils/appSheet';
+import type { MainTabKey } from '@/utils/mainTab';
+
+/**
+ * Phase 3 Go/No-Go 真机验收页
+ *
+ * 覆盖：
+ * 1) UCSS 样式底座（全局原子类 + 根 uni.scss 自动注入变量/mixin + 顶部固定栏 + flex:1 滚动区）
+ * 2) 全部 7 个公共组件（AppIcon / AppButton / AppSwitch / AppField / AppModal / AppSheet / CustomTabBar）
+ * 3) CustomTabBar 水滴动效 vs transform 降级方案同屏切换
+ * 4) 单页主壳多面板显隐（display: flex / display: none，不用 display: block）
+ * 5) 宿主页面 onHide 统一收口全局 AppModal / AppSheet
+ */
+
+const activeTab = ref<MainTabKey>('home');
+const fallbackTransform = ref(false);
+
+const switchOn = ref(true);
+const switchOff = ref(false);
+const btnLoading = ref(false);
+
+const phone = ref('13800138000');
+const password = ref('Baby2026');
+const phoneError = ref('请输入 11 位有效手机号');
+const fieldsDisabled = ref(false);
+
+const lastResult = ref('等待交互测试…');
+
+const sampleIcons: readonly IconName[] = [
+  'home',
+  'clock',
+  'bar-chart',
+  'gear',
+  'bluetooth',
+  'bell',
+  'wifi',
+  'scan',
+  'mic',
+  'users',
+  'download',
+  'error',
+];
+
+// 页面隐藏时统一收口全局弹框与动作条（替代旧组件内 onHide）
+onHide(() => {
+  resolveAppModal(false);
+  resolveAppSheet(-1);
+});
+
+function onBack() {
+  uni.navigateBack();
+}
+
+function onTabChange(key: MainTabKey) {
+  resolveAppModal(false);
+  resolveAppSheet(-1);
+  lastResult.value = `切换到 Tab：${key}（动效：${fallbackTransform.value ? 'transform 降级' : 'left/right 水滴'}）`;
+}
+
+function toggleLoadingDemo() {
+  btnLoading.value = true;
+  lastResult.value = '按钮进入 loading 态（1.5s 后恢复）';
+  setTimeout(() => {
+    btnLoading.value = false;
+    lastResult.value = 'loading 演示结束';
+  }, 1500);
+}
+
+async function onTestConfirmModal() {
+  const ok = await showAppModal({
+    title: '开启后台守护',
+    content: '开启后将在后台持续监听宝宝哭声，并通过本地通知提醒。',
+    confirmText: '立即开启',
+    cancelText: '稍后再说',
+  });
+  lastResult.value = `确认弹框结果：${ok ? '确认' : '取消'}`;
+}
+
+async function onTestDangerModal() {
+  const ok = await showAppModal({
+    title: '解除设备配对',
+    content: '解除后需要重新通过蓝牙配网，确定继续吗？',
+    confirmText: '解除配对',
+    danger: true,
+  });
+  lastResult.value = `危险弹框结果：${ok ? '确认解除' : '取消'}`;
+}
+
+async function onTestInputModal() {
+  const res = await showAppModalInput({
+    title: '修改宝宝昵称',
+    content: '小糯米',
+    placeholderText: '请输入昵称',
+    confirmText: '保存',
+  });
+  lastResult.value = res.ok ? `输入弹框保存：${res.content}` : '输入弹框已取消';
+}
+
+async function onTestSheet() {
+  const items = ['复制邀请内容', '保存邀请码到相册', '刷新邀请码'];
+  const idx = await showAppSheet({ items });
+  lastResult.value = idx >= 0 ? `动作条选中：${items[idx]}（index=${idx}）` : '动作条已取消';
+}
+</script>
+
+<template>
+  <view class="shell">
+    <!-- 顶部固定导航栏（替代旧 .sticky-top） -->
+    <view class="nav-header">
+      <view class="nav-header__back" @click="onBack">
+        <AppIcon name="chevron-left" :size="20" color="ink" />
+      </view>
+      <text class="nav-header__title font-semibold">Phase 3 Go/No-Go 验收</text>
+    </view>
+
+    <!-- 单页主壳多面板显隐：用 display: flex / none 切换 -->
+    <view class="panel-host">
+      <!-- 面板 1：组件与样式底座总览 -->
+      <scroll-view
+        class="tab-pane"
+        :class="{ 'tab-pane--hidden': activeTab !== 'home' }"
+      >
+        <view class="pane-body">
+          <view class="demo-card bg-card rounded-card border">
+            <text class="card-title">1. CustomTabBar 动效与交互回执</text>
+            <text class="status-banner text-sm text-primary-deep bg-primary-soft rounded-md p-2 mt-2">
+              {{ lastResult }}
+            </text>
+            <view class="row-item mt-2">
+              <view class="flex-1 flex flex-col">
+                <text class="row-label">TabBar 使用 transform 降级动效</text>
+                <text class="row-desc">关闭 = left/right 水滴拉伸；开启 = transform 平移</text>
+              </view>
+              <AppSwitch v-model="fallbackTransform" />
+            </view>
+          </view>
+
+          <view class="demo-card bg-card rounded-card border mt-3">
+            <text class="card-title">2. AppIcon 字体图标 & PNG 表情</text>
+            <view class="icon-grid mt-3">
+              <view v-for="name in sampleIcons" :key="name" class="icon-cell">
+                <AppIcon :name="name" :size="22" color="primaryDeep" />
+                <text class="icon-name">{{ name }}</text>
+              </view>
+            </view>
+            <view class="face-row mt-3">
+              <image class="face-img" src="/static/icons/face-sleep-orange.png" mode="aspectFit" />
+              <image class="face-img ml-3" src="/static/icons/face-awake-orange.png" mode="aspectFit" />
+              <image class="face-img ml-3" src="/static/icons/face-cry-orange.png" mode="aspectFit" />
+            </view>
+          </view>
+
+          <view class="demo-card bg-card rounded-card border mt-3">
+            <text class="card-title">3. AppButton 全形态</text>
+            <view class="mt-3">
+              <AppButton
+                size="cta"
+                icon="bluetooth"
+                text="CTA 主按钮（带图标）"
+                @click="lastResult = '点击了 CTA 主按钮'"
+              />
+            </view>
+            <view class="mt-2">
+              <AppButton
+                size="cta"
+                :loading="btnLoading"
+                :disabled="btnLoading"
+                :text="btnLoading ? '提交中…' : '点击测试 loading 态'"
+                @click="toggleLoadingDemo"
+              />
+            </view>
+            <view class="flex items-center mt-2">
+              <AppButton
+                class="flex-1"
+                size="quick"
+                variant="secondary"
+                text="次按钮"
+                @click="lastResult = '点击了次按钮'"
+              />
+              <AppButton
+                class="flex-1 ml-2"
+                size="quick"
+                variant="danger-outline"
+                text="危险描边"
+                @click="lastResult = '点击了危险描边按钮'"
+              />
+            </view>
+            <view class="flex items-center mt-2">
+              <AppButton
+                size="small"
+                text="Small"
+                @click="lastResult = '点击了 Small 按钮'"
+              />
+              <AppButton
+                class="ml-2"
+                size="inline"
+                variant="secondary"
+                icon="scan"
+                text="Inline 扫码"
+                @click="lastResult = '点击了 Inline 按钮'"
+              />
+              <AppButton
+                class="ml-2"
+                size="inline"
+                disabled
+                text="禁用态"
+                @click="lastResult = '不应触发禁用按钮'"
+              />
+            </view>
+            <view class="mt-1">
+              <AppButton variant="danger" text="退出登录（危险文本）" @click="onTestDangerModal" />
+            </view>
+          </view>
+
+          <view class="demo-card bg-card rounded-card border mt-3">
+            <text class="card-title">4. AppSwitch & 列表行分割线</text>
+            <view class="row-item mt-2">
+              <text class="row-label flex-1">哭声提醒（当前：{{ switchOn ? '开' : '关' }}）</text>
+              <AppSwitch v-model="switchOn" />
+            </view>
+            <view class="row-divider" />
+            <view class="row-item">
+              <text class="row-label flex-1">禁用开关（不可点）</text>
+              <AppSwitch v-model="switchOff" disabled />
+            </view>
+          </view>
+
+          <view class="demo-card bg-card rounded-card border mt-3">
+            <text class="card-title">5. AppModal & AppSheet 弹层</text>
+            <view class="flex items-center mt-3">
+              <AppButton class="flex-1" size="quick" text="确认弹框" @click="onTestConfirmModal" />
+              <AppButton
+                class="flex-1 ml-2"
+                size="quick"
+                variant="secondary"
+                text="输入弹框"
+                @click="onTestInputModal"
+              />
+            </view>
+            <view class="mt-2">
+              <AppButton size="quick" variant="secondary" text="底部动作条 AppSheet" @click="onTestSheet" />
+            </view>
+          </view>
+
+          <view class="demo-card bg-card rounded-card border mt-3">
+            <text class="card-title">6. AppField 输入块（固定 82px 节距）</text>
+            <view class="row-item mt-1">
+              <text class="row-label flex-1">整表禁用态</text>
+              <AppSwitch v-model="fieldsDisabled" />
+            </view>
+            <view class="mt-2">
+              <AppField
+                v-model="phone"
+                label="手机号"
+                input-type="number"
+                :maxlength="11"
+                placeholder="请输入手机号"
+                :error="phoneError"
+                :disabled="fieldsDisabled"
+                @update:model-value="phoneError = ''"
+              />
+              <AppField
+                v-model="password"
+                label="密码"
+                password
+                placeholder="8–20 位字母 + 数字"
+                :disabled="fieldsDisabled"
+                confirm-type="done"
+                @confirm="lastResult = '触发了键盘 confirm'"
+              />
+            </view>
+          </view>
+
+          <view class="tabbar-spacer" />
+        </view>
+      </scroll-view>
+
+      <!-- 面板 2：模拟历史 Tab（验证单页显隐与空态 mixin） -->
+      <scroll-view
+        class="tab-pane"
+        :class="{ 'tab-pane--hidden': activeTab !== 'history' }"
+      >
+        <view class="pane-body">
+          <view class="demo-card bg-card rounded-card border">
+            <text class="card-title">历史面板占位（Tab 显隐验证）</text>
+            <view class="empty-box">
+              <image class="empty-box__img" src="/static/icons/ic-monitor-wave.png" mode="aspectFit" />
+              <text class="empty-box__text">连接设备后，这里会展示宝宝的哭声与安静记录</text>
+            </view>
+          </view>
+          <view class="tabbar-spacer" />
+        </view>
+      </scroll-view>
+
+      <!-- 面板 3：模拟统计 Tab（验证多行截断与三分区色） -->
+      <scroll-view
+        class="tab-pane"
+        :class="{ 'tab-pane--hidden': activeTab !== 'stats' }"
+      >
+        <view class="pane-body">
+          <view class="demo-card bg-card rounded-card border">
+            <text class="card-title">统计面板占位（lines 截断验证）</text>
+            <text class="clamp-demo line-clamp-2 mt-2">
+              这是一段用于验证 UCSS 原生 lines 多行省略能力的示例说明文字，当文案长度超过两行时应自动截断并显示省略号，而不依赖 Web 专属的 -webkit-box。
+            </text>
+          </view>
+          <view class="tabbar-spacer" />
+        </view>
+      </scroll-view>
+
+      <!-- 面板 4：模拟设置 Tab -->
+      <scroll-view
+        class="tab-pane"
+        :class="{ 'tab-pane--hidden': activeTab !== 'settings' }"
+      >
+        <view class="pane-body">
+          <view class="demo-card bg-card rounded-card border">
+            <text class="card-title">设置面板占位</text>
+            <text class="row-desc mt-2">切回「首页」Tab 检查表单输入值是否因显隐切换保持不丢失。</text>
+          </view>
+          <view class="tabbar-spacer" />
+        </view>
+      </scroll-view>
+    </view>
+
+    <!-- 常驻底部导航 -->
+    <CustomTabBar
+      v-model="activeTab"
+      :fallback-transform="fallbackTransform"
+      @change="onTabChange"
+    />
+
+    <!-- 全局弹框与底部动作条宿主 -->
+    <AppModal />
+    <AppSheet />
+  </view>
+</template>
+
+<style scoped lang="scss">
+.shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+.nav-header {
+  @include nav-back-row(12px, 10px, 17px, 8px);
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.panel-host {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.tab-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.tab-pane--hidden {
+  display: none;
+}
+
+.pane-body {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 16px 16px;
+}
+
+.demo-card {
+  @include card-base;
+  display: flex;
+  flex-direction: column;
+}
+
+.card-title {
+  font-family: $font-family-base;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 600;
+  color: $color-text-primary;
+}
+
+.status-banner {
+  font-family: $font-family-base;
+}
+
+.row-item {
+  @include list-row(10px, 0px);
+}
+
+.row-divider {
+  @include list-divider(0px);
+}
+
+.row-label {
+  font-family: $font-family-base;
+  font-size: 14px;
+  line-height: 20px;
+  color: $color-text-primary;
+}
+
+.row-desc {
+  margin-top: 2px;
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 17px;
+  color: $color-text-secondary;
+}
+
+.icon-grid {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.icon-cell {
+  width: 25%;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.icon-name {
+  margin-top: 4px;
+  font-family: $font-family-base;
+  font-size: 10px;
+  line-height: 14px;
+  color: $color-text-secondary;
+}
+
+.face-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.face-img {
+  width: 56px;
+  height: 56px;
+}
+
+.empty-box {
+  @include empty-state;
+}
+
+.empty-box__img {
+  @include empty-img;
+}
+
+.empty-box__text {
+  @include empty-text;
+}
+
+.clamp-demo {
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 20px;
+  color: $color-text-secondary;
+}
+
+.tabbar-spacer {
+  height: 92px;
+}
+</style>

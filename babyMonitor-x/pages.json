@@ -13,6 +13,13 @@
         "navigationBarTitleText": "Phase 2 真机验收",
         "disableScroll": true
       }
+    },
+    {
+      "path": "pages/phase3-probe/index",
+      "style": {
+        "navigationStyle": "custom",
+        "disableScroll": true
+      }
     }
   ],
   "globalStyle": {

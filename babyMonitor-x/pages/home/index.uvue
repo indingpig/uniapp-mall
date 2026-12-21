@@ -1,5 +1,6 @@
 <template>
-  <scroll-view class="page-scroll">
+  <view class="page-root">
+    <scroll-view class="page-scroll">
     <view class="page">
       <!-- 探针 1：状态栏避让（var(--status-bar-height) + calc） -->
       <view class="status-bar-probe">
@@ -64,6 +65,9 @@
         <view class="btn" @click="onOpenPhase2Probe">
           <text class="btn-text">打开 Phase 2 真机验收探针</text>
         </view>
+        <view class="btn" @click="onOpenPhase3Probe">
+          <text class="btn-text">打开 Phase 3 组件与动效验收</text>
+        </view>
         <view class="btn" @click="onProbeLocalNotify">
           <text class="btn-text">发送本地测试通知</text>
         </view>
@@ -89,14 +93,16 @@
           </view>
         </view>
       </view>
-    </view>
-  </scroll-view>
+    </scroll-view>
+    <AppModal />
+  </view>
 </template>
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue';
 import { authErrorOf, loginByPassword } from '@/api/auth';
 import { useBabyMonitor } from '@/hooks/useBabyMonitor';
+import { resolveAppModal } from '@/utils/appModal';
 import { applyOwnerAuth, getFamilyOwner, useFamilyRole } from '@/utils/family';
 import {
   getKeepAliveWsState,
@@ -165,6 +171,10 @@ onShow(() => {
 });
 
 // 窗口真值探针：与上面的 CSS 变量同屏对照（需页面渲染后获取，放 onReady）
+onHide(() => {
+  resolveAppModal(false);
+});
+
 onReady(() => {
   try {
     const info = uni.getWindowInfo();
@@ -272,6 +282,10 @@ function onOpenPhase2Probe() {
   uni.navigateTo({ url: '/pages/phase2-probe/index' });
 }
 
+function onOpenPhase3Probe() {
+  uni.navigateTo({ url: '/pages/phase3-probe/index' });
+}
+
 function onProbeLocalNotify() {
   if (!isKeepAliveAvailable()) {
     phase2Probe.value = '本地通知仅支持 Android 端';
@@ -301,6 +315,12 @@ onUnmounted(() => {
 <style lang="scss">
 /* 跨文件 @use + @/ 路径解析探针：通过即说明蒸汽模式支持 SCSS 模块与路径别名 */
 @use '@/styles/probe.scss';
+
+.page-root {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
 
 .page-scroll {
   flex: 1;

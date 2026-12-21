@@ -1,0 +1,16 @@
+@use './uni.scss' as *;
+
+/**
+ * 区块标题样式（UCSS 版）
+ *
+ * @example
+ *   <view class="section">
+ *     <text class="section__title">设备管理</text>
+ *     ...
+ *   </view>
+ */
+
+@mixin section-title {
+  font-size: 12px;
+  color: $color-text-secondary;
+}

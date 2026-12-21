@@ -83,7 +83,7 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 - lint 方案：`@uni-helper/eslint-config` 当前不解析 `.uvue`，本工程暂不接 ESLint；以 HBuilderX 编译 + `tsc --noEmit`（纯 TS 层）+ 单测作为守卫，Phase 3 样式底座落地后再评估
 - UTS 类型壳：已迁入 `types/*.d.ts`（uts-keepalive / uts-wavrec / uts-hms-push / bin-bluetooth；顶层不加 `export`，保持 `declare module` 环境声明），与 `uni_modules` 源码同步维护
 - UTS 本地编译 classpath：`libVapor` 不含 okhttp/okio 与 HMS 依赖，本地自查前把**与云基座同版本**的 jar/aar 放进 `.uts-compile-libs/<pluginId>/`（已 gitignore，勿提交）。uni-app x 基座内置依赖（HBuilderX 4.23+）：`com.squareup.okhttp3:okhttp:3.12.12` + `okio:1.15.0`（Java 版，`response.code()` 是方法，不是 Kotlin 属性）；HMS 三个 aar：push/base/opendevice
-- 单测基线：已覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`family.ts` 解析与脱敏、`storage` 空键归一、`server.ts` 环境变量缺省与 `firmwarePush.ts` 协议状态机（probeDevice 200/401/404/断网、Range 分段/取消、32KB 分片/中途取消与失败 abort）（35 条）
+- 单测基线：已覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`family.ts` 解析与脱敏、`storage` 空键归一、`server.ts` 环境变量缺省、`firmwarePush.ts` 协议状态机、`convert-rpx`/`check-ucss`/图标资产校验，以及 `appModal`/`appSheet`/`mainTab` 控制器与 `easycom` 公共组件结构校验（42 条）
 
 ---
 
@@ -158,19 +158,18 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 - [x] **图标与静态 SVG 改造**：
   - 38 个单色交互图标（`scripts/gen-iconfont.mjs`，`pnpm run gen:iconfont`）：沿用 `baby-monitor.json` 原 34 个码点并补齐 `error` / `radar-f1` / `radar-f3` / `radar-off` 共 38 字形；修复旧管线弧线中心偏移与 TrueType 三次曲线失真，支持按 SVG `viewBox` 居中、反白镂空（`error` 感叹号）与 `[DESCENT=-150, ASCENT=850]` 垂直居中；产出 `/static/fonts/baby-monitor.ttf`、`constants/iconGlyphs.ts`，已在 `App.uvue` 注册 `@font-face` 并封装 `components/AppIcon/AppIcon.uvue`（`easycom` 嵌套目录 + `defineOptions({ styleIsolation: 'app' })`）
   - 10 个静态 `.svg` 插画（`scripts/gen-illustrations.mjs`，`pnpm run gen:illustrations`）：从 `../uniapp/src/static/icons/` 批量栅格化为 3x 高清 PNG（6 张大脸 `312×312`、`ic-monitor-wave` `256×256`、3 张雷达帧 `112×112`，共 59.3 KB）至 `static/icons/*.png`，并同步更新 `constants/babyStatus.ts` `STATUS_META` 路径为 `.png`
-- [ ] **UCSS 样式体系重构**（按 Phase 1 SCSS 探针结论落地）：
-  - 统一尺寸单位为 `px` / `%`，彻底清除全部 `rpx`
-  - 原 `vite.config.ts` `additionalData` 自动注入的 6 个 SCSS 文件（`uni.scss`、`page-layout.scss`、`state.scss`、`list-item.scss`、`section.scss`、`patterns.scss`）：按 Phase 1 探针结果收口至根 `uni.scss` 或各文件显式 `@use`（若实测某 mixin 不兼容则直接展平）
-  - 适配 UCSS 默认 `flex-direction: column`：在 `utilities.scss` 的 `.flex` 显式补 `flex-direction: row`（置于 `.flex-col` 之前），并逐一审计所有 scoped `display: flex`
-  - 按扫描基线清理全部 Flex `gap` / `row-gap` / `column-gap`（含 CSS `gap:`、`.gap-*`、`list-row($gap)`、`nav-back-row($gap)`），改为子项 `margin` 或显式间距
-  - 清理 `display: grid` / `block` / `inline`、伪类/伪元素、兄弟选择器（`& + &::after`、`:not(:first-child)`）、后代选择器与全部 `.sticky-top` / `position: sticky`；多行省略改用 `<text>` 的 `lines` 样式
-- [ ] **迁移 6 个公共组件与 `easycom` 目录重构**：
-  - 将原扁平 `components/*.vue` 调整为标准 `easycom` 嵌套目录 `components/AppXxx/AppXxx.uvue`（走默认 `autoscan`，免维护正则）；所有组件顶层声明 `defineOptions({ styleIsolation: 'app' })`
-  - `AppIcon`（新）、`AppField`、`AppSwitch`（拆掉 `.switch--on .switch__knob` 后代选择器）
-  - `AppButton`：放弃 `<button>` 混塞图文 slot，改为 `<view>` + 显式 `<text>` / 图标结构
-  - `AppModal`（+ `appModal.ts`）、`AppSheet`（+ `appSheet.ts`）：移除组件内 `onHide` 依赖（改由页面侧/路由与 Tab 切换统一收口），拆掉 `:not(:first-child)`
-  - `CustomTabBar`：拆掉 `.tab--active .tab__label` / `.tab__icon--*` 全部后代选择器
-- [ ] **Go/No-Go 里程碑评审**：在主力 Android 真机（含华为/EMUI）完成 `CustomTabBar` 水滴动画（实测 `left`/`right` 百分比双边不同 delay 过渡与超调 `cubic-bezier(0.34, 1.4, 0.64, 1)`，不支持则降级为 `transform` 方案）+ 单页主壳显隐（`display: flex` 替代 `display: block`）+ Phase 2 自定义基座联调，确认无框架硬伤后再全面铺开 Phase 4～5
+- [x] **UCSS 样式体系重构**（已通过 `check:ucss` 零违规 + Dart Sass 全量编译校验）：
+  - 统一尺寸单位为 `px` / `%`（设计稿 390px 逻辑宽，间距 1 单位 = 4px），彻底清除全部 `rpx` 与 `rpx()`，`$font-family-base` 收敛为单字体 `sans-serif`
+  - 原 6 个零输出 SCSS 模块（`styles/uni.scss`、`page-layout.scss`、`state.scss`、`list-item.scss`、`section.scss`、`patterns.scss`）经根目录 `uni.scss` `@forward` 统一自动注入，保留 `$uni-*` 兼容变量且实测零顶层 CSS 输出；全局原子类 `styles/utilities.scss` 在 `App.uvue` 经 `@use` 引入一次
+  - 适配 UCSS 默认 `flex-direction: column`：`utilities.scss` 的 `.flex` 显式声明 `flex-direction: row` 并置于 `.flex-col` 之前；所有 mixin / 组件显式 `display: flex` 均同块写明 `flex-direction`
+  - 清理全部 Flex `gap` / `.gap-*`，新增 `@include list-divider` / `@include list-row-border-top` / `@include fixed-header` 替代旧 `& + &::after`、`:not(:first-child)` 与 `.sticky-top`
+  - 清理 `display: grid` / `block` / `inline`、通配符 `*` 与伪元素重置，`.truncate` / `.line-clamp-N` / `@include ellipsis-line` 改用 UCSS 原生 `lines`
+- [x] **迁移 6 个公共组件与 `easycom` 目录重构**（全部落盘 `components/<Name>/<Name>.uvue` 并顶层声明 `defineOptions({ styleIsolation: 'app' })`）：
+  - `AppIcon`、`AppField`（切 `<AppIcon>`、固定 82px 节距、零 `gap`）、`AppSwitch`（拆掉 `.switch--on .switch__knob` 后代选择器）
+  - `AppButton`：改 `<view>` + 显式 `<AppIcon>` / loading 环 / `<text>` 结构（支持 `text` / `icon` / `loading` props 与默认 slot，禁用/加载态统一拦截点击）
+  - `AppModal`（+ `utils/appModal.ts`）、`AppSheet`（+ `utils/appSheet.ts`）：移除组件内 `onHide` 依赖（改由宿主页面 `onHide` 与 `utils/mainTab.ts` 切 Tab 统一收口），拆掉 `:not(:first-child)`；`utils/notify.ts` 系统设置引导已切换走 `showAppModal`
+  - `CustomTabBar`（+ `utils/mainTab.ts`）：拆掉全部后代选择器、图标切双层 `<AppIcon>`，保留 `left`/`right` 水滴动画并提供 `fallbackTransform` 降级开关；`utils/mainTab.ts` 同步归一 `getCurrentPages().route` 前导 `/`
+- [ ] **Go/No-Go 里程碑评审**（已新增 `pages/phase3-probe/index.uvue` 并在 `pages.json` 与首页挂载入口，支持同屏对照 `left`/`right` 水滴 vs `transform` 降级、4 面板 `display: flex/none` 显隐与全部 7 个公共组件交互，待真机实测）：在主力 Android 真机（含华为/EMUI）完成 `CustomTabBar` 水滴动画 + 单页主壳显隐 + Phase 2 自定义基座联调，确认无框架硬伤后再全面铺开 Phase 4～5
 
 ### Phase 4：样板测速与主 Tab + 认证链路迁移（先测速再定总排期）
 
