@@ -190,9 +190,9 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 
 ### Phase 5：硬件、家庭共享与开发者二级页迁移（按 Step 4a 实测速率排期）
 
-- [ ] `pages/family-join-success/index.uvue`
-- [ ] `pages/family-share/index.uvue`（替换 `uqrcodejs` + 旧版 Canvas 绘制，**并同步替换 `uni.canvasToTempFilePath` 为 uni-app x 新 Canvas API 或 `takeSnapshot` + `uni.saveImageToPhotosAlbum`**）
-- [ ] `pages/background-guard/index.uvue`、`pages/device-detail/index.uvue`
+- [x] `pages/family-join-success/index.uvue`（2026-12-21 已迁移并登记 `pages.json`）
+- [x] `pages/family-share/index.uvue`（2026-12-21 已迁移：零依赖纯 TS ISO/IEC 18004 二维码编码与 1-bit PNG Data URI 渲染 `utils/qrcode.ts` 替代 `uqrcodejs` + 旧版 Canvas，v1–v10 与 `uqrcodejs` 位级 0 差异；相册保存改用 PNG 落盘 + `uni.saveImageToPhotosAlbum` 降级兜底，华为真机已实测二维码直显与倒计时/刷新零报错）
+- [x] `pages/background-guard/index.uvue`、`pages/device-detail/index.uvue`（2026-12-21 已迁移并登记 `pages.json`，华为真机实测两页布局、`AppSwitch`、原生壳 WS 实时连接「在线」状态与页面返回均零报错通过）
 - [ ] `pages/firmware/index.uvue`（真机必测 **LAN 直推 OTA** 完整下载→分片刷写→校验翻槽流程）
 - [ ] `pages/pairing/index.uvue`（自写加载行替换全仓唯一的 `<uni-load-more>`，彻底移除 `@dcloudio/uni-ui`；真机实测 BLE + Wi-Fi 扫码完整配网）
 - [ ] `pages/ble-test/index.uvue`、`pages/collect/index.uvue`（日志区可升级为 `<list-view>`，真机实测 `uts-wavrec` 长录不丢样）
@@ -232,7 +232,8 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 9. **UTS 语法注意**：异常捕获一律写 `catch (e) {}`（禁止省略变量）；蒸汽模式 UTS 插件中不依赖 `getApp().globalData`。
 10. **根 `uni.scss` 注入与软键盘避让（2026-12-21 真机实证）**：
     - HBuilderX 5.39 会把根目录 `uni.scss` 原样内联拼接到每个 `.uvue` 的 `<style lang="scss">` 顶部，因此内部引入 `styles/*.scss` **必须使用 `@use '@/styles/...' as *;`**（写 `./styles/...` 会在子目录页面报错，写 `@forward` 不会把变量/mixin 暴露到当前页面作用域）；
-    - uni-app x 不再支持旧版 `app-plus.softinputMode`；自定义固定顶栏页面若需避免键盘把顶栏顶进状态栏，可在 `<input>` / `<AppField>` 上使用 `:adjust-position="false"` 配合滚动避让；关闭带输入框的全局弹层（`AppModal`）时须主动调用 `uni.hideKeyboard()`。
+    - uni-app x 不再支持旧版 `app-plus.softinputMode`；自定义固定顶栏页面若需避免键盘把顶栏顶进状态栏，可在 `<input>` / `<AppField>` 上使用 `:adjust-position="false"` 配合滚动避让；关闭带输入框的全局弹层（`AppModal`）时须主动调用 `uni.hideKeyboard()`；
+    - 蒸汽字节码运行时 `normalizeSharedDataStyle` 不接受 `undefined` / `null`（会直接对空值调 `Object.keys` 导致组件渲染中断并触发 `CDOMThread` `SIGABRT` 闪退），所有动态 `:style` 绑定无样式时必须返回空对象 `{}`（已由 `check:ucss` 的 `no-nullable-style` 规则静态守卫）。
 
 ---
 

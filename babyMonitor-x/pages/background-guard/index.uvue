@@ -1,0 +1,488 @@
+<script setup lang="ts">
+import type { MonitorSettings } from '@/utils/monitorSettings';
+import { computed, onBeforeUnmount, ref } from 'vue';
+import { resolveAppModal, showAppModal } from '@/utils/appModal';
+import {
+  getKeepAliveWsState,
+  isIgnoringBatteryOptimizations,
+  isKeepAliveAvailable,
+  isKeepAliveRunning,
+  openAutoStartSettings,
+  requestIgnoreBatteryOptimizations,
+  startKeepAlive,
+  stopKeepAlive,
+} from '@/utils/keepalive';
+import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
+
+/**
+ * 后台守护（设计板 27，Android 专属二级页 / uni-app x 蒸汽模式 UCSS 版）
+ *
+ * 三态：off（未开启）/ running（守护运行中）/ interrupted（开启但服务被系统清理）。
+ * 非 Android 端为无副作用空实现。
+ */
+const keepAliveAvailable = isKeepAliveAvailable();
+
+const settings = ref<MonitorSettings>(loadMonitorSettings());
+
+/** 电池优化白名单状态：onShow 重查（用户可能刚在系统弹窗里点了允许） */
+const batteryWhitelisted = ref(true);
+
+/** 前台服务实时状态：onShow / 开关切换后重查 */
+const keepAliveRunning = ref(false);
+
+/** 原生壳 WS 连接态文案（快照）：0=断开 1=连接中 2=在线 3=凭据失效 */
+const shellWsText = ref('断开');
+
+/** 统一刷新壳连接文案：onShow / 开关切换重查落定时同步 */
+function refreshShellWsText() {
+  const wsState = getKeepAliveWsState();
+  shellWsText.value = wsState === 2 ? '在线' : wsState === 1 ? '连接中' : wsState === 3 ? '凭据失效' : '断开';
+}
+
+/** 启动过渡态：开启/重启服务到重查落定之间按乐观运行态展示，防 300ms 误闪中断 */
+const guardPending = ref(false);
+
+let guardRecheckTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 三态：off / running / interrupted */
+const guardState = computed<'off' | 'running' | 'interrupted'>(() => {
+  if (!settings.value.keepAlive)
+    return 'off';
+  if (guardPending.value)
+    return 'running';
+  return keepAliveRunning.value ? 'running' : 'interrupted';
+});
+
+function scheduleRunningRecheck(onSettled?: () => void) {
+  if (guardRecheckTimer)
+    clearTimeout(guardRecheckTimer);
+  guardRecheckTimer = setTimeout(() => {
+    guardRecheckTimer = null;
+    keepAliveRunning.value = isKeepAliveRunning();
+    refreshShellWsText();
+    guardPending.value = false;
+    onSettled?.();
+  }, 300);
+}
+
+function cancelRunningRecheck() {
+  if (guardRecheckTimer) {
+    clearTimeout(guardRecheckTimer);
+    guardRecheckTimer = null;
+  }
+  guardPending.value = false;
+}
+
+function refreshAll() {
+  cancelRunningRecheck();
+  settings.value = loadMonitorSettings();
+  batteryWhitelisted.value = isIgnoringBatteryOptimizations();
+  keepAliveRunning.value = isKeepAliveRunning();
+  refreshShellWsText();
+}
+
+onBeforeUnmount(cancelRunningRecheck);
+
+onShow(refreshAll);
+
+onHide(() => {
+  resolveAppModal(false);
+});
+
+/* ------------------------------------------------------------------ */
+/*  操作                                                                */
+/* ------------------------------------------------------------------ */
+
+function onKeepAliveChange() {
+  persistMonitorSettings(settings.value);
+  if (settings.value.keepAlive) {
+    startKeepAlive();
+    keepAliveRunning.value = true;
+    guardPending.value = true;
+    scheduleRunningRecheck();
+  }
+  else {
+    stopKeepAlive();
+    keepAliveRunning.value = false;
+    cancelRunningRecheck();
+    refreshShellWsText();
+  }
+}
+
+function onRestartGuard() {
+  settings.value.keepAlive = true;
+  persistMonitorSettings(settings.value);
+  startKeepAlive();
+  keepAliveRunning.value = true;
+  guardPending.value = true;
+  scheduleRunningRecheck(() => {
+    uni.showToast({
+      title: keepAliveRunning.value ? '守护已重新开启' : '已发起守护，请留意通知栏状态',
+      icon: 'none',
+    });
+  });
+}
+
+function onBatteryWhitelistTap() {
+  if (batteryWhitelisted.value) {
+    uni.showToast({ title: '已豁免电池优化，无需设置', icon: 'none' });
+    return;
+  }
+  const fired = requestIgnoreBatteryOptimizations();
+  if (!fired)
+    uni.showToast({ title: '请在系统设置的电池页面手动允许', icon: 'none' });
+}
+
+async function onAutoStartTap() {
+  const ok = await showAppModal({
+    title: '允许自启动',
+    content: '将跳转到系统自启动管理页，允许本应用自启动并关闭省电限制，可大幅降低锁屏后被杀概率',
+    confirmText: '去设置',
+    cancelText: '暂不',
+  });
+  if (ok)
+    openAutoStartSettings();
+}
+
+async function onRecentsLockTap() {
+  await showAppModal({
+    title: '最近任务栏加锁',
+    content: '打开系统多任务列表，找到宝宝监护器卡片，下拉卡片（华为为点卡片上的锁图标）完成加锁。加锁后家人点「一键清理」不会杀掉守护，白天提醒更稳。',
+    confirmText: '知道了',
+    showCancel: false,
+  });
+}
+
+function goBack() {
+  uni.navigateBack();
+}
+</script>
+
+<template>
+  <view class="page">
+    <!-- 顶部固定单行导航栏（规范 5.8：返回 + 后台守护 17px SemiBold） -->
+    <view class="navbar">
+      <view class="navbar__back" @click="goBack">
+        <AppIcon name="chevron-left" :size="22" color="ink" />
+      </view>
+      <text class="navbar__title font-semibold">后台守护</text>
+    </view>
+
+    <scroll-view class="page-scroll">
+      <view class="page-body">
+        <!-- ========= 顶部状态卡（r20，三态，横排：左圆图标 + 右侧标题/副文） ========= -->
+        <view class="card card--status bg-card rounded-card-lg flex items-center">
+          <view
+            class="status-circle rounded-full flex items-center justify-center shrink-0"
+            :class="{
+              'status-circle--green': guardState === 'running',
+              'status-circle--amber': guardState === 'interrupted',
+              'status-circle--gray': guardState === 'off',
+            }"
+          >
+            <AppIcon v-if="guardState === 'running'" name="check" :size="32" color="primaryDeep" />
+            <view v-else-if="guardState === 'interrupted'" class="status-circle__exclaim rounded-full flex flex-col items-center justify-center">
+              <view class="status-circle__exclaim-bar" />
+              <view class="status-circle__exclaim-dot" />
+            </view>
+            <view v-else class="status-circle__bar" />
+          </view>
+          <view class="status-body flex flex-col flex-1 ml-3 min-w-0">
+            <text
+              class="status-title font-semibold"
+              :class="{
+                'status-title--green': guardState === 'running',
+                'status-title--amber': guardState === 'interrupted',
+                'status-title--gray': guardState === 'off',
+              }"
+            >
+              {{ guardState === 'running' ? '守护运行中' : (guardState === 'interrupted' ? '守护已中断' : '守护已关闭') }}
+            </text>
+            <text class="status-desc text-secondary mt-1">
+              {{ guardState === 'running'
+                ? '原生实时连接，哭声提醒秒级到达，无需保持应用在前台'
+                : (guardState === 'interrupted'
+                  ? '系统清理了后台服务，实时提醒可能延迟或漏报'
+                  : '开启后锁屏也能秒级收到哭声提醒') }}
+            </text>
+          </view>
+        </view>
+
+        <!-- ========= 守护设置卡（6 行，显式分割线） ========= -->
+        <view class="group bg-card rounded-card mt-3">
+          <text class="group__title text-main font-bold">守护设置</text>
+
+          <view class="row">
+            <text class="row-title text-main">后台保活</text>
+            <view class="flex-1" />
+            <AppSwitch v-model="settings.keepAlive" :disabled="!keepAliveAvailable" @change="onKeepAliveChange" />
+          </view>
+          <view class="list-divider" />
+
+          <view class="row" @click="onBatteryWhitelistTap">
+            <text class="row-title text-main">电池优化白名单</text>
+            <view class="flex-1" />
+            <text class="row-value" :class="batteryWhitelisted ? 'row-value--ok' : 'row-value--warn'">
+              {{ batteryWhitelisted ? '已豁免' : '未豁免' }}
+            </text>
+            <view class="row-chevron">
+              <AppIcon name="chevron-right" :size="16" color="muted" />
+            </view>
+          </view>
+          <view class="list-divider" />
+
+          <view class="row">
+            <text class="row-title text-main">常驻服务状态</text>
+            <view class="flex-1" />
+            <text
+              class="row-value"
+              :class="keepAliveRunning ? 'row-value--ok' : (guardState === 'interrupted' ? 'row-value--warn' : 'row-value--muted')"
+            >
+              {{ keepAliveRunning ? '运行中' : '未运行' }}
+            </text>
+          </view>
+          <view class="list-divider" />
+
+          <view class="row">
+            <text class="row-title text-main">实时连接</text>
+            <view class="flex-1" />
+            <text
+              class="row-value"
+              :class="shellWsText === '在线' ? 'row-value--ok' : (shellWsText === '凭据失效' || shellWsText === '断开' ? 'row-value--warn' : 'row-value--muted')"
+            >
+              {{ shellWsText }}
+            </text>
+          </view>
+          <view class="list-divider" />
+
+          <view class="row" @click="onAutoStartTap">
+            <text class="row-title text-main">允许自启动</text>
+            <view class="flex-1" />
+            <text class="row-value row-value--muted">去设置</text>
+            <view class="row-chevron">
+              <AppIcon name="chevron-right" :size="16" color="muted" />
+            </view>
+          </view>
+          <view class="list-divider" />
+
+          <view class="row" @click="onRecentsLockTap">
+            <text class="row-title text-main">最近任务加锁</text>
+            <view class="flex-1" />
+            <text class="row-value row-value--muted">去设置</text>
+            <view class="row-chevron">
+              <AppIcon name="chevron-right" :size="16" color="muted" />
+            </view>
+          </view>
+        </view>
+
+        <!-- ========= 说明卡（三态统一文案） ========= -->
+        <view class="notes rounded-lg mt-3">
+          <text class="notes__line">守护开启后 App 原生实时连接直达服务器，哭声提醒秒级到达，锁屏、切其他应用都有效。</text>
+          <text class="notes__line notes__line--gap">重启手机后守护自动恢复实时连接，无需打开 App。</text>
+          <text class="notes__line notes__line--gap">建议在系统多任务列表为宝宝监护器加锁，防止「一键清理」误杀守护。</text>
+        </view>
+
+        <!-- ========= 底部主 CTA：仅中断态显示 ========= -->
+        <view v-if="guardState === 'interrupted'" class="cta-wrap mt-6">
+          <AppButton size="cta" text="重新开启守护" @click="onRestartGuard" />
+        </view>
+      </view>
+    </scroll-view>
+
+    <AppModal />
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+/* ------------------------------------------------------------------ */
+/*  顶部固定导航行                                                      */
+/* ------------------------------------------------------------------ */
+
+.navbar {
+  @include nav-back-row;
+  padding-left: 20px;
+  padding-right: 20px;
+}
+
+.page-scroll {
+  flex: 1;
+}
+
+.page-body {
+  display: flex;
+  flex-direction: column;
+  padding-left: 20px;
+  padding-right: 20px;
+  padding-top: 6px;
+  @include pb-safe(24px);
+}
+
+/* ------------------------------------------------------------------ */
+/*  状态卡                                                              */
+/* ------------------------------------------------------------------ */
+
+.card {
+  @include card-base;
+}
+
+.card--status {
+  padding: 22px 16px;
+}
+
+.status-circle {
+  width: 72px;
+  height: 72px;
+
+  &--green {
+    background-color: $color-primary-soft;
+  }
+
+  &--amber {
+    background-color: $color-amber-soft;
+  }
+
+  &--gray {
+    background-color: $color-card-soft;
+  }
+
+  &__exclaim {
+    width: 32px;
+    height: 32px;
+    background-color: $color-amber;
+  }
+
+  &__exclaim-bar {
+    width: 4px;
+    height: 12px;
+    border-radius: 2px;
+    background-color: $color-white;
+  }
+
+  &__exclaim-dot {
+    width: 4px;
+    height: 4px;
+    margin-top: 3px;
+    border-radius: 999px;
+    background-color: $color-white;
+  }
+
+  &__bar {
+    width: 28px;
+    height: 4px;
+    border-radius: 2px;
+    background-color: $color-white;
+  }
+}
+
+.status-title {
+  font-family: $font-family-base;
+  font-size: 19px;
+  line-height: 25px;
+
+  &--green {
+    color: $color-primary-deep;
+  }
+
+  &--amber {
+    color: $color-amber-ink;
+  }
+
+  &--gray {
+    color: $color-text-secondary;
+  }
+}
+
+.status-desc {
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 20px;
+  color: $color-text-secondary;
+}
+
+/* ------------------------------------------------------------------ */
+/*  守护设置卡                                                          */
+/* ------------------------------------------------------------------ */
+
+.group {
+  box-shadow: $shadow-card;
+}
+
+.group__title {
+  padding: 14px 16px 4px;
+  font-family: $font-family-base;
+  font-size: 17px;
+  line-height: 23px;
+  color: $color-text-primary;
+}
+
+.row {
+  @include list-row;
+}
+
+.list-divider {
+  @include list-divider;
+}
+
+.row-title {
+  font-family: $font-family-base;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 500;
+  color: $color-text-primary;
+}
+
+.row-value {
+  font-family: $font-family-base;
+  font-size: 14px;
+  line-height: 20px;
+
+  &--ok {
+    color: $color-primary-deep;
+  }
+
+  &--warn {
+    color: $color-amber-ink;
+  }
+
+  &--muted {
+    color: $color-text-secondary;
+  }
+}
+
+.row-chevron {
+  margin-left: 4px;
+}
+
+/* ------------------------------------------------------------------ */
+/*  说明卡（三态统一文案）                                               */
+/* ------------------------------------------------------------------ */
+
+.notes {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  background-color: $color-card-soft;
+
+  &__line {
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 18px;
+    color: $color-text-secondary;
+
+    &--gap {
+      margin-top: 4px;
+    }
+  }
+}
+
+.cta-wrap {
+  width: 100%;
+}
+</style>

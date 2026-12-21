@@ -1,0 +1,721 @@
+<script setup lang="ts">
+import type { DeviceData } from '@/api/baby';
+import type { MonitorSettings } from '@/utils/monitorSettings';
+import { computed, ref } from 'vue';
+import { fetchDevice, fetchDeviceSettings, fetchStatsSummary, openDeviceProvision, updateDeviceSettings } from '@/api/baby';
+import { dissolveFamily, removeFamilyMember } from '@/api/family';
+import { CACHE_KEY } from '@/constants/cache';
+import { colors } from '@/constants/colors';
+import { resolveAppModal, showAppModal, showAppModalInput } from '@/utils/appModal';
+import { clearFamilyIdentity, familyErrorMessage, getFamilyMember, getFamilyRole } from '@/utils/family';
+import { loadMonitorSettings, persistMonitorSettings } from '@/utils/monitorSettings';
+import { clearPairingRecords } from '@/utils/storage';
+
+/**
+ * 设备详情页（设计板 17 / 25 / uni-app x 蒸汽模式 UCSS 版）
+ *
+ * - 顶部固定导航（返回 + 设备详情 + 所有者专属「重命名」）
+ * - 设备概览卡 / 连接信息卡（WiFi 一键换网、IP、信号、固件版本入口）/ 监测设置卡（所有者专属）/ 底部危险操作
+ * - 更换 Wi-Fi 离线引导弹框（设计板 25）
+ */
+
+function navigateOrHint(url: string, fallbackTitle: string) {
+  uni.navigateTo({
+    url,
+    fail: () => {
+      uni.showToast({ title: fallbackTitle, icon: 'none' });
+    },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  设备信息                                                            */
+/* ------------------------------------------------------------------ */
+
+const device = ref<DeviceData>({
+  name: '婴儿监护器',
+  connectionText: '未连接',
+  signalStrength: 0,
+  isOnline: false,
+});
+
+const todayCryCount = ref(0);
+const pairedName = ref('');
+const nickname = ref('');
+
+const deviceName = computed(() => nickname.value || pairedName.value || device.value.name);
+const isOnline = computed(() => device.value.isOnline);
+const lastFwVersion = ref('');
+
+function loadDevice() {
+  fetchDevice().then((d) => {
+    device.value = d;
+    if (d.isOnline && d.fwVersion) {
+      lastFwVersion.value = d.fwVersion;
+      uni.setStorageSync(CACHE_KEY.LAST_FW_VERSION, d.fwVersion);
+    }
+  }).catch(() => {});
+}
+
+function loadSummary() {
+  fetchStatsSummary().then((s) => {
+    todayCryCount.value = s.today.cryCount;
+  }).catch(() => {});
+}
+
+const isMember = ref(false);
+
+/* ------------------------------------------------------------------ */
+/*  更换 Wi-Fi（场景 C 在线一键换网）                                     */
+/* ------------------------------------------------------------------ */
+
+const openingProvision = ref(false);
+const wifiModalVisible = ref(false);
+
+function showOfflineWifiModal() {
+  wifiModalVisible.value = true;
+}
+
+function closeWifiModal() {
+  wifiModalVisible.value = false;
+}
+
+function goWifiScan() {
+  wifiModalVisible.value = false;
+  navigateOrHint('/pages/pairing/index?mode=change-wifi&autoScan=1', '配对页将在 Phase 5 第二批迁入');
+}
+
+function onChangeWifi() {
+  if (isMember.value || openingProvision.value)
+    return;
+  if (!isOnline.value) {
+    showOfflineWifiModal();
+    return;
+  }
+  openingProvision.value = true;
+  uni.showLoading({ title: '正在开启配网窗口...' });
+  openDeviceProvision().then(() => {
+    uni.hideLoading();
+    uni.showToast({ title: '已开启设备配网窗口（5 分钟）', icon: 'none' });
+    setTimeout(() => {
+      navigateOrHint('/pages/pairing/index?mode=change-wifi&autoScan=1', '配对页将在 Phase 5 第二批迁入');
+    }, 400);
+  }).catch((err: unknown) => {
+    uni.hideLoading();
+    const e = err as { statusCode?: number; code?: string; message?: string } | undefined;
+    if (e?.statusCode === 503 || e?.code === 'DEVICE_OFFLINE') {
+      showOfflineWifiModal();
+      return;
+    }
+    if (e?.statusCode === 401)
+      return;
+    uni.showToast({ title: e?.message || '开启配网窗口失败', icon: 'none' });
+  }).finally(() => {
+    openingProvision.value = false;
+  });
+}
+
+function loadLocalRecords() {
+  nickname.value = (uni.getStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE) as string) || '';
+  const paired = uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE);
+  pairedName.value = paired && typeof paired === 'object' && paired.name ? paired.name : '';
+  isMember.value = getFamilyRole() === 'member';
+  lastFwVersion.value = (uni.getStorageSync(CACHE_KEY.LAST_FW_VERSION) as string) || '';
+}
+
+/* ------------------------------------------------------------------ */
+/*  监测设置                                                            */
+/* ------------------------------------------------------------------ */
+
+const settings = ref<MonitorSettings>(loadMonitorSettings());
+
+/* ------------------------------------------------------------------ */
+/*  OTA 固件版本行                                                       */
+/* ------------------------------------------------------------------ */
+
+const firmwareUpdate = computed(() => (!isMember.value ? device.value.firmwareUpdate ?? null : null));
+
+const otaRunning = computed(() => {
+  const s = device.value.otaState;
+  return !!s && (s.state === 'triggered' || s.state === 'downloading' || s.state === 'rebooting');
+});
+
+const otaLabel = computed(() => {
+  const s = device.value.otaState;
+  if (!s)
+    return '';
+  return s.state === 'rebooting' ? '重启中' : `升级中 ${s.percent}%`;
+});
+
+const fwRowText = computed(() => {
+  if (!isMember.value && otaRunning.value)
+    return otaLabel.value;
+  const v = device.value.fwVersion || lastFwVersion.value;
+  return v ? `v${v}` : '--';
+});
+
+const showUpdateBadge = computed(() => !!firmwareUpdate.value && !otaRunning.value);
+
+function goFirmware() {
+  if (isMember.value)
+    return;
+  navigateOrHint('/pages/firmware/index', '固件版本页将在 Phase 5 第二批迁入');
+}
+
+function onSettingChange() {
+  persistMonitorSettings(settings.value);
+}
+
+const cryAlertSaving = ref(false);
+let cryAlertSeq = 0;
+
+function onCryAlertChange() {
+  if (cryAlertSaving.value)
+    return;
+  const next = settings.value.cryAlert;
+  const seq = ++cryAlertSeq;
+  cryAlertSaving.value = true;
+  persistMonitorSettings(settings.value);
+  updateDeviceSettings({ cryAlertEnabled: next }).catch((e) => {
+    if (seq !== cryAlertSeq)
+      return;
+    settings.value.cryAlert = !next;
+    persistMonitorSettings(settings.value);
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  }).finally(() => {
+    if (seq === cryAlertSeq)
+      cryAlertSaving.value = false;
+  });
+}
+
+function syncCryAlertFromServer() {
+  fetchDeviceSettings().then((s) => {
+    if (s && typeof s.cryAlertEnabled === 'boolean') {
+      settings.value.cryAlert = s.cryAlertEnabled;
+      persistMonitorSettings(settings.value);
+    }
+  }).catch(() => {});
+}
+
+onShow(() => {
+  loadDevice();
+  loadSummary();
+  loadLocalRecords();
+  settings.value = loadMonitorSettings();
+  if (!isMember.value) {
+    syncCryAlertFromServer();
+  }
+});
+
+onHide(() => {
+  resolveAppModal(false);
+  wifiModalVisible.value = false;
+});
+
+/* ------------------------------------------------------------------ */
+/*  导航与操作                                                          */
+/* ------------------------------------------------------------------ */
+
+function goBack() {
+  uni.navigateBack();
+}
+
+async function onRename() {
+  const res = await showAppModalInput({
+    title: '重命名设备',
+    placeholderText: '输入设备名称',
+    content: deviceName.value,
+  });
+  if (!res.ok)
+    return;
+  const name = res.content.trim();
+  if (!name) {
+    nickname.value = '';
+    uni.removeStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE);
+    uni.showToast({ title: '已恢复默认名称', icon: 'none' });
+    return;
+  }
+  if (name === deviceName.value)
+    return;
+  nickname.value = name;
+  uni.setStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE, name);
+  uni.showToast({ title: '已重命名', icon: 'none' });
+}
+
+async function onUnpair() {
+  const ok = await showAppModal({
+    title: '解除配对',
+    content: `将清除本机与 ${deviceName.value} 的配对记录及服务器地址，设备本身不受影响；已分享的家庭成员将同步失去访问权限。可随时重新扫描并配对接回。`,
+    confirmText: '解除配对',
+    danger: true,
+  });
+  if (!ok)
+    return;
+  dissolveFamily().catch(() => {});
+  clearPairingRecords();
+  uni.showToast({ title: '已解除配对', icon: 'none' });
+  setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+}
+
+async function onMemberExit() {
+  const me = getFamilyMember();
+  if (!me)
+    return;
+  const ok = await showAppModal({
+    title: '退出家庭共享',
+    content: '退出后将立即失去查看与接收提醒的权限，历史数据不会删除；如需再查看，请让家人重新邀请。',
+    confirmText: '退出',
+    danger: true,
+  });
+  if (!ok)
+    return;
+  removeFamilyMember(me.id).then(() => {
+    clearFamilyIdentity();
+    clearPairingRecords();
+    uni.showToast({ title: '已退出家庭共享', icon: 'none' });
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }).catch((e) => {
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  });
+}
+
+function onLeaveTap() {
+  if (isMember.value) {
+    onMemberExit();
+    return;
+  }
+  onUnpair();
+}
+</script>
+
+<template>
+  <view class="page">
+    <!-- 顶部固定导航行（规范 5.5）：返回 + 标题 + 重命名（成员只读，无重命名） -->
+    <view class="navbar">
+      <view class="navbar__back" @click="goBack">
+        <AppIcon name="chevron-left" :size="22" color="ink" />
+      </view>
+      <text class="navbar__title font-semibold">设备详情</text>
+      <text v-if="!isMember" class="navbar__action font-medium" @click="onRename">重命名</text>
+    </view>
+
+    <scroll-view class="page-scroll">
+      <view class="page-body">
+        <!-- ========= 设备概览卡（r20） ========= -->
+        <view class="card card--overview bg-card rounded-card-lg flex flex-col items-center">
+          <view class="overview__icon rounded-full flex items-center justify-center">
+            <AppIcon name="device" :size="40" color="primary" />
+          </view>
+          <text class="overview__name text-main font-bold">{{ deviceName }}</text>
+          <view class="overview__status flex items-center">
+            <view class="overview__dot rounded-full shrink-0" :class="isOnline ? 'bg-primary' : 'bg-card-soft'" />
+            <text class="overview__status-text ml-2" :style="{ color: isOnline ? colors.primaryDeep : colors.warmGray }">
+              {{ isOnline ? '设备在线 · 运行正常' : '设备离线' }}
+            </text>
+          </view>
+          <view class="overview__stats flex items-center">
+            <view class="overview__stat flex flex-col items-center flex-1">
+              <text class="overview__stat-value text-main font-bold">--</text>
+              <text class="overview__stat-label text-secondary">已连接</text>
+            </view>
+            <view class="overview__divider" />
+            <view class="overview__stat flex flex-col items-center flex-1">
+              <text class="overview__stat-value text-main font-bold">{{ todayCryCount }}</text>
+              <text class="overview__stat-label text-secondary">今日事件</text>
+            </view>
+            <view class="overview__divider" />
+            <view class="overview__stat flex flex-col items-center flex-1">
+              <text class="overview__stat-value text-main font-bold">{{ settings.sensitivity }}</text>
+              <text class="overview__stat-label text-secondary">灵敏度</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- ========= 连接信息卡（r16，设计稿无行分割线） ========= -->
+        <view class="group bg-card rounded-card mt-3">
+          <text class="group__title text-main font-bold">连接信息</text>
+
+          <view class="info-row" @click="onChangeWifi">
+            <text class="row-label text-secondary shrink-0">WiFi 网络</text>
+            <view class="flex-1" />
+            <text
+              class="row-value row-value--ssid"
+              :class="device.ssid ? 'text-main' : 'text-muted'"
+              :max-lines="1"
+            >
+              {{ device.ssid || '--' }}
+            </text>
+            <template v-if="!isMember">
+              <text class="row-value row-value--action text-primary font-medium shrink-0">更换</text>
+              <view class="info-chevron shrink-0">
+                <AppIcon name="chevron-right" :size="16" color="primary" />
+              </view>
+            </template>
+          </view>
+
+          <view class="info-row">
+            <text class="row-label text-secondary shrink-0">设备 IP</text>
+            <view class="flex-1" />
+            <text class="row-value" :class="device.ip ? 'text-main' : 'text-muted'">{{ device.ip || '--' }}</text>
+          </view>
+
+          <view class="info-row">
+            <text class="row-label text-secondary shrink-0">信号强度</text>
+            <view class="flex-1" />
+            <text class="row-value" :class="device.rssi != null ? 'text-main' : 'text-muted'">
+              {{ device.rssi != null ? `${device.rssi} dBm` : '--' }}
+            </text>
+          </view>
+
+          <view class="info-row" @click="goFirmware">
+            <text class="row-label text-secondary shrink-0">固件版本</text>
+            <view class="flex-1" />
+            <text class="row-value" :class="fwRowText === '--' ? 'text-muted' : 'text-main'">{{ fwRowText }}</text>
+            <template v-if="!isMember">
+              <view v-if="showUpdateBadge" class="fw-badge shrink-0">
+                <text class="fw-badge__text">新版本</text>
+              </view>
+              <view class="info-chevron shrink-0">
+                <AppIcon name="chevron-right" :size="16" color="muted" />
+              </view>
+            </template>
+          </view>
+        </view>
+
+        <!-- ========= 监测设置卡（r16，成员只读整卡隐藏） ========= -->
+        <view v-if="!isMember" class="group bg-card rounded-card mt-3">
+          <text class="group__title text-main font-bold">监测设置</text>
+
+          <view class="row">
+            <text class="row-title text-main">哭声灵敏度</text>
+            <view class="flex-1" />
+            <text class="row-value text-secondary">{{ settings.sensitivity }}</text>
+            <view class="row-chevron shrink-0">
+              <AppIcon name="chevron-right" :size="16" color="muted" />
+            </view>
+          </view>
+          <view class="list-divider" />
+
+          <view class="row">
+            <text class="row-title text-main">哭声提醒</text>
+            <view class="flex-1" />
+            <AppSwitch v-model="settings.cryAlert" :disabled="cryAlertSaving" @change="onCryAlertChange" />
+          </view>
+          <view class="list-divider" />
+
+          <view class="row">
+            <text class="row-title text-main">状态变化提醒</text>
+            <view class="flex-1" />
+            <AppSwitch v-model="settings.stateChangeAlert" @change="onSettingChange" />
+          </view>
+        </view>
+
+        <!-- ========= 底部危险操作 ========= -->
+        <view class="unpair flex flex-col items-center mt-6">
+          <view class="unpair__btn">
+            <AppButton
+              variant="danger-outline"
+              :text="isMember ? '退出家庭共享' : '解除配对'"
+              @click="onLeaveTap"
+            />
+          </view>
+          <text class="unpair__hint text-secondary">
+            {{ isMember ? '退出后需家人重新邀请才能再查看' : '解除后需重新扫描并配对设备' }}
+          </text>
+        </view>
+      </view>
+    </scroll-view>
+
+    <!-- ========= 更换 Wi-Fi 离线引导弹框（设计板 25） ========= -->
+    <view v-if="wifiModalVisible" class="mask" @click="closeWifiModal">
+      <view class="wifi-modal" @click.stop>
+        <text class="wifi-modal__title text-main">更换 Wi-Fi</text>
+        <text class="wifi-modal__subtitle text-secondary">设备当前离线，无需重置</text>
+        <view class="wifi-modal__steps">
+          <text class="wifi-modal__line text-main">按住设备 BOOT 键 3 秒，看到黄灯闪后松手，</text>
+          <text class="wifi-modal__line text-main">即可进入 5 分钟蓝牙配网模式</text>
+          <text class="wifi-modal__hint text-muted">继续按满 10 秒红灯会恢复出厂，请勿长按</text>
+        </view>
+        <view class="wifi-modal__actions">
+          <AppButton class="flex-1" variant="secondary" size="quick" text="取消" @click="closeWifiModal" />
+          <AppButton class="flex-1 wifi-modal__confirm" size="quick" text="前往扫描" @click="goWifiScan" />
+        </view>
+      </view>
+    </view>
+
+    <AppModal />
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+/* ------------------------------------------------------------------ */
+/*  顶部固定导航行                                                      */
+/* ------------------------------------------------------------------ */
+
+.navbar {
+  @include nav-back-row;
+  padding-left: 20px;
+  padding-right: 20px;
+
+  &__action {
+    margin-left: auto;
+    padding: 6px 0;
+    font-family: $font-family-base;
+    font-size: 15px;
+    line-height: 21px;
+    color: $color-primary-deep;
+  }
+}
+
+.page-scroll {
+  flex: 1;
+}
+
+.page-body {
+  display: flex;
+  flex-direction: column;
+  padding-top: 6px;
+  padding-left: 20px;
+  padding-right: 20px;
+  @include pb-safe(24px);
+}
+
+/* ------------------------------------------------------------------ */
+/*  卡片通用                                                            */
+/* ------------------------------------------------------------------ */
+
+.card {
+  @include card-base;
+}
+
+.card--overview {
+  padding: 24px 16px 20px;
+}
+
+.group {
+  box-shadow: $shadow-card;
+}
+
+.group__title {
+  padding: 14px 16px 4px;
+  font-family: $font-family-base;
+  font-size: 17px;
+  line-height: 23px;
+  color: $color-text-primary;
+}
+
+.row {
+  @include list-row;
+}
+
+.info-row {
+  @include list-row;
+}
+
+.list-divider {
+  @include list-divider;
+}
+
+.row-label,
+.row-value {
+  font-family: $font-family-base;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.row-value--ssid {
+  min-width: 0;
+  @include ellipsis-line;
+}
+
+.row-value--action {
+  margin-left: 8px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.row-title {
+  font-family: $font-family-base;
+  font-size: 15px;
+  line-height: 21px;
+  color: $color-text-primary;
+}
+
+.info-chevron {
+  margin-left: 2px;
+}
+
+.row-chevron {
+  margin-left: 4px;
+}
+
+/* 固件版本行「新版本」琥珀徽章 */
+.fw-badge {
+  margin-left: 8px;
+  padding: 0 8px;
+  height: 18px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  background-color: $color-amber-soft;
+  border-radius: 9px;
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 15px;
+    color: $color-amber-ink;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  设备概览卡                                                          */
+/* ------------------------------------------------------------------ */
+
+.overview {
+  &__icon {
+    width: 68px;
+    height: 68px;
+    background-color: $color-primary-soft;
+  }
+
+  &__name {
+    margin-top: 12px;
+    font-family: $font-family-base;
+    font-size: 19px;
+    line-height: 25px;
+    color: $color-text-primary;
+  }
+
+  &__status {
+    margin-top: 6px;
+  }
+
+  &__dot {
+    width: 8px;
+    height: 8px;
+  }
+
+  &__status-text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+  }
+
+  &__stats {
+    align-self: stretch;
+    margin-top: 16px;
+  }
+
+  &__stat-value {
+    font-family: $font-family-base;
+    font-size: 15px;
+    line-height: 20px;
+    color: $color-text-primary;
+  }
+
+  &__stat-label {
+    margin-top: 2px;
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    color: $color-text-secondary;
+  }
+
+  &__divider {
+    width: 1px;
+    height: 32px;
+    background-color: $color-divider;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  更换 Wi-Fi 离线引导弹框（设计板 25）                                  */
+/* ------------------------------------------------------------------ */
+
+.mask {
+  @include mask-overlay;
+}
+
+.wifi-modal {
+  @include dialog-card(334px, 24px 20px 20px, 20px);
+
+  &__title {
+    font-family: $font-family-base;
+    font-size: 18px;
+    line-height: 24px;
+    font-weight: 700;
+    color: $color-text-primary;
+  }
+
+  &__subtitle {
+    margin-top: 8px;
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 18px;
+    color: $color-text-secondary;
+    text-align: center;
+  }
+
+  &__steps {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    margin-top: 20px;
+  }
+
+  &__line {
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 22px;
+    color: $color-text-primary;
+  }
+
+  &__hint {
+    margin-top: 8px;
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 16px;
+    color: $color-text-muted;
+  }
+
+  &__actions {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    margin-top: 24px;
+  }
+
+  &__confirm {
+    margin-left: 10px;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  底部危险操作                                                        */
+/* ------------------------------------------------------------------ */
+
+.unpair {
+  width: 100%;
+
+  &__btn {
+    width: 100%;
+  }
+
+  &__hint {
+    margin-top: 8px;
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 16px;
+    color: $color-text-secondary;
+  }
+}
+</style>
