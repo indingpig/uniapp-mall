@@ -93,6 +93,7 @@
           </view>
         </view>
       </view>
+      </view>
     </scroll-view>
     <AppModal />
   </view>

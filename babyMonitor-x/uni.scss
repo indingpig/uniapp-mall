@@ -1,17 +1,18 @@
 /**
  * 根目录 uni.scss —— HBuilderX 自动注入每个 <style lang="scss"> 块
  *
- * 1) 通过 @forward 收口项目全部零输出 SCSS 变量与 Mixin（替代旧 vite.config.ts additionalData），
- *    页面与组件无需手写 @use 即可直接使用 $color-* / $radius-* / @include mask-overlay 等；
+ * 1) 通过 @use '@/styles/...' as * 收口项目全部零输出 SCSS 变量与 Mixin（替代旧 vite.config.ts additionalData），
+ *    注意必须用 @/ 路径且用 @use ... as *（HBuilderX 将本文件原样内联到各子目录 .uvue 顶部，
+ *    相对路径 ./styles 与 @forward 在子目录页面下均不可用）；
  * 2) 保留 uni-app 内置 $uni-* 兼容变量，供探针页与三方插件使用；
- * 3) 本文件及其 @forward 目标必须保持零顶层 CSS 输出，全局原子类放 styles/utilities.scss（App.uvue 引入一次）。
+ * 3) 本文件及其引入目标必须保持零顶层 CSS 输出，全局原子类放 styles/utilities.scss（App.uvue 引入一次）。
  */
-@forward './styles/uni.scss';
-@forward './styles/page-layout.scss';
-@forward './styles/state.scss';
-@forward './styles/list-item.scss';
-@forward './styles/section.scss';
-@forward './styles/patterns.scss';
+@use '@/styles/uni.scss' as *;
+@use '@/styles/page-layout.scss' as *;
+@use '@/styles/state.scss' as *;
+@use '@/styles/list-item.scss' as *;
+@use '@/styles/section.scss' as *;
+@use '@/styles/patterns.scss' as *;
 
 /* ========== uni-app 内置兼容变量 ========== */
 

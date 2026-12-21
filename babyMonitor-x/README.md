@@ -105,16 +105,16 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 目标：跑通 HTTP + WebSocket 实时状态 + 简化首页，同时把最容易在 Phase 3 返工的 CSS/SCSS/API 不确定性提前在真机验证掉，并生成精确改造基线。
 
 - [x] **编写只读基线扫描脚本**（`scripts/scan-legacy.mjs`，排除注释、区分大小写），输出 `../uniapp/src/` 的精确基线清单：字面 `rpx` 与 `rpx()` 调用、CSS `gap:` / `.gap-*` / `list-row` 与 `nav-back-row` mixin、`.sticky-top` 定义与各页使用、无 `flex-row` 的 `.flex` 与全量 `display: flex`（含 `styles/*.scss`）、`var(--status-bar-height)` 与 `env(safe-area-inset-bottom)`、`#ifdef APP-PLUS`（含组合条件）、后代/兄弟/伪元素选择器
-- [ ] **前移底层真机探针（PoC 页直接实测）**（`pages/home/index.uvue` 已内置状态栏 `padding-top` 探针、`env()` 与 `--uni-safe-area-inset-bottom` 并排对比、`uni.getWindowInfo()` 真值、跨文件 SCSS `@use '@/styles/probe.scss'`、`@mixin`、`getCurrentPages().route`、平台、环境变量与扫码入口，待真机实测；`pages/home/index` 已设 `disableScroll: true` 避免双滚动）：
-  - 验证 `var(--status-bar-height)`、`var(--uni-safe-area-inset-bottom)` / `env(safe-area-inset-bottom)` 及 `calc(...)` 在 Android 蒸汽模式真机的实际表现
-  - 验证 `<style lang="scss">` 下的 `@use`、`@mixin` / `@include`、根 `uni.scss` 变量/mixin 自动注入边界以及 `@/` 路径解析是否可用
-  - 验证基础 API 行为：`getCurrentPages()[0].route` 返回路径是否带前导 `/`（决定 `utils/mainTab.ts` 匹配逻辑）；确认 `uni.getSystemInfoSync()`（仅 2 处判 Android，可替换为 `#ifdef APP-ANDROID` 或 `uni.getDeviceInfo().osName`）
-  - 验证本地 `.env.development`（不入库）的 `import.meta.env.VITE_WS_URL` 注入生效
+- [x] **前移底层真机探针（PoC 页直接实测）**（2026-12-21 华为 Android 真机自定义基座实测全项通过；`pages/home/index` 已设 `disableScroll: true` 避免双滚动）：
+  - `var(--status-bar-height)` + `calc(var(--status-bar-height) + 12px)` 避让生效；`uni.getWindowInfo()` 返回 `statusBarHeight=34px / safeAreaInsets.bottom=0`，与底部 `env(safe-area-inset-bottom)` / `var(--uni-safe-area-inset-bottom)` 双条探针表现一致
+  - 根 `uni.scss` 经实测会被 HBuilderX 原样内联至每个子目录 `.uvue` 顶部，已将 `@forward './styles/...'` 修正为 `@use '@/styles/...' as *;`；跨文件 `@use '@/styles/probe.scss'`、`@mixin` 与 `$uni-color-primary` 均生效
+  - `getCurrentPages()[0].route` 实测返回 `pages/home/index`（**无前导 `/`**，验证了 `utils/mainTab.ts` 路由归一逻辑的必要性）；条件编译命中 `APP-ANDROID`
+  - 本地 `.env.development`（已 gitignore）的 `import.meta.env.VITE_WS_URL` 注入生效
 - [x] 平移纯 TS 基础层：`constants/`（`babyStatus.ts`、`ble.ts`、`cache.ts`、`colors.ts`）、`utils/request/*`、`api/*`、`utils/storage.ts`、`server.ts`、`tools.ts`、`babyEvents.ts`、`monitorSettings.ts`、`family.ts`、`debugMode.ts`、`wifi.ts`（并同步落首批纯 TS 单测 23 条）
 - [x] 平移时同步替换条件编译宏：`#ifdef APP-PLUS` → `#ifdef APP-ANDROID` / `#ifdef APP`，`H5` 收口为 `WEB`（本阶段平移文件内无 `APP-PLUS`；`wifi.ts` 的 `H5` 已改为 `WEB`）
 - [x] 平移 `hooks/useBabyMonitor.ts`（保活与通知先接空桩：`utils/keepalive.ts`、`utils/notify.ts`，Phase 2 替换真实实现）
 - [x] 改造 `App.uvue`（使用 `onAppShow` / `onAppHide` / `onLastPageBackPress` 生命周期）
-- [ ] 编写简化版 `pages/home/index.uvue`，连接 `../server` 在真机跑通登录、`uni.request` 与 `uni.connectSocket` 实时状态刷新（代码已就绪，待真机联调）
+- [ ] 编写简化版 `pages/home/index.uvue`，连接服务端在真机跑通登录、`uni.request` 与 `uni.connectSocket` 实时状态刷新（页面与 `.env.development` 注入已真机就位，待手工输入真实账号联调登录与 WS 流）
 
 ### Phase 2：原生能力纯 UTS 化与自定义基座（4～7 晚，核心攻坚）
 
@@ -130,23 +130,23 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
   - `utils/keepalive.ts` / `utils/notify.ts` 替换为真实实现：电池优化查询与申请、厂商自启动页、`moveTaskToBack`、通知权限全轮询状态机、本地哭声通知（复用 `baby_cry_alert_v2` 原生渠道；系统设置引导暂用 `uni.showModal`）
   - 迁入 `utils/hmsPush.ts`、`utils/nativeWavRec.ts`、`utils/saveWav.ts`、`utils/firmwarePush.ts`、`utils/audioData.ts`、`utils/bleEnv.ts`、`hooks/useBLE.ts`、`hooks/useBackToBackground.ts`；新工程不迁 `wavStream.ts`；WEB 端 BLE 暂走 `mock/ble-adapter.ts` 模拟器
   - `App.uvue` 接 `syncHmsPushToken()` 与保活退后台；首页新增 Phase 2 原生能力探针；新增 `tests/firmwarePush.test.ts`（9 条）
-- [ ] **Phase 2 真机验收探针页**（`pages/phase2-probe/index.uvue`，已在 `pages.json` 手工注册；首页提供入口）：覆盖 BLE 扫描/连接/DeviceInfo/WiFi 列表/配网、WAV 原生连接/录制/停止、`saveWavBase64` 测试音、LAN OTA 探测/下载/32KB 分片直推/版本回连；首页探针另补本地测试通知按钮；待打自定义基座后在测试真机执行
+- [ ] **Phase 2 真机验收探针页**（`pages/phase2-probe/index.uvue`，已在 `pages.json` 手工注册；首页提供入口）：2026-12-21 已用自定义基座实测通过无硬件副作用项（保活与电池优化查询、通知权限状态机 `state=2`、本地测试通知弹窗、`bin-bluetooth` BLE 扫描启停、`uts-wavrec` 连接态与 `saveWavBase64` 直写 0.5s 测试音 `16044B`）；待接真实 ESP32 硬件复测 BLE 配网写入、长录 WAV 与 LAN OTA 刷写
 - [ ] **全量替换条件编译宏**：当前已迁入的业务封装层与 hooks 已改为 `APP-ANDROID` / `APP` / `WEB`，无 `APP-PLUS` / `H5` 宏残留；`useBatteryWhitelistPrompt.ts` 与 Phase 4/5 页面迁移时继续按新宏收口（旧版 `../uniapp/` 冻结不改）
 - [x] **清空 `plus.*` 调用并沉入 UTS**（Vapor `.ts`/`.uvue` 不出现 `plus.*` 或直调 `UTSAndroid`，原生调用全部经 `utssdk` 导出并同步 `types/*.d.ts`）：
   - `utils/keepalive.ts`：电池优化白名单、自启跳转、`moveTaskToBack`、通知权限与本地通知全部改走 `uts-keepalive` 导出
   - `utils/notify.ts`：Android 13+ `POST_NOTIFICATIONS` 经 `uts-keepalive` 的全轮询状态机申请；本地通知统一复用 `uts-keepalive` 原生 `NotificationManager`（`baby_cry_alert_v2` 通道），不引入 `uni-push 2.0`
   - `utils/saveWav.ts`：改走 `uts-wavrec.saveWavBase64` 原生直写；WEB 保留浏览器下载
   - `utils/wavStream.ts`：新工程不再迁入，采集统一走 `uts-wavrec` 原生收流写盘
-- [ ] **适配 4 个 `uni_modules` UTS 插件**（本地适配与编译自查已完成：okhttp 命名空间改标准 `okhttp3.*`/`okio.*`、`response!.code()` 保留带括号方法调用（uni-app x 内置 OkHttp 3.12.12 为 Java 版）、`package.json` 补 `uni-app-x` 声明、`types/*.d.ts` 已迁入；4 插件本地 kotlinc 均通过，待云端基座与真机验证）：
-  - `uts-keepalive`：将 `dc.squareup.okhttp3.*` 改为标准 `okhttp3.*`；实测 uni-app x 云打包中各 UTS 插件为独立 Gradle 子模块（编译期不自动继承宿主 classpath），需在 `config.json` 显式声明与宿主一致的 `com.squareup.okhttp3:okhttp:3.12.12`（Java 版，`response!.code()` 带括号调用）；补齐 `package.json` 的 `uni-app-x` 声明；保留 Service/Receiver 显式引用防 tree-shake；`:keepalive` 独立进程已改为 Service 缓存 ApplicationContext + 透传 `this` 落盘（WS 回调不再依赖 `UTSAndroid.getAppContext()`）；新增导出 `isIgnoringBatteryOptimizations` / `requestIgnoreBatteryOptimizations` / `openAutoStartSettings` / `moveTaskToBack` / `requestPostNotifications` / `getNotificationPermissionState` / `notifyCryLocal` 与 iOS 空桩，业务层已接线；待真机验证
-  - `uts-wavrec`：将 `dc.squareup.okhttp3.*` / `dc.squareup.okio.ByteString` 改为 `okhttp3.*` / `okio.ByteString`，并在 `config.json` 显式声明 `com.squareup.okhttp3:okhttp:3.12.12` 与 `com.squareup.okio:okio:1.15.0`；补齐 `uni-app-x` 声明；新增 `saveWavBase64` 原生直写与 iOS 空桩，`utils/saveWav.ts` 已切换；待真机验证
-  - `uts-hms-push`：补齐 `uni-app-x` 声明；业务层 `utils/hmsPush.ts` 已迁入并在 `App.uvue` 冷启接 `syncHmsPushToken()`；本插件通过 `AndroidManifest.xml` 的 `<meta-data android:name="com.huawei.hms.client.appid">` 注入公开 AppID（**不依赖 `agconnect-services.json`**）。**注意**：AGC 强绑定 `AppID + 包名 + 签名 SHA-256`，开发期使用临时包名无法拿到真实 Token——本阶段仅验证编译通过与失败/非华为机静默降级，真实 Token 上报与离线收推后置至 Phase 6 切回正式包名与签名后验证
-  - `bin-bluetooth`：核对插件市场最新蒸汽模式兼容版本（当前 `package.json` 已声明 `uni-app-x`），`hooks/useBLE.ts` / `utils/bleEnv.ts` 已迁入（WEB 暂走 `mock/ble-adapter.ts` 模拟器），重点实测 `@UTSJS.keepAlive` 持续回调与完整配网扫描/连接/订阅链路
+- [ ] **适配 4 个 `uni_modules` UTS 插件**（2026-12-21 本地 `check-uts.mjs` 4/4 通过，HBuilderX 5.39 云端自定义基座 `android_debug_vapor.apk` 打包成功并已在华为真机运行零报错；硬件/长稳项待专项复测）：
+  - `uts-keepalive`：将 `dc.squareup.okhttp3.*` 改为标准 `okhttp3.*`；实测 uni-app x 云打包中各 UTS 插件为独立 Gradle 子模块（编译期不自动继承宿主 classpath），需在 `config.json` 显式声明与宿主一致的 `com.squareup.okhttp3:okhttp:3.12.12`（Java 版，`response!.code()` 带括号调用）；补齐 `package.json` 的 `uni-app-x` 声明；保留 Service/Receiver 显式引用防 tree-shake；`:keepalive` 独立进程已改为 Service 缓存 ApplicationContext + 透传 `this` 落盘（WS 回调不再依赖 `UTSAndroid.getAppContext()`）；真机已验状态查询、电池优化查询、通知权限状态机（`state=2`）与本地哭声通知弹框，息屏 30 分钟长稳保活待测
+  - `uts-wavrec`：将 `dc.squareup.okhttp3.*` / `dc.squareup.okio.ByteString` 改为 `okhttp3.*` / `okio.ByteString`，并在 `config.json` 显式声明 `com.squareup.okhttp3:okhttp:3.12.12` 与 `com.squareup.okio:okio:1.15.0`；补齐 `uni-app-x` 声明；真机已验 `nativeWavRecAvailable=是`、连接态读取与 `saveWavBase64` 写入 `16044B` 测试音，真实音频流长录待接板子复测
+  - `uts-hms-push`：补齐 `uni-app-x` 声明；业务层 `utils/hmsPush.ts` 已迁入并在 `App.uvue` 冷启接 `syncHmsPushToken()`；云基座编入且华为真机冷启无报错（本插件通过 `AndroidManifest.xml` 的 `<meta-data android:name="com.huawei.hms.client.appid">` 注入公开 AppID，**不依赖 `agconnect-services.json`**）。**注意**：AGC 强绑定 `AppID + 包名 + 签名 SHA-256`，真实 Token 上报与离线收推后置至 Phase 6 切回正式包名与签名后验证
+  - `bin-bluetooth`：核对插件市场最新蒸汽模式兼容版本（当前 `package.json` 已声明 `uni-app-x`），`hooks/useBLE.ts` / `utils/bleEnv.ts` 已迁入（WEB 暂走 `mock/ble-adapter.ts` 模拟器）；真机已验 BLE 扫描启停无异常，完整配网连接/订阅链路待接 ESP32 复测
 - [ ] **扩展与权限/二进制网络 API 核对**：
-  - `utils/notify.ts` / `pairing`：真机验收 `uni.getAppAuthorizeSetting` 与 `uni.openAppAuthorizeSetting`（`notify.ts` 已迁入并改用 uts-keepalive 原生权限/通知，待真机验收）
-  - `utils/wifi.ts`：`uni.getConnectedWifi` 按需引入 `uni-wifi`（或静默降级留空）；真机实测 `uni.scanCode` 扫 Wi-Fi 二维码
-  - `utils/firmwarePush.ts`（局域网直推 OTA）：协议状态机已由 `tests/firmwarePush.test.ts` 本地 mock 覆盖（probe/Range 分段/32KB 分片/取消与失败 abort）；真机实测 `uni.request` 双向 `ArrayBuffer` 待做
-- [ ] 制作 uni-app x 自定义调试基座，真机实测 **BLE 配网、保活+息屏 WS 通知、WAV 录制、LAN OTA 二进制收发** 4 条核心链路
+  - `utils/notify.ts` / `pairing`：真机验收 `uni.getAppAuthorizeSetting` 与 `uni.openAppAuthorizeSetting`（`notify.ts` 已迁入并通过真机通知权与本地通知检查，设置页跳转待复测）
+  - `utils/wifi.ts`：`uni.getConnectedWifi` 按需引入 `uni-wifi`（或静默降级留空）；真机实测 `uni.scanCode` 扫 Wi-Fi 二维码（摇树已确认打入 `uni-scanCode` 模块）
+  - `utils/firmwarePush.ts`（局域网直推 OTA）：协议状态机已由 `tests/firmwarePush.test.ts` 本地 mock 覆盖（probe/Range 分段/32KB 分片/取消与失败 abort）；真机实测 `uni.request` 双向 `ArrayBuffer` 待接 ESP32 复测
+- [ ] 制作 uni-app x 自定义调试基座，真机实测 **BLE 配网、保活+息屏 WS 通知、WAV 录制、LAN OTA 二进制收发** 4 条核心链路（自定义调试基座 `android_debug_vapor.apk` 已于 2026-12-21 云端打包并真机验过无硬件项；4 条含硬件/长稳闭环待接 ESP32 实测）
 
 ### Phase 3：样式底座、视觉资产、6 个公共组件与 Go/No-Go 探针（5～7 晚）
 
@@ -160,7 +160,7 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
   - 10 个静态 `.svg` 插画（`scripts/gen-illustrations.mjs`，`pnpm run gen:illustrations`）：从 `../uniapp/src/static/icons/` 批量栅格化为 3x 高清 PNG（6 张大脸 `312×312`、`ic-monitor-wave` `256×256`、3 张雷达帧 `112×112`，共 59.3 KB）至 `static/icons/*.png`，并同步更新 `constants/babyStatus.ts` `STATUS_META` 路径为 `.png`
 - [x] **UCSS 样式体系重构**（已通过 `check:ucss` 零违规 + Dart Sass 全量编译校验）：
   - 统一尺寸单位为 `px` / `%`（设计稿 390px 逻辑宽，间距 1 单位 = 4px），彻底清除全部 `rpx` 与 `rpx()`，`$font-family-base` 收敛为单字体 `sans-serif`
-  - 原 6 个零输出 SCSS 模块（`styles/uni.scss`、`page-layout.scss`、`state.scss`、`list-item.scss`、`section.scss`、`patterns.scss`）经根目录 `uni.scss` `@forward` 统一自动注入，保留 `$uni-*` 兼容变量且实测零顶层 CSS 输出；全局原子类 `styles/utilities.scss` 在 `App.uvue` 经 `@use` 引入一次
+  - 原 6 个零输出 SCSS 模块（`styles/uni.scss`、`page-layout.scss`、`state.scss`、`list-item.scss`、`section.scss`、`patterns.scss`）经根目录 `uni.scss` 使用 `@use '@/styles/...' as *;` 统一自动注入（HBuilderX 5.39 实测原样内联注入子目录 `.uvue`，相对路径与 `@forward` 均失效），保留 `$uni-*` 兼容变量且实测零顶层 CSS 输出；全局原子类 `styles/utilities.scss` 在 `App.uvue` 经 `@use` 引入一次
   - 适配 UCSS 默认 `flex-direction: column`：`utilities.scss` 的 `.flex` 显式声明 `flex-direction: row` 并置于 `.flex-col` 之前；所有 mixin / 组件显式 `display: flex` 均同块写明 `flex-direction`
   - 清理全部 Flex `gap` / `.gap-*`，新增 `@include list-divider` / `@include list-row-border-top` / `@include fixed-header` 替代旧 `& + &::after`、`:not(:first-child)` 与 `.sticky-top`
   - 清理 `display: grid` / `block` / `inline`、通配符 `*` 与伪元素重置，`.truncate` / `.line-clamp-N` / `@include ellipsis-line` 改用 UCSS 原生 `lines`
@@ -169,7 +169,9 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
   - `AppButton`：改 `<view>` + 显式 `<AppIcon>` / loading 环 / `<text>` 结构（支持 `text` / `icon` / `loading` props 与默认 slot，禁用/加载态统一拦截点击）
   - `AppModal`（+ `utils/appModal.ts`）、`AppSheet`（+ `utils/appSheet.ts`）：移除组件内 `onHide` 依赖（改由宿主页面 `onHide` 与 `utils/mainTab.ts` 切 Tab 统一收口），拆掉 `:not(:first-child)`；`utils/notify.ts` 系统设置引导已切换走 `showAppModal`
   - `CustomTabBar`（+ `utils/mainTab.ts`）：拆掉全部后代选择器、图标切双层 `<AppIcon>`，保留 `left`/`right` 水滴动画并提供 `fallbackTransform` 降级开关；`utils/mainTab.ts` 同步归一 `getCurrentPages().route` 前导 `/`
-- [ ] **Go/No-Go 里程碑评审**（已新增 `pages/phase3-probe/index.uvue` 并在 `pages.json` 与首页挂载入口，支持同屏对照 `left`/`right` 水滴 vs `transform` 降级、4 面板 `display: flex/none` 显隐与全部 7 个公共组件交互，待真机实测）：在主力 Android 真机（含华为/EMUI）完成 `CustomTabBar` 水滴动画 + 单页主壳显隐 + Phase 2 自定义基座联调，确认无框架硬伤后再全面铺开 Phase 4～5
+- [x] **Go/No-Go 里程碑评审（2026-12-21 结论：GO）**：在华为 Android 真机（EMUI）+ 自定义调试基座实测 `pages/phase3-probe/index.uvue`，全程 0 崩溃 / 0 JS 报错——全部 7 个公共组件（`AppIcon` 含 `error` 镂空感叹号、`AppButton`、`AppSwitch`、`AppField`、`AppModal` 确认/输入、`AppSheet` 遮罩覆盖 TabBar、`CustomTabBar`）、PNG 插画/空态图、4 面板 `display: flex/none` 切换与状态保持、以及 `left/right` 水滴和 `transform` 降级双动效均验证通过；记录两项待 Phase 4 前/中收口的真机差异：
+  - `lines: N` 在 5.39 蒸汽模式编译报非标准属性告警且真机实测不截断（4 行测试文案完整展开），后续需调整 `styles/utilities.scss` 与 `styles/patterns.scss` 的截断写法
+  - 含输入页软键盘弹起时 Android 默认 `adjustPan` 会将自定义 `nav-header` 顶进系统状态栏，且 `AppModal` 输入框关闭后焦点落入下方 `AppField` 未收键盘——需在 `pages.json` 对应页配 `softinputMode: "adjustResize"` 并在 `AppModal` 关闭时调用 `uni.hideKeyboard()`
 
 ### Phase 4：样板测速与主 Tab + 认证链路迁移（先测速再定总排期）
 
@@ -221,13 +223,16 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
    - 不支持 `grid`、`block`、`inline` 布局；吸顶顶栏改用「根容器 `flex-direction: column; height: 100%` + 固定顶栏 + `flex: 1` 滚动区」或原生 `<sticky-header>`。
 6. **样式隔离 2.0**：`styleIsolationVersion: "2"` 下组件默认 `isolated`，需要使用全局原子类（`utilities.scss`）的组件必须显式声明顶层 `defineOptions({ styleIsolation: 'app' })`。
 7. **文本与选择器收敛**：
-   - 所有文本均须放在 `<text>` 内，并在 `<text>` 上显式声明 `color`、`font-size`、`font-family`（不依赖父级 `<view>` 继承）；多行省略用 `lines` 样式；
+   - 所有文本均须放在 `<text>` 内，并在 `<text>` 上显式声明 `color`、`font-size`、`font-family`（不依赖父级 `<view>` 继承）；注意 5.39 蒸汽模式真机实测 `lines: N` 编译告警且运行时不截断，多行省略需按官方蒸汽模式规范改写（勿依赖 `lines`）；
    - App 端 `font-family` 不支持逗号分隔的多字体回退列表，仅支持单字体名；图标字体放 `/static/fonts/*.ttf` 并用 Unicode 直显；
    - App 端仅支持单类选择器，**不支持后代选择器（`.a .b`）、伪元素（`::before`/`::after`）与兄弟/结构伪类（`& + &`、`:not(:first-child)`）**，状态切换一律直接绑类到目标元素，点击态用 `hover-class`，列表分割线改用条件类或显式分割线 `<view>`。
 8. **OkHttp 与独立进程注意**：
    - uni-app x Android 基座内置标准 `com.squareup.okhttp3:okhttp:3.12.12`（Java 版，传递依赖 `okio:1.15.0`；直接 `import ... from 'okhttp3.*'` / `'okio.*'`），不再使用传统基座的 `dc.squareup.*`，且**切勿**在插件 `config.json` 中重复引入冲突版本；本地 `.uts-compile-libs` 必须放同版本 jar，否则 `response.code()`/`code` 差异会造成本地假绿、云端编译失败；
    - `:keepalive` 独立进程中的 Service/Receiver 优先直接透传自身的 `this` / `context`，不假设冷启子进程下 `UTSAndroid.getAppContext()` 必然非空。
 9. **UTS 语法注意**：异常捕获一律写 `catch (e) {}`（禁止省略变量）；蒸汽模式 UTS 插件中不依赖 `getApp().globalData`。
+10. **根 `uni.scss` 注入与软键盘避让（2026-12-21 真机实证）**：
+    - HBuilderX 5.39 会把根目录 `uni.scss` 原样内联拼接到每个 `.uvue` 的 `<style lang="scss">` 顶部，因此内部引入 `styles/*.scss` **必须使用 `@use '@/styles/...' as *;`**（写 `./styles/...` 会在子目录页面报错，写 `@forward` 不会把变量/mixin 暴露到当前页面作用域）；
+    - 自定义固定顶栏页面若含输入框，需在 `pages.json` 配置 `softinputMode: "adjustResize"`，避免 Android 默认 `adjustPan` 把顶栏顶进系统状态栏；关闭带输入框的全局弹层（`AppModal`）时主动调用 `uni.hideKeyboard()`。
 
 ---
 
