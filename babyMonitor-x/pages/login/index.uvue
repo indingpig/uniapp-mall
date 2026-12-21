@@ -1,0 +1,371 @@
+<script setup lang="ts">
+/**
+ * 登录页（设计板 22 五态 / uni-app x 蒸汽模式 UCSS 版）
+ *
+ * 状态：默认 / 校验错误 / 账号或密码错误 / 提交中 / 表单级错误。
+ * - 校验错误：字段级就地报错（红框 + 24px 固定槽行内文案），不弹 toast
+ * - 账号或密码错误：server 业务码 AUTH_FAILED → 标在密码字段（不清空手机号）
+ * - 非白名单：PHONE_NOT_ALLOWED → 标在手机号字段；其余服务端/网络错误：表单级红底条
+ * - 提交中：AppButton 内置 loading 环 +「登录中…」，整表禁用防重复提交
+ * - 成功：写 LAST_LOGIN_PHONE → applyOwnerAuth 落身份 → ensureKeepAliveSynced → reLaunch 首页
+ */
+import { reactive, ref } from 'vue';
+import { authErrorOf, loginByPassword } from '@/api/auth';
+import { CACHE_KEY } from '@/constants/cache';
+import { resolveAppModal, showAppModal } from '@/utils/appModal';
+import { applyOwnerAuth } from '@/utils/family';
+import { ensureKeepAliveSynced } from '@/utils/keepalive';
+import { storage } from '@/utils/storage';
+
+const PHONE_RE = /^1[3-9]\d{9}$/;
+
+const phone = ref('');
+const password = ref('');
+const errors = reactive<{ phone?: string; password?: string }>({});
+const formError = ref('');
+const submitting = ref(false);
+
+function cleanPhone(raw: string): string {
+  return String(raw ?? '').replace(/[\s-]/g, '');
+}
+
+function safeHideKeyboard() {
+  try {
+    uni.hideKeyboard();
+  }
+  catch { /* ignore */ }
+}
+
+/** 路由预填：注册页「去登录」带回已填号码；直开时回填上次登录手机号 */
+onLoad((options) => {
+  const query = (options ?? {}) as { phone?: string };
+  if (query.phone) {
+    phone.value = cleanPhone(query.phone);
+  }
+  else {
+    phone.value = cleanPhone(String(storage.get<string>(CACHE_KEY.LAST_LOGIN_PHONE) || ''));
+  }
+});
+
+onHide(() => {
+  resolveAppModal(false);
+  safeHideKeyboard();
+});
+
+function validate(): boolean {
+  const clean = cleanPhone(phone.value);
+  errors.phone = PHONE_RE.test(clean) ? '' : '请输入正确的 11 位手机号';
+  errors.password = password.value ? '' : '请输入密码';
+  return !errors.phone && !errors.password;
+}
+
+function onEdit(field: 'phone' | 'password') {
+  errors[field] = '';
+  formError.value = '';
+}
+
+async function onSubmit() {
+  if (submitting.value)
+    return;
+  safeHideKeyboard();
+  formError.value = '';
+  if (!validate())
+    return;
+  submitting.value = true;
+  try {
+    const data = await loginByPassword(cleanPhone(phone.value), password.value);
+    storage.set(CACHE_KEY.LAST_LOGIN_PHONE, cleanPhone(phone.value));
+    applyOwnerAuth(data);
+    ensureKeepAliveSynced();
+    uni.showToast({ title: '登录成功', icon: 'success' });
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }
+  catch (err) {
+    const authErr = authErrorOf(err);
+    if (authErr.code === 'AUTH_FAILED') {
+      errors.password = '手机号或密码不正确';
+    }
+    else if (authErr.code === 'PHONE_NOT_ALLOWED') {
+      errors.phone = authErr.message || '该手机号未在所有者白名单内';
+    }
+    else {
+      formError.value = authErr.message || '网络异常，请稍后重试';
+    }
+  }
+  finally {
+    submitting.value = false;
+  }
+}
+
+async function onForgot() {
+  if (submitting.value)
+    return;
+  safeHideKeyboard();
+  await showAppModal({
+    title: '忘记密码',
+    content: '请联系服务器管理员在服务器上执行密码重置命令恢复访问；重置后所有已登录设备会退出，需用新密码重新登录。',
+    showCancel: false,
+    confirmText: '知道了',
+  });
+}
+
+function goBack() {
+  safeHideKeyboard();
+  if (getCurrentPages().length > 1) {
+    uni.navigateBack();
+  }
+  else {
+    uni.reLaunch({ url: '/pages/home/index' });
+  }
+}
+
+function goRegister() {
+  if (submitting.value)
+    return;
+  safeHideKeyboard();
+  uni.redirectTo({ url: '/pages/register/index' });
+}
+</script>
+
+<template>
+  <view class="page">
+    <!-- 左上角返回键：一键退回首页扫码加入 -->
+    <view class="nav-back flex items-center justify-center" @click="goBack">
+      <AppIcon name="chevron-left" :size="24" color="ink" />
+    </view>
+
+    <scroll-view class="page-scroll">
+      <view class="page-body">
+        <view class="brand">
+          <view class="brand__halo">
+            <view class="brand__circle">
+              <AppIcon name="device" :size="32" color="primary" />
+            </view>
+          </view>
+          <text class="brand__name">宝宝监护器</text>
+        </view>
+
+        <view class="card">
+          <text class="card__title">欢迎回来</text>
+          <text class="card__subtitle">仅限家庭所有者登录，管理设备与分享</text>
+
+          <view class="card__fields">
+            <AppField
+              v-model="phone"
+              label="手机号"
+              input-type="number"
+              :maxlength="15"
+              placeholder="请输入白名单手机号"
+              :error="errors.phone"
+              :disabled="submitting"
+              @update:model-value="onEdit('phone')"
+            />
+            <AppField
+              v-model="password"
+              label="密码"
+              password
+              :maxlength="20"
+              placeholder="请输入密码"
+              :error="errors.password"
+              :disabled="submitting"
+              confirm-type="done"
+              @update:model-value="onEdit('password')"
+              @confirm="onSubmit"
+            />
+          </view>
+
+          <view class="card__forgot">
+            <text class="link" :class="{ 'link--muted': submitting }" @click="onForgot">忘记密码？</text>
+          </view>
+
+          <view v-if="formError" class="form-error">
+            <AppIcon name="error" :size="14" color="danger" />
+            <text class="form-error__text ml-2 flex-1">{{ formError }}</text>
+          </view>
+
+          <view class="card__submit">
+            <AppButton
+              size="cta"
+              :loading="submitting"
+              :disabled="submitting"
+              :text="submitting ? '登录中…' : '登录'"
+              @click="onSubmit"
+            />
+          </view>
+
+          <view class="card__alt">
+            <text class="card__alt-text" :class="{ 'card__alt-text--muted': submitting }">还没有所有者账号？</text>
+            <text class="link link--alt ml-1" :class="{ 'link--muted': submitting }" @click="goRegister">立即注册</text>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+
+    <AppModal />
+  </view>
+</template>
+
+<style scoped lang="scss">
+.page {
+  @include page-layout;
+  position: relative;
+}
+
+.page-scroll {
+  flex: 1;
+}
+
+.page-body {
+  display: flex;
+  flex-direction: column;
+  @include pb-safe(28px);
+}
+
+/* 返回键（x16、状态栏下方 +12px、40×40 热区 + 24px 图标） */
+.nav-back {
+  position: absolute;
+  top: calc(var(--status-bar-height) + 12px);
+  left: 16px;
+  z-index: 10;
+  width: 40px;
+  height: 40px;
+}
+
+/* 品牌区（状态栏避让由 page-layout 承担，不双重叠加） */
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 72px;
+}
+
+.brand__halo {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  width: 80px;
+  height: 80px;
+  background-color: rgba($color-primary-soft, 0.45);
+  border-radius: 999px;
+}
+
+.brand__circle {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  background-color: $color-primary-soft;
+  border-radius: 999px;
+}
+
+.brand__name {
+  margin-top: 12px;
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 500;
+  color: $color-text-secondary;
+}
+
+/* 白卡（设计板 22） */
+.card {
+  display: flex;
+  flex-direction: column;
+  margin-top: 23px;
+  margin-left: 20px;
+  margin-right: 20px;
+  padding: 20px 24px;
+  background-color: $color-card;
+  border: 1px solid $color-border;
+  border-radius: 20px;
+}
+
+.card__title {
+  font-family: $font-family-base;
+  font-size: 23px;
+  line-height: 30px;
+  font-weight: 700;
+  color: $color-text-primary;
+}
+
+.card__subtitle {
+  margin-top: 8px;
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 18px;
+  color: $color-text-secondary;
+}
+
+.card__fields {
+  display: flex;
+  flex-direction: column;
+  margin-top: 18px;
+}
+
+.card__forgot {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+
+.form-error {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background-color: $color-danger-soft;
+  border-radius: 8px;
+}
+
+.form-error__text {
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 17px;
+  color: $color-danger;
+}
+
+.card__submit {
+  margin-top: 12px;
+}
+
+.card__alt {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  margin-top: 20px;
+}
+
+.card__alt-text {
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 18px;
+  color: $color-text-secondary;
+
+  &--muted {
+    color: $color-text-muted;
+  }
+}
+
+.link {
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: $color-primary-deep;
+
+  &--muted {
+    color: $color-text-muted;
+  }
+
+  &--alt {
+    font-size: 13px;
+    font-weight: 600;
+  }
+}
+</style>
