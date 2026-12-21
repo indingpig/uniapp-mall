@@ -211,6 +211,8 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 
 ## 5. uni-app x 蒸汽模式编码约定与避坑速查
 
+> **真机踩坑深度复盘与多方案对照**：详见 [docs/vapor-pitfalls.md](./docs/vapor-pitfalls.md)（完整记录已登录冷启动 `SIGABRT` 闪退、切 Tab 空白页与抖动、状态图标映射、软键盘避让、自定义基座模块裁剪等 7 类实战案例与排障三板斧）。
+
 1. **只用组合式 API**：统一 `<script setup lang="ts">`，不使用 Options API、Mixin 与动态 `import()`。
 2. **条件编译宏升级**：App 端一律用 `#ifdef APP` / `#ifdef APP-ANDROID` / `#ifdef APP-IOS` / `#ifdef APP-HARMONY`，Web 端推荐 `#ifdef WEB`；**禁止继续使用 `#ifdef APP-PLUS`**（uni-app x 下会被裁掉）。
 3. **JS 与 UTS 边界清晰**：蒸汽模式 `lang="ts"` 页面和工具文件运行在 JS 引擎，**不可直接调用 `UTSAndroid` 等原生类**；所有原生 API、系统权限申请、后台服务与文件直写一律封装在 `uni_modules/*/utssdk/` 导出，并同步维护 `types/*.d.ts`。
