@@ -4,7 +4,7 @@ import express from 'express';
 import cors from 'cors';
 import { Detector } from './services/detector.js';
 import { dataStore } from './services/dataStore.js';
-import { startSimulator } from './services/simulator.js';
+import { StatusRecorder } from './services/statusRecorder.js';
 import { familyStore } from './services/familyStore.js';
 import {
   createWSServer,
@@ -22,7 +22,7 @@ import {
   broadcastDebugListenState,
   getDeviceListening,
 } from './ws/handler.js';
-import { initDebugEngine, isDebugOverrideActive, recordDebugEvent } from './services/debugEngine.js';
+import { initDebugEngine, recordDebugEvent, setDebugSealHook } from './services/debugEngine.js';
 import { logNotifyConfig, setNotifyDebugRecorder } from './services/notify.js';
 import { createBabyRoutes } from './routes/baby.js';
 import { createOtaRoutes } from './routes/ota.js';
@@ -50,12 +50,26 @@ app.use(express.json());
 
 const detector = new Detector();
 
+// 状态段记录器：历史页/统计页的唯一真值源（见 services/statusRecorder.js）。
+// 构造时顺手封口上次进程遗留的开放段——停机空窗绝不被算成在线状态。
+const statusRecorder = new StatusRecorder(dataStore, detector);
+
 detector.on('statusChange', ({ from, to }) => {
   console.log(`[Detector] ${from} → ${to}`);
 });
 
-/** hasDevice（方案 §3.4）：ESP32 在线（本进程收到过数据）或历史库已有采样记录，
- *  供多端登录的新手机决定直接进仪表盘还是停在「去配对设备」空态 */
+// 存活心跳：供下次启动把遗留开放段封到「最后一次确认存活」。
+// 没有它，断电重启后那段会被当成一直在线到现在（几小时假安睡）。
+// 周期取 30s：崩溃时最多丢 30s 存活信息（宁少算不多算），首次启动立即写一次。
+statusRecorder.touchAlive();
+const aliveTimer = setInterval(() => statusRecorder.touchAlive(), 30_000);
+aliveTimer.unref?.();
+// 调试接管开始时把真实段就地封口（调试窗口不进真实历史、也不算在线时间）
+setDebugSealHook(() => statusRecorder.sealForDebug());
+
+/** hasDevice（方案 §3.4）：ESP32 在线（本进程收到过数据）或库里已有采样记录，
+ *  供多端登录的新手机决定直接进仪表盘还是停在「去配对设备」空态。
+ *  samples 表保留原定位（实时/诊断数据源），故本判据继续沿用 samples 计数。 */
 const getHasDevice = () =>
   detector.rmsHistory.length > 0
   || dataStore.getPage({ page: 1, pageSize: 1 }).total > 0;
@@ -101,6 +115,7 @@ if (debugGate.enabled) {
   initDebugEngine({
     detector,
     dataStore,
+    statusRecorder,
     volumeBroadcaster: broadcastDebugVolume,
     listenBroadcaster: broadcastDebugListenState,
   });
@@ -150,14 +165,7 @@ app.use((err, _req, res, next) => {
 const server = createServer(app);
 
 // WebSocket
-const wss = createWSServer(server, detector, dataStore, familyStore);
-
-// 模拟器（调试接管期间由 gate 暂停喂入，避免与模拟状态互殴）
-const useSimulator = process.env.NO_SIMULATOR !== 'true';
-if (useSimulator) {
-  startSimulator(detector, dataStore, { gate: isDebugOverrideActive });
-  console.log('[Simulator] Started (set NO_SIMULATOR=true to disable)');
-}
+const wss = createWSServer(server, detector, dataStore, familyStore, { statusRecorder });
 
 // ntfy 兜底推送配置状态（未启用时不打印）
 logNotifyConfig();
@@ -183,6 +191,12 @@ server.on('error', (err) => {
 // 进程退出时清理
 function shutdown() {
   console.log('\n[Server] Shutting down...');
+  // 退出前封口：否则这段会一直开着，下次启动只能靠心跳粗算终点
+  try {
+    statusRecorder.sealOnShutdown();
+  } catch (e) {
+    console.warn('[Server] 状态段封口失败:', e?.message ?? e);
+  }
   wss.close();
   server.close();
   process.exit(0);

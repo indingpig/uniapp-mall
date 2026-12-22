@@ -26,9 +26,15 @@ export function hasLocalPairing(): boolean {
  * 「解除配对」用，规范 5.5）。只删 App 端记录：设备 NVS 凭据不受影响
  * （恢复出厂只能走设备 BOOT 长按 10s 硬件手势）。server 侧家庭共享的
  * 解散由调用方经 /api/family DELETE 联动（E-14）。昵称跟随设备一并清除。
+ * 固件「上次版本」缓存一并清理（离线展示随设备记录失效，规范 §5.10①）。
  */
 export function clearPairingRecords(): void {
   uni.removeStorageSync(CACHE_KEY.PAIRED_DEVICE);
   uni.removeStorageSync(CACHE_KEY.PAIRED_SERVER_URL);
   uni.removeStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE);
+  uni.removeStorageSync(CACHE_KEY.LAST_FW_VERSION);
+  /* 设备令牌是**设备所有权凭证**，解除配对/换账号后必须一并清除：
+   * 留着它等于让下一个登录者（哪怕是只读 member）仍能对设备做局域网直推
+   * 刷写（直推端点只认这把令牌，不校验家庭角色）。 */
+  uni.removeStorageSync(CACHE_KEY.DEVICE_TOKEN);
 }

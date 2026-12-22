@@ -225,7 +225,14 @@ export function createPeripheral(deviceId: string) {
 
     observe(
       ref: WBCharRef,
-      handlers: { onValue: (v: string) => void; onError: (e: { errMsg: string }) => void },
+      handlers: {
+        onValue: (v: string) => void;
+        /* 订阅成功回调（与原生插件 bin-bluetooth 的 BleObserveOptions 同签名）。
+         * 缺了它，useBLE.startWifiScan() 里等 onSuccess 的 Promise 永不 resolve，
+         * H5 端每次点「刷新列表」都必然超时（2026-12-05 回归修复）。 */
+        onSuccess?: (() => void) | null;
+        onError: (e: { errMsg: string }) => void;
+      },
     ) {
       const c = charOf(ref);
       if (!c) {
@@ -238,6 +245,8 @@ export function createPeripheral(deviceId: string) {
             const dv = (event.target as unknown as { value: DataView }).value;
             handlers.onValue(dataViewToHex(dv));
           });
+          // 通知已真正开启后才算订阅成功（与原生端「CCCD 写完成」同语义）
+          handlers.onSuccess?.();
         })
         .catch((err: Error) => handlers.onError({ errMsg: err.message }));
     },

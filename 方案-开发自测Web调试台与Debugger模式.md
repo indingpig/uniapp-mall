@@ -105,7 +105,7 @@ flowchart TB
 职责：统一管理调试态生命周期，避免多定时器互殴。
 
 - **Override 冲突锁**：
-  - 任一调试操控触发时开启 `overrideActive = true`（记录原因与到期时间），同时屏蔽真实 ESP32 `audio` 帧和内置 `simulator.js` 干扰。
+  - 任一调试操控触发时开启 `overrideActive = true`（记录原因与到期时间），同时屏蔽真实 ESP32 `audio` 帧干扰。
   - 若处于模拟在线态（`crying` / `sleeping` / `awake` / `playing`），每 500ms 维持一次模拟 `volume` 帧广播并刷新 `detector.lastDataTime`（防止 15s 离线看门狗误判离线）。
   - 模拟 `offline` 时停止维持心跳，直接置为 `offline`。
   - 模拟时长到期自动恢复到指定态（默认 `awake` 或 `sleeping`），或用户点击「释放接管」立即清空所有定时器并释放锁。
@@ -214,7 +214,7 @@ DEBUG_ALLOW_PUBLIC=false
 ```bash
 # server/.env 中配置 DEBUG_MODE=true 与 DEBUG_KEY=<随机串> 后：
 cd server
-NO_SIMULATOR=true pnpm run dev
+pnpm run dev
 # 浏览器打开 http://localhost:3001/debug（端口以 .env 的 PORT 为准）
 ```
 

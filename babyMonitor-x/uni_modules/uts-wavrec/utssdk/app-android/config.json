@@ -1,0 +1,7 @@
+{
+  "minSdkVersion": 21,
+  "dependencies": [
+    "com.squareup.okhttp3:okhttp:3.12.12",
+    "com.squareup.okio:okio:1.15.0"
+  ]
+}

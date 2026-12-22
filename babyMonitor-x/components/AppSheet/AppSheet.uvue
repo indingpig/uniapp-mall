@@ -1,0 +1,66 @@
+<script setup lang="ts">
+/**
+ * 全局底部动作条（配套 utils/appSheet.ts，UCSS 版）
+ *
+ * 改造要点：
+ * - 移除组件内 onHide 依赖（由宿主页面 onHide 与 mainTab 切 Tab 统一调用 resolveAppSheet(-1) 收口）
+ * - 拆掉 `:not(:first-child)` 结构伪类，改为模板条件类 `sheet-panel__item--divider`
+ */
+import { resolveAppSheet, appSheetState as state } from '@/utils/appSheet';
+
+defineOptions({
+  styleIsolation: 'app',
+});
+</script>
+
+<template>
+  <view v-if="state.visible" class="sheet-mask" @click="resolveAppSheet(-1)">
+    <view class="sheet-panel" @click.stop>
+      <view
+        v-for="(item, i) in state.items"
+        :key="i"
+        class="sheet-panel__item"
+        :class="{ 'sheet-panel__item--divider': i > 0 }"
+        @click="resolveAppSheet(i)"
+      >
+        <text class="sheet-panel__item-text">{{ item }}</text>
+      </view>
+    </view>
+  </view>
+</template>
+
+<style scoped lang="scss">
+.sheet-mask {
+  @include mask-overlay($bottom: true);
+}
+
+.sheet-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding-top: 8px;
+  @include pb-safe(8px);
+  background-color: $color-card;
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
+}
+
+.sheet-panel__item {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  height: 54px;
+}
+
+.sheet-panel__item--divider {
+  @include list-row-border-top;
+}
+
+.sheet-panel__item-text {
+  font-family: $font-family-base;
+  font-size: 16px;
+  line-height: 22px;
+  color: $color-text-primary;
+}
+</style>

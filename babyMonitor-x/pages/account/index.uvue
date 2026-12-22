@@ -1,0 +1,729 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue';
+import { authErrorOf, changePassword } from '@/api/auth';
+import { fetchFamilyOverview, updateProfileName } from '@/api/family';
+import { CACHE_KEY } from '@/constants/cache';
+import { colors } from '@/constants/colors';
+import {
+  avatarInitial,
+  familyErrorMessage,
+  getFamilyMember,
+  getFamilyOwner,
+  getFamilyRole,
+  maskPhone,
+  saveFamilyOwner,
+  updateLocalMemberName,
+  updateLocalOwnerName,
+} from '@/utils/family';
+import { storage } from '@/utils/storage';
+
+/* ------------------------------------------------------------------ */
+/*  账号管理 / 个人资料（设计板 29 owner / 30 member，UCSS 蒸汽模式版）    */
+/* ------------------------------------------------------------------ */
+
+const familyRole = ref<'owner' | 'member' | 'none'>(getFamilyRole());
+
+const isOwner = computed(() => familyRole.value === 'owner');
+const pageTitle = computed(() => (isOwner.value ? '账号管理' : '个人资料'));
+const roleBadgeText = computed(() => (isOwner.value ? '所有者' : '家庭成员'));
+
+const accountName = ref(getFamilyMember()?.name || getFamilyOwner()?.name || '');
+
+const phoneMasked = ref('');
+const joinedAt = ref(0);
+const ownerName = ref('');
+const quotaUsed = ref(0);
+const quotaMax = ref(6);
+
+function safeHideKeyboard() {
+  try {
+    uni.hideKeyboard();
+  }
+  catch { /* ignore */ }
+}
+
+const phoneText = computed(() => {
+  return phoneMasked.value
+    || getFamilyOwner()?.phoneMasked
+    || maskPhone(String(storage.get<string>(CACHE_KEY.LAST_LOGIN_PHONE) || ''))
+    || '已绑定';
+});
+
+function formatJoinedDate(ts: number): string {
+  if (!ts)
+    return '--';
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+const joinedDateText = computed(() => formatJoinedDate(joinedAt.value));
+
+const familyValue = computed(() => {
+  if (isOwner.value)
+    return `${quotaUsed.value}/${quotaMax.value}`;
+  return `${ownerName.value || '所有者'}的家庭`;
+});
+
+function refreshIdentity() {
+  familyRole.value = getFamilyRole();
+  accountName.value = getFamilyMember()?.name || getFamilyOwner()?.name || '';
+  const localJoinedAt = getFamilyMember()?.joinedAt;
+  if (localJoinedAt)
+    joinedAt.value = localJoinedAt;
+}
+
+function updateLocalOwnerPhone(masked: string) {
+  const owner = getFamilyOwner();
+  if (owner) {
+    saveFamilyOwner({ ...owner, phoneMasked: masked });
+  }
+}
+
+function refreshOverview() {
+  fetchFamilyOverview().then((data) => {
+    ownerName.value = data.ownerName || '';
+    quotaUsed.value = data.quota.used;
+    quotaMax.value = data.quota.max;
+    if (data.role === 'owner') {
+      phoneMasked.value = data.phoneMasked || '';
+      const owner = getFamilyOwner();
+      if (data.phoneMasked && owner && !owner.phoneMasked) {
+        updateLocalOwnerPhone(data.phoneMasked);
+      }
+      if (data.ownerName && data.ownerName !== accountName.value) {
+        accountName.value = data.ownerName;
+        updateLocalOwnerName(data.ownerName);
+      }
+    }
+    else if (data.self) {
+      joinedAt.value = data.self.joinedAt;
+      if (data.self.name && data.self.name !== accountName.value) {
+        accountName.value = data.self.name;
+        updateLocalMemberName(data.self.name);
+      }
+    }
+  }).catch(() => {});
+}
+
+onShow(() => {
+  refreshIdentity();
+  refreshOverview();
+});
+
+onHide(() => {
+  if (nameDialog.visible && !nameDialog.submitting)
+    nameDialog.visible = false;
+  if (pwdDialog.visible && !pwdDialog.submitting)
+    pwdDialog.visible = false;
+  safeHideKeyboard();
+});
+
+/* ------------------------------------------------------------------ */
+/*  弹框 32 · 修改称呼（owner / member 共用）                             */
+/* ------------------------------------------------------------------ */
+
+const QUICK_NAMES = ['爸爸', '妈妈', '奶奶', '爷爷', '外婆', '外公'] as const;
+
+const nameDialog = reactive({
+  visible: false,
+  submitting: false,
+  name: '',
+  error: '',
+});
+
+const inputPlaceholderStyle = `color: ${colors.muted}; font-weight: 500;`;
+
+function openNameDialog() {
+  nameDialog.name = accountName.value;
+  nameDialog.error = '';
+  nameDialog.visible = true;
+}
+
+function closeNameDialog() {
+  if (nameDialog.submitting)
+    return;
+  nameDialog.visible = false;
+  safeHideKeyboard();
+}
+
+function onNameDialogInput(e: { detail: { value: string } }) {
+  nameDialog.name = e.detail.value;
+  if (nameDialog.error)
+    nameDialog.error = '';
+}
+
+function pickQuickName(qn: string) {
+  if (nameDialog.submitting)
+    return;
+  nameDialog.name = qn;
+  nameDialog.error = '';
+}
+
+function submitNameDialog() {
+  if (nameDialog.submitting)
+    return;
+  const name = nameDialog.name.trim();
+  if (!name) {
+    nameDialog.error = '请输入称呼';
+    return;
+  }
+  if (name === accountName.value.trim()) {
+    nameDialog.visible = false;
+    safeHideKeyboard();
+    return;
+  }
+  nameDialog.submitting = true;
+  updateProfileName(name).then((res) => {
+    const finalName = res?.name || name;
+    if (isOwner.value) {
+      updateLocalOwnerName(finalName);
+    }
+    else {
+      updateLocalMemberName(finalName);
+    }
+    accountName.value = finalName;
+    nameDialog.submitting = false;
+    nameDialog.visible = false;
+    safeHideKeyboard();
+    uni.showToast({ title: '称呼已更新', icon: 'none' });
+  }).catch((e) => {
+    nameDialog.submitting = false;
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  弹框 31 · 修改密码（仅所有者）                                        */
+/* ------------------------------------------------------------------ */
+
+const pwdDialog = reactive({
+  visible: false,
+  submitting: false,
+  old: '',
+  next: '',
+  confirm: '',
+  errors: { old: '', next: '', confirm: '' },
+});
+
+function openPwdDialog() {
+  pwdDialog.old = '';
+  pwdDialog.next = '';
+  pwdDialog.confirm = '';
+  pwdDialog.errors = { old: '', next: '', confirm: '' };
+  pwdDialog.visible = true;
+}
+
+function closePwdDialog() {
+  if (pwdDialog.submitting)
+    return;
+  pwdDialog.visible = false;
+  safeHideKeyboard();
+}
+
+function isValidPassword(v: string): boolean {
+  return v.length >= 8 && v.length <= 20 && /[a-z]/i.test(v) && /\d/.test(v);
+}
+
+function validatePwdForm(): boolean {
+  const errors = { old: '', next: '', confirm: '' };
+  if (!pwdDialog.old)
+    errors.old = '请输入当前密码';
+  if (!isValidPassword(pwdDialog.next))
+    errors.next = '密码需 8–20 位，含字母和数字';
+  else if (pwdDialog.next === pwdDialog.old)
+    errors.next = '新密码不能与当前密码相同';
+  if (pwdDialog.confirm !== pwdDialog.next)
+    errors.confirm = '两次输入的新密码不一致';
+  pwdDialog.errors = errors;
+  return !errors.old && !errors.next && !errors.confirm;
+}
+
+function submitPwdDialog() {
+  if (!validatePwdForm() || pwdDialog.submitting)
+    return;
+  pwdDialog.submitting = true;
+  changePassword(pwdDialog.old, pwdDialog.next).then(() => {
+    pwdDialog.submitting = false;
+    pwdDialog.visible = false;
+    safeHideKeyboard();
+    uni.showToast({ title: '密码已修改，其他设备需重新登录', icon: 'none' });
+  }).catch((err) => {
+    pwdDialog.submitting = false;
+    const e = authErrorOf(err);
+    if (e.code === 'AUTH_FAILED') {
+      pwdDialog.errors = { ...pwdDialog.errors, old: '当前密码不正确' };
+      return;
+    }
+    uni.showToast({ title: e.message || '修改失败，请稍后重试', icon: 'none' });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  导航                                                                */
+/* ------------------------------------------------------------------ */
+
+function goBack() {
+  safeHideKeyboard();
+  uni.navigateBack();
+}
+
+function goFamilyShare() {
+  uni.navigateTo({
+    url: '/pages/family-share/index',
+    fail: () => {
+      uni.showToast({ title: '家庭共享页将在 Phase 5 迁入', icon: 'none' });
+    },
+  });
+}
+</script>
+
+<template>
+  <view class="page">
+    <!-- 顶部固定单行导航栏 -->
+    <view class="navbar">
+      <view class="navbar__back" @click="goBack">
+        <AppIcon name="chevron-left" :size="20" color="ink" />
+      </view>
+      <text class="navbar__title font-semibold">{{ pageTitle }}</text>
+    </view>
+
+    <scroll-view class="page-scroll">
+      <view class="page-body">
+        <!-- ========= 身份卡（r20） ========= -->
+        <view class="card bg-card rounded-card-lg">
+          <view class="identity flex items-center">
+            <view class="identity__avatar rounded-full flex items-center justify-center shrink-0">
+              <text class="identity__initial">{{ avatarInitial(accountName || '家') }}</text>
+            </view>
+            <view class="identity__main flex flex-col ml-3 min-w-0 flex-1">
+              <text class="identity__name text-main font-bold truncate" :max-lines="1">
+                {{ accountName || (isOwner ? '所有者' : '家庭成员') }}
+              </text>
+              <view class="identity__badge rounded-pill self-start mt-1">
+                <text class="identity__badge-text">{{ roleBadgeText }}</text>
+              </view>
+            </view>
+          </view>
+          <view class="identity__divider" />
+          <view class="identity__row flex items-center">
+            <text class="identity__label text-secondary">{{ isOwner ? '手机号' : '加入时间' }}</text>
+            <view class="flex-1" />
+            <text class="identity__value text-main">{{ isOwner ? phoneText : joinedDateText }}</text>
+          </view>
+        </view>
+
+        <!-- ========= 账号设置 / 个人设置卡 ========= -->
+        <view class="group bg-card rounded-card mt-3">
+          <text class="group__title text-main font-bold">{{ isOwner ? '账号设置' : '个人设置' }}</text>
+          <view class="row" @click="openNameDialog">
+            <text class="row-title text-main">修改称呼</text>
+            <view class="flex-1" />
+            <view class="ml-1">
+              <AppIcon name="chevron-right" :size="16" color="muted" />
+            </view>
+          </view>
+          <template v-if="isOwner">
+            <view class="row-divider" />
+            <view class="row" @click="openPwdDialog">
+              <text class="row-title text-main">修改密码</text>
+              <view class="flex-1" />
+              <view class="ml-1">
+                <AppIcon name="chevron-right" :size="16" color="muted" />
+              </view>
+            </view>
+          </template>
+        </view>
+
+        <!-- ========= 家庭关系卡 ========= -->
+        <view class="group bg-card rounded-card mt-3">
+          <view v-if="isOwner" class="row" @click="goFamilyShare">
+            <text class="row-title text-main">家庭共享</text>
+            <view class="flex-1" />
+            <text class="row-value text-secondary">{{ familyValue }}</text>
+            <view class="ml-1">
+              <AppIcon name="chevron-right" :size="16" color="muted" />
+            </view>
+          </view>
+          <view v-else class="row">
+            <text class="row-title text-main">所属家庭</text>
+            <view class="flex-1" />
+            <text class="row-value text-secondary">{{ familyValue }}</text>
+          </view>
+        </view>
+
+        <!-- ========= 底部脚注 ========= -->
+        <text class="footnote text-secondary mt-3">
+          {{ isOwner ? '账号仅用于本家庭设备，不对外公开' : '你以家庭成员身份加入，无需注册账号' }}
+        </text>
+      </view>
+    </scroll-view>
+
+    <!-- ========= 弹框 31 · 修改密码（仅所有者） ========= -->
+    <view v-if="pwdDialog.visible" class="mask" @click="closePwdDialog">
+      <view class="dialog" @click.stop>
+        <text class="dialog__title text-main">修改密码</text>
+        <text class="dialog__subtitle text-secondary">验证旧密码后设置新密码</text>
+        <view class="dialog__fields">
+          <AppField
+            v-model="pwdDialog.old"
+            label="旧密码"
+            password
+            placeholder="请输入当前密码"
+            :error="pwdDialog.errors.old"
+            :disabled="pwdDialog.submitting"
+            :adjust-position="false"
+            @update:model-value="pwdDialog.errors.old = ''"
+          />
+          <AppField
+            v-model="pwdDialog.next"
+            label="新密码"
+            password
+            placeholder="请设置新密码"
+            :error="pwdDialog.errors.next"
+            :disabled="pwdDialog.submitting"
+            :adjust-position="false"
+            @update:model-value="pwdDialog.errors.next = ''"
+          >
+            <template #label-right>
+              <text class="dialog__rule">8–20 位，字母 + 数字</text>
+            </template>
+          </AppField>
+          <AppField
+            v-model="pwdDialog.confirm"
+            label="确认新密码"
+            password
+            placeholder="请再次输入新密码"
+            confirm-type="done"
+            :error="pwdDialog.errors.confirm"
+            :disabled="pwdDialog.submitting"
+            :adjust-position="false"
+            @update:model-value="pwdDialog.errors.confirm = ''"
+            @confirm="submitPwdDialog"
+          />
+        </view>
+        <view class="dialog__actions">
+          <AppButton
+            class="flex-1"
+            variant="secondary"
+            size="quick"
+            text="取消"
+            :disabled="pwdDialog.submitting"
+            @click="closePwdDialog"
+          />
+          <AppButton
+            class="flex-1 dialog__action-confirm"
+            size="quick"
+            :loading="pwdDialog.submitting"
+            :disabled="pwdDialog.submitting"
+            :text="pwdDialog.submitting ? '保存中…' : '保存'"
+            @click="submitPwdDialog"
+          />
+        </view>
+      </view>
+    </view>
+
+    <!-- ========= 弹框 32 · 修改称呼（owner / member 共用） ========= -->
+    <view v-if="nameDialog.visible" class="mask" @click="closeNameDialog">
+      <view class="dialog" @click.stop>
+        <text class="dialog__title text-main">修改称呼</text>
+        <text class="dialog__subtitle text-secondary">最多 12 个字，家人列表中会同步更新</text>
+        <view class="name-field">
+          <input
+            class="name-field__input"
+            :value="nameDialog.name"
+            :maxlength="12"
+            :adjust-position="false"
+            placeholder="输入称呼（最多 12 字）"
+            :placeholder-style="inputPlaceholderStyle"
+            :disabled="nameDialog.submitting"
+            @input="onNameDialogInput"
+          />
+          <view class="name-field__slot">
+            <text v-if="nameDialog.error" class="name-field__error">{{ nameDialog.error }}</text>
+          </view>
+        </view>
+        <view class="quick-names">
+          <view
+            v-for="qn in QUICK_NAMES"
+            :key="qn"
+            class="quick-capsule rounded-pill flex items-center justify-center"
+            :class="{ 'quick-capsule--active': nameDialog.name === qn }"
+            @click="pickQuickName(qn)"
+          >
+            <text
+              class="quick-capsule__text"
+              :class="{ 'quick-capsule__text--active': nameDialog.name === qn }"
+            >
+              {{ qn }}
+            </text>
+          </view>
+        </view>
+        <view class="dialog__actions">
+          <AppButton
+            class="flex-1"
+            variant="secondary"
+            size="quick"
+            text="取消"
+            :disabled="nameDialog.submitting"
+            @click="closeNameDialog"
+          />
+          <AppButton
+            class="flex-1 dialog__action-confirm"
+            size="quick"
+            :loading="nameDialog.submitting"
+            :disabled="nameDialog.submitting"
+            :text="nameDialog.submitting ? '保存中…' : '保存'"
+            @click="submitNameDialog"
+          />
+        </view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+.navbar {
+  @include nav-back-row;
+  padding-left: 20px;
+  padding-right: 20px;
+}
+
+.page-scroll {
+  flex: 1;
+}
+
+.page-body {
+  display: flex;
+  flex-direction: column;
+  padding-top: 8px;
+  padding-left: 20px;
+  padding-right: 20px;
+  @include pb-safe(24px);
+}
+
+.card {
+  @include card-base;
+  display: flex;
+  flex-direction: column;
+}
+
+.identity {
+  &__avatar {
+    width: 56px;
+    height: 56px;
+    background-color: $color-primary-soft;
+  }
+
+  &__initial {
+    font-family: $font-family-base;
+    font-size: 20px;
+    line-height: 26px;
+    font-weight: 600;
+    color: $color-primary-deep;
+  }
+
+  &__name {
+    font-family: $font-family-base;
+    font-size: 20px;
+    line-height: 26px;
+  }
+
+  &__badge {
+    height: 22px;
+    padding: 0 12px;
+    background-color: $color-primary-soft;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+  }
+
+  &__badge-text {
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 500;
+    color: $color-primary-deep;
+  }
+
+  &__divider {
+    height: 1px;
+    margin-top: 12px;
+    background-color: $color-divider;
+  }
+
+  &__row {
+    padding-top: 12px;
+  }
+
+  &__label {
+    font-family: $font-family-base;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  &__value {
+    font-family: $font-family-base;
+    font-size: 14px;
+    line-height: 20px;
+  }
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  box-shadow: $shadow-card;
+}
+
+.group__title {
+  padding: 14px 16px 2px;
+  font-family: $font-family-base;
+  font-size: 17px;
+  line-height: 24px;
+}
+
+.row {
+  @include list-row;
+}
+
+.row-divider {
+  @include list-divider;
+}
+
+.row-title {
+  font-family: $font-family-base;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 500;
+}
+
+.row-value {
+  font-family: $font-family-base;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.footnote {
+  font-family: $font-family-base;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.mask {
+  @include mask-overlay;
+}
+
+.dialog {
+  @include dialog-card(334px, 24px 20px 20px, 20px);
+
+  &__title {
+    font-family: $font-family-base;
+    font-size: 18px;
+    line-height: 24px;
+    font-weight: 700;
+    text-align: center;
+  }
+
+  &__subtitle {
+    margin-top: 6px;
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 18px;
+    text-align: center;
+  }
+
+  &__rule {
+    font-family: $font-family-base;
+    font-size: 10px;
+    line-height: 14px;
+    font-weight: 400;
+    color: $color-text-muted;
+  }
+
+  &__fields {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    margin-top: 16px;
+  }
+
+  &__actions {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    margin-top: 20px;
+  }
+
+  &__action-confirm {
+    margin-left: 10px;
+  }
+}
+
+.name-field {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  margin-top: 14px;
+
+  &__input {
+    @include field-input;
+  }
+
+  &__slot {
+    height: 20px;
+    margin-top: 4px;
+  }
+
+  &__error {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 16px;
+    color: $color-danger;
+  }
+}
+
+.quick-names {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.quick-capsule {
+  height: 34px;
+  padding: 0 16px;
+  margin: 4px;
+  background-color: $color-input-disabled;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+
+  &--active {
+    background-color: $color-primary-soft;
+    border: 1px solid $color-primary;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 500;
+    color: $color-text-primary;
+  }
+
+  &__text--active {
+    color: $color-primary-deep;
+    font-weight: 600;
+  }
+}
+</style>

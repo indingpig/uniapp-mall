@@ -157,9 +157,11 @@ export function createPeripheral(_deviceId: string) {
       chars.forEach(c => cb(BLE_SERVICE_UUID, c, 8));
       return Promise.resolve();
     },
-    observe: (_ref: MockCharRef, handlers: { onValue: (v: string) => void; onError: (e: { errMsg: string }) => void }) => {
+    observe: (_ref: MockCharRef, handlers: { onValue: (v: string) => void; onSuccess?: (() => void) | null; onError: (e: { errMsg: string }) => void }) => {
       statusHandler = handlers.onValue;
       void handlers.onError;
+      // 对齐真实插件语义: 订阅是异步的, 成功才回调 onSuccess（调用方等它再触发扫描）
+      setTimeout(() => handlers.onSuccess?.(), 150);
     },
     // 仅 DeviceInfo 有读语义: 假数据带局域网 IP, 采集页自动寻址流程可在浏览器走通
     read: (ref: MockCharRef) => new Promise<string>((resolve) => {

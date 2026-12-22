@@ -1,0 +1,465 @@
+<script setup lang="ts">
+/**
+ * 注册页（设计板 23 四态 / uni-app x 蒸汽模式 UCSS 版）
+ *
+ * 状态：默认 / 校验错误 / 手机号已注册 / 口令或白名单错误。
+ * - 字段规则：称呼非空 ≤12 字；手机号 11 位（自动清洗空格横线）；后台口令非空；
+ *   密码 8–20 位字母+数字；确认密码一致
+ * - 手机号已注册（PHONE_REGISTERED）：标在手机号字段，同时密码槽展示三档强度条
+ * - PHONE_REGISTERED 后点「去登录」把已填手机号带回登录页
+ * - 成功：写 LAST_LOGIN_PHONE → applyOwnerAuth → ensureKeepAliveSynced → reLaunch 首页
+ */
+import { computed, reactive, ref } from 'vue';
+import { authErrorOf, registerAccount } from '@/api/auth';
+import { CACHE_KEY } from '@/constants/cache';
+import { colors } from '@/constants/colors';
+import { applyOwnerAuth } from '@/utils/family';
+import { ensureKeepAliveSynced } from '@/utils/keepalive';
+import { storage } from '@/utils/storage';
+
+const PHONE_RE = /^1[3-9]\d{9}$/;
+
+const name = ref('');
+const phone = ref('');
+const setupCode = ref('');
+const password = ref('');
+const confirm = ref('');
+const errors = reactive<{ name?: string; phone?: string; setupCode?: string; password?: string; confirm?: string }>({});
+const formError = ref('');
+const submitting = ref(false);
+/** server 返回手机号已注册 → 密码槽展示强度条（规范 5.6） */
+const phoneTaken = ref(false);
+
+function cleanPhone(raw: string): string {
+  return String(raw ?? '').replace(/[\s-]/g, '');
+}
+
+function safeHideKeyboard() {
+  try {
+    uni.hideKeyboard();
+  }
+  catch { /* ignore */ }
+}
+
+onLoad((options) => {
+  const query = (options ?? {}) as { phone?: string };
+  if (query.phone)
+    phone.value = cleanPhone(query.phone);
+});
+
+onHide(() => {
+  safeHideKeyboard();
+});
+
+const STRENGTH_META = [
+  { label: '弱', line: colors.danger, ink: colors.dangerInk },
+  { label: '中', line: colors.amber, ink: colors.amberInk },
+  { label: '强', line: colors.primary, ink: colors.primaryDeep },
+] as const;
+
+const pwdScore = computed(() => {
+  const p = password.value;
+  if (!p)
+    return 0;
+  const hasLetter = /[a-z]/i.test(p);
+  const hasDigit = /\d/.test(p);
+  if (p.length >= 12 && hasLetter && hasDigit)
+    return 3;
+  if (p.length >= 8 && hasLetter && hasDigit)
+    return 2;
+  return 1;
+});
+
+const strength = computed(() => STRENGTH_META[pwdScore.value - 1] ?? null);
+
+function validate(): boolean {
+  errors.name = name.value.trim() ? '' : '请输入你的称呼';
+  errors.phone = PHONE_RE.test(cleanPhone(phone.value)) ? '' : '请输入正确的 11 位手机号';
+  errors.setupCode = setupCode.value ? '' : '请输入后台口令';
+  errors.password = password.value.length >= 8 && password.value.length <= 20 && /[a-z]/i.test(password.value) && /\d/.test(password.value)
+    ? ''
+    : '密码需 8–20 位，含字母和数字';
+  errors.confirm = !confirm.value ? '请再次输入密码' : (confirm.value === password.value ? '' : '两次输入的密码不一致');
+  return !errors.name && !errors.phone && !errors.setupCode && !errors.password && !errors.confirm;
+}
+
+function onEdit(field: 'name' | 'phone' | 'setupCode' | 'password' | 'confirm') {
+  errors[field] = '';
+  formError.value = '';
+  if (field === 'phone')
+    phoneTaken.value = false;
+}
+
+async function onSubmit() {
+  if (submitting.value)
+    return;
+  safeHideKeyboard();
+  formError.value = '';
+  if (!validate())
+    return;
+  submitting.value = true;
+  try {
+    const data = await registerAccount(name.value.trim(), cleanPhone(phone.value), password.value, setupCode.value);
+    storage.set(CACHE_KEY.LAST_LOGIN_PHONE, cleanPhone(phone.value));
+    applyOwnerAuth(data);
+    ensureKeepAliveSynced();
+    uni.showToast({ title: '注册成功', icon: 'success' });
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }
+  catch (err) {
+    const authErr = authErrorOf(err);
+    if (authErr.code === 'PHONE_REGISTERED') {
+      errors.phone = authErr.message || '该手机号已注册，请直接登录';
+      phoneTaken.value = true;
+    }
+    else if (authErr.code === 'PHONE_NOT_ALLOWED') {
+      errors.phone = authErr.message || '该手机号未在所有者白名单内';
+    }
+    else if (authErr.code === 'SETUP_CODE_INVALID') {
+      errors.setupCode = authErr.message || '后台口令不正确';
+    }
+    else {
+      formError.value = authErr.message || '网络异常，请稍后重试';
+    }
+  }
+  finally {
+    submitting.value = false;
+  }
+}
+
+function goBack() {
+  safeHideKeyboard();
+  if (getCurrentPages().length > 1) {
+    uni.navigateBack();
+  }
+  else {
+    uni.reLaunch({ url: '/pages/home/index' });
+  }
+}
+
+function goLogin() {
+  if (submitting.value)
+    return;
+  safeHideKeyboard();
+  const carried = cleanPhone(phone.value);
+  uni.redirectTo({ url: carried ? `/pages/login/index?phone=${encodeURIComponent(carried)}` : '/pages/login/index' });
+}
+</script>
+
+<template>
+  <view class="page">
+    <!-- 左上角返回键 -->
+    <view class="nav-back flex items-center justify-center" @click="goBack">
+      <AppIcon name="chevron-left" :size="24" color="ink" />
+    </view>
+
+    <scroll-view class="page-scroll">
+      <view class="page-body">
+        <view class="brand">
+          <view class="brand__halo">
+            <view class="brand__circle">
+              <AppIcon name="device" :size="24" color="primary" />
+            </view>
+          </view>
+          <text class="brand__name">宝宝监护器</text>
+        </view>
+
+        <view class="card">
+          <text class="card__title">开通所有者账号</text>
+          <text class="card__subtitle">需使用白名单手机号与服务器后台口令</text>
+
+          <view class="card__fields">
+            <AppField
+              v-model="name"
+              label="你的称呼"
+              :maxlength="12"
+              placeholder="家人如何称呼你"
+              :error="errors.name"
+              :disabled="submitting"
+              @update:model-value="onEdit('name')"
+            />
+            <AppField
+              v-model="phone"
+              label="手机号"
+              input-type="number"
+              :maxlength="15"
+              placeholder="请输入白名单手机号"
+              :error="errors.phone"
+              :disabled="submitting"
+              @update:model-value="onEdit('phone')"
+            />
+            <AppField
+              v-model="setupCode"
+              label="后台口令"
+              password
+              :maxlength="64"
+              placeholder="请输入后台口令"
+              :error="errors.setupCode"
+              :disabled="submitting"
+              @update:model-value="onEdit('setupCode')"
+            >
+              <template #label-right>
+                <text class="field-hint">由服务器管理员提供</text>
+              </template>
+            </AppField>
+            <AppField
+              v-model="password"
+              label="密码"
+              password
+              :maxlength="20"
+              placeholder="请设置密码"
+              :error="errors.password"
+              :disabled="submitting"
+              @update:model-value="onEdit('password')"
+            >
+              <template #label-right>
+                <text class="field-hint">8–20 位，字母 + 数字</text>
+              </template>
+              <template v-if="phoneTaken && strength && !errors.password" #aux>
+                <view class="strength">
+                  <view class="strength__bars">
+                    <view
+                      v-for="i in 3"
+                      :key="i"
+                      class="strength__seg"
+                      :class="{ 'strength__seg--gap': i > 1 }"
+                      :style="{ backgroundColor: i <= pwdScore ? strength.line : colors.divider }"
+                    />
+                  </view>
+                  <text class="strength__label" :style="{ color: strength.ink }">密码强度：{{ strength.label }}</text>
+                </view>
+              </template>
+            </AppField>
+            <AppField
+              v-model="confirm"
+              label="确认密码"
+              password
+              :maxlength="20"
+              placeholder="请再次输入密码"
+              :error="errors.confirm"
+              :disabled="submitting"
+              confirm-type="done"
+              @update:model-value="onEdit('confirm')"
+              @confirm="onSubmit"
+            />
+          </view>
+
+          <view v-if="formError" class="form-error">
+            <AppIcon name="error" :size="14" color="danger" />
+            <text class="form-error__text ml-2 flex-1">{{ formError }}</text>
+          </view>
+
+          <view class="card__submit">
+            <AppButton
+              size="cta"
+              :loading="submitting"
+              :disabled="submitting"
+              :text="submitting ? '注册中…' : '注册并登录'"
+              @click="onSubmit"
+            />
+          </view>
+
+          <view class="card__alt">
+            <text class="card__alt-text" :class="{ 'card__alt-text--muted': submitting }">已有账号？</text>
+            <text class="link link--alt ml-1" :class="{ 'link--muted': submitting }" @click="goLogin">去登录</text>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+</template>
+
+<style scoped lang="scss">
+.page {
+  @include page-layout;
+  position: relative;
+}
+
+.page-scroll {
+  flex: 1;
+}
+
+.page-body {
+  display: flex;
+  flex-direction: column;
+  @include pb-safe(28px);
+}
+
+.nav-back {
+  position: absolute;
+  top: calc(var(--status-bar-height) + 12px);
+  left: 16px;
+  z-index: 10;
+  width: 40px;
+  height: 40px;
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 21px;
+}
+
+.brand__halo {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  width: 62px;
+  height: 62px;
+  background-color: rgba($color-primary-soft, 0.45);
+  border-radius: 999px;
+}
+
+.brand__circle {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  background-color: $color-primary-soft;
+  border-radius: 999px;
+}
+
+.brand__name {
+  margin-top: 12px;
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 500;
+  color: $color-text-secondary;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  margin-top: 14px;
+  margin-left: 20px;
+  margin-right: 20px;
+  padding: 20px 24px;
+  background-color: $color-card;
+  border: 1px solid $color-border;
+  border-radius: 20px;
+}
+
+.card__title {
+  font-family: $font-family-base;
+  font-size: 22px;
+  line-height: 29px;
+  font-weight: 700;
+  color: $color-text-primary;
+}
+
+.card__subtitle {
+  margin-top: 8px;
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 18px;
+  color: $color-text-secondary;
+}
+
+.card__fields {
+  display: flex;
+  flex-direction: column;
+  margin-top: 18px;
+}
+
+.field-hint {
+  font-family: $font-family-base;
+  font-size: 10px;
+  line-height: 14px;
+  color: $color-text-muted;
+}
+
+.form-error {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background-color: $color-danger-soft;
+  border-radius: 8px;
+}
+
+.form-error__text {
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 17px;
+  color: $color-danger;
+}
+
+.card__submit {
+  margin-top: 10px;
+}
+
+.card__alt {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  margin-top: 20px;
+}
+
+.card__alt-text {
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 18px;
+  color: $color-text-secondary;
+
+  &--muted {
+    color: $color-text-muted;
+  }
+}
+
+.link {
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: $color-primary-deep;
+
+  &--muted {
+    color: $color-text-muted;
+  }
+
+  &--alt {
+    font-size: 13px;
+    font-weight: 600;
+  }
+}
+
+/* 密码强度条（3 段 62×3 间隙 4px + 右侧档位文字） */
+.strength {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+}
+
+.strength__bars {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+
+.strength__seg {
+  width: 62px;
+  height: 3px;
+  border-radius: 2px;
+
+  &--gap {
+    margin-left: 4px;
+  }
+}
+
+.strength__label {
+  font-family: $font-family-base;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+}
+</style>

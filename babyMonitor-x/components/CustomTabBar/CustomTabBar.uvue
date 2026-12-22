@@ -1,0 +1,264 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import type { IconName } from '@/constants/iconGlyphs';
+import type { MainTabKey } from '@/utils/mainTab';
+
+/**
+ * 常驻单实例底部导航（单页 Tab 容器壳专用，UCSS 版）
+ *
+ * UCSS 改造要点：
+ * - 拆掉 `.tab--active .tab__label` / `.tab__icon--*` 全部后代选择器，状态类直绑目标元素
+ * - 图标由双层 <image> 升级为双层 <AppIcon>（字体图标零 SVG data URI），保留交叉淡入与缩放弹跳
+ * - 保留「水滴伸展收尾」双边百分比 `left`/`right` 不对称过渡，并提供 `fallbackTransform`
+ *   开关，便于 Go/No-Go 真机评审时同屏对照 `left`/`right` 与 `transform` 降级方案
+ */
+
+defineOptions({
+  styleIsolation: 'app',
+});
+
+const props = withDefaults(defineProps<{
+  /** 当前激活的 Tab（由主壳单向驱动） */
+  modelValue: MainTabKey;
+  /** 降级动效开关：若目标机型不支持 left/right 双边不同 delay 过渡，可切换为 transform 平移 */
+  fallbackTransform?: boolean;
+}>(), {
+  fallbackTransform: false,
+});
+
+const emit = defineEmits<{
+  'update:modelValue': [key: MainTabKey];
+  'change': [key: MainTabKey];
+}>();
+
+interface TabItem {
+  key: MainTabKey;
+  label: string;
+  icon: IconName;
+}
+
+const TABS: readonly TabItem[] = [
+  { key: 'home', label: '首页', icon: 'home' },
+  { key: 'history', label: '历史', icon: 'clock' },
+  { key: 'stats', label: '统计', icon: 'bar-chart' },
+  { key: 'settings', label: '设置', icon: 'gear' },
+];
+
+const activeIndex = computed(() => Math.max(0, TABS.findIndex(t => t.key === props.modelValue)));
+
+/** 按压反馈：用 touch 事件记录而非 :active */
+const pressingKey = ref<MainTabKey | null>(null);
+
+/** 移动方向与跨格步数：驱动 left/right 的不对称过渡 */
+const moveDir = ref<'none' | 'left' | 'right'>('none');
+const moveStep = ref(1);
+
+watch(activeIndex, (next, prev) => {
+  if (prev === undefined || next === prev)
+    return;
+  moveDir.value = next > prev ? 'right' : 'left';
+  moveStep.value = Math.abs(next - prev);
+});
+
+const thumbStyle = computed<Record<string, string>>(() => {
+  const total = TABS.length;
+  const idx = activeIndex.value;
+
+  if (props.fallbackTransform) {
+    const width = `${100 / total}%`;
+    const transform = `translateX(${idx * 100}%)`;
+    const transition = moveDir.value === 'none'
+      ? 'none'
+      : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+    return { left: '0%', width, transform, transition };
+  }
+
+  // 第 i 格的严格坐标：left = i/N，right = (N-1-i)/N（相对内轨道，零 calc 误差）
+  const left = `${(idx / total) * 100}%`;
+  const right = `${((total - 1 - idx) / total) * 100}%`;
+
+  if (moveDir.value === 'none')
+    return { left, right, transition: 'none' };
+
+  // 跨 1 格尾部 45ms，跨 2~3 格 75ms：跨距越大拉带越明显
+  const tailDelay = moveStep.value >= 2 ? '75ms' : '45ms';
+  const head = '220ms cubic-bezier(0.22, 1, 0.36, 1) 0ms';
+  const tail = `280ms cubic-bezier(0.4, 0, 0.2, 1) ${tailDelay}`;
+
+  // 往右切：right 边先冲、left 边慢半拍吸拢；往左切相反
+  const transition = moveDir.value === 'right'
+    ? `right ${head}, left ${tail}`
+    : `left ${head}, right ${tail}`;
+
+  return { left, right, transition };
+});
+
+function onTap(key: MainTabKey) {
+  pressingKey.value = null;
+  if (key === props.modelValue)
+    return;
+  emit('update:modelValue', key);
+  emit('change', key);
+}
+</script>
+
+<template>
+  <view class="tab-bar fixed flex items-center bg-card">
+    <!-- 独立内轨道：与 4 个 flex-1 Tab 的可用宽度严格重合 -->
+    <view class="tab-bar__track">
+      <view class="tab-bar__thumb" :style="thumbStyle" />
+    </view>
+
+    <view
+      v-for="tab in TABS"
+      :key="tab.key"
+      class="tab flex-1 flex flex-col items-center justify-center"
+      :class="{ 'tab--pressing': pressingKey === tab.key }"
+      @touchstart="pressingKey = tab.key"
+      @touchend="pressingKey = null"
+      @touchcancel="pressingKey = null"
+      @click="onTap(tab.key)"
+    >
+      <!-- 双层叠放：灰标在下、白标在上，状态类直绑目标元素（零后代选择器） -->
+      <view class="tab__icon-wrap">
+        <view
+          class="tab__icon-layer tab__icon-layer--inactive"
+          :class="{ 'tab__icon-layer--inactive-hidden': modelValue === tab.key }"
+        >
+          <AppIcon :name="tab.icon" :size="18" color="disabled" />
+        </view>
+        <view
+          class="tab__icon-layer tab__icon-layer--active"
+          :class="{ 'tab__icon-layer--active-shown': modelValue === tab.key }"
+        >
+          <AppIcon :name="tab.icon" :size="18" color="white" />
+        </view>
+      </view>
+      <text
+        class="tab__label"
+        :class="{ 'tab__label--active': modelValue === tab.key }"
+      >{{ tab.label }}</text>
+    </view>
+  </view>
+</template>
+
+<style scoped lang="scss">
+.tab-bar {
+  left: 16px;
+  right: 16px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  height: 56px;
+  border-radius: 28px;
+  padding-left: 6px;
+  padding-right: 6px;
+  border: 1px solid $color-border-tab;
+  box-shadow: $shadow-tabbar;
+  /* 高于页面普通浮层（z-10/z-20），低于全屏遮罩弹框（AppModal z-200） */
+  z-index: 50;
+}
+
+.tab-bar__track {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 6px;
+  right: 6px;
+  pointer-events: none;
+}
+
+.tab-bar__thumb {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 22px;
+  background-color: $color-primary;
+  box-shadow: 0 4px 10px rgba(126, 162, 121, 0.35);
+}
+
+.tab {
+  position: relative;
+  height: 44px;
+  border-radius: 22px;
+  transition-property: transform;
+  transition-duration: 90ms;
+  transition-timing-function: ease;
+}
+
+.tab--pressing {
+  transform: scale(0.92);
+}
+
+.tab__icon-wrap {
+  position: relative;
+  width: 18px;
+  height: 18px;
+}
+
+.tab__icon-layer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 18px;
+  height: 18px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.tab__icon-layer--inactive {
+  opacity: 1;
+  transition-property: opacity;
+  transition-duration: 160ms;
+  transition-timing-function: ease;
+  transition-delay: 40ms;
+}
+
+.tab__icon-layer--inactive-hidden {
+  opacity: 0;
+  transition-property: opacity;
+  transition-duration: 180ms;
+  transition-timing-function: ease;
+  transition-delay: 50ms;
+}
+
+.tab__icon-layer--active {
+  opacity: 0;
+  transform: scale(0.86);
+  transition-property: opacity, transform;
+  transition-duration: 240ms;
+  transition-timing-function: cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+.tab__icon-layer--active-shown {
+  opacity: 1;
+  transform: scale(1);
+  transition-property: opacity, transform;
+  transition-duration: 260ms;
+  transition-timing-function: cubic-bezier(0.34, 1.4, 0.64, 1);
+  transition-delay: 50ms;
+}
+
+.tab__label {
+  margin-top: 2px;
+  font-family: $font-family-base;
+  font-size: 11px;
+  line-height: 14px;
+  color: $color-disabled;
+  transition-property: color;
+  transition-duration: 160ms;
+  transition-timing-function: ease;
+  transition-delay: 40ms;
+}
+
+.tab__label--active {
+  color: $color-white;
+  font-weight: 500;
+  transition-property: color;
+  transition-duration: 180ms;
+  transition-timing-function: ease;
+  transition-delay: 50ms;
+}
+</style>

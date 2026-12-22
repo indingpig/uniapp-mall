@@ -1,0 +1,35 @@
+# HBuilderX 构建产物与本地状态
+unpackage/
+.hbuilderx/
+.hbuilderv/
+_tmp_*
+
+# 依赖与系统文件
+node_modules/
+.DS_Store
+*.log
+
+# 本地环境变量（真实地址/凭据严禁入库，仅允许提交 *.example 模板）
+.env
+.env.*
+!.env.example
+!.env.development.example
+!.env.production.example
+!.env.staging.example
+*.local
+
+# 签名证书、描述文件与平台私密配置
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+*.pem
+*.key
+agconnect-services.json
+
+# 本地测试音频与调试导出
+*.wav
+*.pcm
+
+# UTS 插件本地编译 classpath（云端 Maven 依赖的本地 jar/aar 缓存，见 scripts/check-uts.mjs）
+.uts-compile-libs/

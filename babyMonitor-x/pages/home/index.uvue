@@ -1,0 +1,132 @@
+<script setup lang="ts">
+import type { MainTabKey } from '@/utils/mainTab';
+import { computed, ref, watch } from 'vue';
+import { useBackToBackground } from '@/hooks/useBackToBackground';
+import { checkBatteryWhitelistPrompt } from '@/hooks/useBatteryWhitelistPrompt';
+import { resolveAppModal } from '@/utils/appModal';
+import { resolveAppSheet } from '@/utils/appSheet';
+import { syncFamilyRole, useFamilyRole } from '@/utils/family';
+import {
+  getActiveMainTab,
+  onMainShellLoad,
+  resetMainTab,
+  switchMainTab,
+  useMainTab,
+} from '@/utils/mainTab';
+import HistoryTab from '@/views/tabs/HistoryTab.uvue';
+import HomeTab from '@/views/tabs/HomeTab.uvue';
+import SettingsTab from '@/views/tabs/SettingsTab.uvue';
+import StatsTab from '@/views/tabs/StatsTab.uvue';
+
+/**
+ * 单页 Tab 容器主壳（uni-app x 蒸汽模式完整版，Phase 4 全部 4 个主 Tab 已接入）
+ *
+ * 结构：
+ * - HomeTab 首屏挂载（常驻保活 WebSocket）；HistoryTab / StatsTab / SettingsTab 首访懒挂载；
+ * - CustomTabBar 唯一常驻实例（未登录态隐藏）；
+ * - AppModal / AppSheet 唯一挂载点，并在宿主 onHide 统一收口；
+ * - 统一承载 Android 返回退后台拦截（useBackToBackground）与电池优化白名单首次引导。
+ */
+defineOptions({ name: 'MainShell' });
+
+const { activeTab, visited } = useMainTab();
+const familyRole = useFamilyRole();
+
+const pageVisible = ref(true);
+const homeTabRef = ref<{ onAppResume?: () => void } | null>(null);
+
+const showTabBar = computed(() => familyRole.value !== 'none');
+
+/* ------------------------------------------------------------------ */
+/*  内容区面板切换（纯 display: flex/none 零位移动画，杜绝真机帧抖动；     */
+/*  视觉动效统一由底部 CustomTabBar 水滴滑块与图标交叉缩放承担）            */
+/* ------------------------------------------------------------------ */
+
+function panelClass(key: MainTabKey) {
+  return {
+    'tab-panel--active': activeTab.value === key,
+  };
+}
+
+function onTabChange(key: MainTabKey) {
+  switchMainTab(key);
+}
+
+// Android 硬件返回键：后台保活开启时退后台而非退出进程
+useBackToBackground();
+
+onLoad(() => {
+  onMainShellLoad();
+});
+
+onShow(() => {
+  pageVisible.value = true;
+  syncFamilyRole();
+  homeTabRef.value?.onAppResume?.();
+  checkBatteryWhitelistPrompt();
+});
+
+onHide(() => {
+  pageVisible.value = false;
+  resolveAppModal(false);
+  resolveAppSheet(-1);
+});
+
+watch(familyRole, (role, prev) => {
+  if (role === 'none' || role !== prev)
+    resetMainTab();
+});
+
+defineExpose({ getActiveMainTab });
+</script>
+
+<template>
+  <view class="shell">
+    <!-- 4 个主 Tab 面板：HomeTab 常驻；其余首访懒挂载 -->
+    <view class="tab-panel" :class="panelClass('home')">
+      <HomeTab ref="homeTabRef" :active="activeTab === 'home'" :page-visible="pageVisible" />
+    </view>
+    <view v-if="visited.history" class="tab-panel" :class="panelClass('history')">
+      <HistoryTab :active="activeTab === 'history'" :page-visible="pageVisible" />
+    </view>
+    <view v-if="visited.stats" class="tab-panel" :class="panelClass('stats')">
+      <StatsTab :active="activeTab === 'stats'" :page-visible="pageVisible" />
+    </view>
+    <view v-if="visited.settings" class="tab-panel" :class="panelClass('settings')">
+      <SettingsTab :active="activeTab === 'settings'" :page-visible="pageVisible" />
+    </view>
+
+    <!-- 唯一常驻底栏实例 -->
+    <CustomTabBar v-if="showTabBar" :model-value="activeTab" @change="onTabChange" />
+
+    <!-- 唯一全局弹层挂载点 -->
+    <AppModal />
+    <AppSheet />
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.shell {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background-color: $color-bg;
+}
+
+.tab-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  display: none;
+
+  &--active {
+    display: flex;
+    flex-direction: column;
+  }
+}
+</style>

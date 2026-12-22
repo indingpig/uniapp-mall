@@ -1,0 +1,923 @@
+<template>
+  <scroll-view class="page-scroll">
+    <view class="page">
+      <view class="panel">
+        <text class="panel-title">Phase 2 真机验收探针</text>
+        <text class="probe-line">仅用于开发真机验收：BLE 配网 / WAV 原生录制与保存 / LAN OTA 直推；LAN OTA 会真实刷写并重启测试设备，请确认供电稳定。</text>
+        <text class="probe-line">nativeWavRecAvailable={{ nativeWavRecAvailable ? '是' : '否' }}</text>
+      </view>
+
+      <!-- 1. BLE 配网 -->
+      <view class="panel">
+        <text class="panel-title">1. BLE 配网</text>
+        <view class="btn" @click="onBleScan">
+          <text class="btn-text">{{ scanning ? '扫描中...' : '扫描 BLE 设备' }}</text>
+        </view>
+        <view class="btn btn-ghost" @click="onBleStopScan">
+          <text class="btn-ghost-text">停止扫描</text>
+        </view>
+        <text class="probe-line">BLE 状态：{{ statusText }}</text>
+
+        <text v-if="devices.length === 0" class="probe-line">尚未发现设备，点击上方扫描</text>
+        <view
+          v-for="dev in devices"
+          :key="dev.deviceId"
+          class="row-item"
+          @click="onPickDevice(dev)"
+        >
+          <text class="row-title">{{ dev.name }}</text>
+          <text class="row-sub">{{ dev.deviceId }} · RSSI {{ dev.RSSI }}</text>
+        </view>
+
+        <view class="btn btn-ghost" @click="onBleReset">
+          <text class="btn-ghost-text">断开并重置 BLE</text>
+        </view>
+        <text class="probe-line">已连接：{{ connectedDevice ? connectedDevice.name : '未连接' }} ｜ 配对记录：{{ paired ? '有' : '无' }}</text>
+
+        <view class="btn btn-ghost" @click="onReadDeviceInfo">
+          <text class="btn-ghost-text">读取设备信息（DeviceInfo）</text>
+        </view>
+        <text v-if="bleDeviceInfo" class="probe-line">DeviceInfo：{{ bleDeviceInfo }}</text>
+
+        <text class="sub-title">WiFi 与服务器</text>
+        <view class="btn btn-ghost" @click="onWifiScan">
+          <text class="btn-ghost-text">{{ wifiScanning ? '设备扫描 WiFi 中...' : '让设备扫描周边 WiFi' }}</text>
+        </view>
+        <view
+          v-for="(ap, idx) in wifiList"
+          :key="idx"
+          class="row-item"
+          @click="onPickWifi(ap)"
+        >
+          <text class="row-title">{{ ap.ssid }}</text>
+          <text class="row-sub">RSSI {{ ap.rssi }} · auth {{ ap.auth }}</text>
+        </view>
+        <input v-model="wifiSsid" class="field" placeholder="WiFi SSID" />
+        <input v-model="wifiPass" class="field" placeholder="WiFi 密码" password />
+        <view class="btn btn-ghost" @click="toggleReuseWifi">
+          <text class="btn-ghost-text">沿用设备当前 WiFi：{{ reuseWifi ? '开' : '关' }}</text>
+        </view>
+        <input v-model="serverUrl" class="field" placeholder="服务器地址，如 ws://192.168.1.10:3001/ws" />
+        <input v-model="deviceToken" class="field" placeholder="设备令牌（DEVICE_TOKEN）" />
+        <view class="btn btn-ghost" @click="onFetchDeviceToken">
+          <text class="btn-ghost-text">{{ fetchingToken ? '读取设备令牌中...' : '从服务端刷新设备令牌' }}</text>
+        </view>
+        <view class="btn" @click="onPair">
+          <text class="btn-text">{{ pairing ? '配网中（最多约 45s）...' : '写入凭据并配网' }}</text>
+        </view>
+        <text v-if="bleMsg" class="probe-line">{{ bleMsg }}</text>
+        <text v-if="pairResult" class="probe-line">{{ pairResult }}</text>
+      </view>
+
+      <!-- 2. WAV 原生采集 -->
+      <view class="panel">
+        <text class="panel-title">2. 原生 WAV 录制与保存</text>
+        <text class="probe-line">采集 WS 状态：{{ wavState }}（0=未连接 / 1=连接中 / 2=已连接） ｜ 已落盘：{{ wavRecordedSec }}s</text>
+        <input v-model="collectUrl" class="field" placeholder="采集服务地址，如 http://192.168.1.50" />
+        <input v-model="wavFileName" class="field" placeholder="录音文件名，如 probe_001.wav" />
+        <view class="btn" @click="onWavConnect">
+          <text class="btn-text">{{ wavConnecting ? '连接中...' : '连接采集 WS' }}</text>
+        </view>
+        <view class="btn btn-ghost" @click="onWavDisconnect">
+          <text class="btn-ghost-text">断开采集 WS</text>
+        </view>
+        <view class="btn" @click="onWavStart">
+          <text class="btn-text">{{ wavRecording ? '录音中...' : '开始录音' }}</text>
+        </view>
+        <view class="btn" @click="onWavStop">
+          <text class="btn-text">{{ wavStopping ? '等待保存结果...' : '停止并保存' }}</text>
+        </view>
+        <view class="btn btn-ghost" @click="onSaveTone">
+          <text class="btn-ghost-text">生成并保存 0.5s 测试音（saveWavBase64）</text>
+        </view>
+        <text v-if="wavMsg" class="probe-line">{{ wavMsg }}</text>
+        <text v-if="wavResultText" class="probe-line">result：{{ wavResultText }}</text>
+        <text v-if="saveToneMsg" class="probe-line">{{ saveToneMsg }}</text>
+      </view>
+
+      <!-- 3. LAN OTA 直推 -->
+      <view class="panel">
+        <text class="panel-title">3. LAN 直推 OTA</text>
+        <input v-model="deviceIp" class="field" placeholder="设备局域网 IP，如 192.168.1.50" />
+        <view class="btn" @click="onOtaCheck">
+          <text class="btn-text">{{ otaChecking ? '读取并探测中...' : '读取设备/固件并探测 /ota/state' }}</text>
+        </view>
+        <text v-if="otaDeviceText" class="probe-line">{{ otaDeviceText }}</text>
+        <text v-if="manifestText" class="probe-line">{{ manifestText }}</text>
+        <text v-if="probeText" class="probe-line">{{ probeText }}</text>
+        <text v-if="otaProgress" class="probe-line">{{ otaProgress }}</text>
+        <view class="btn" @click="onOtaPush">
+          <text class="btn-text">{{ otaRunning ? 'OTA 进行中...' : '下载并直推固件（需确认）' }}</text>
+        </view>
+        <view class="btn btn-ghost" @click="onOtaCancel">
+          <text class="btn-ghost-text">{{ otaCancelling ? '正在取消...' : '取消 OTA' }}</text>
+        </view>
+        <text v-if="otaResult" class="probe-line">{{ otaResult }}</text>
+      </view>
+
+      <view class="panel">
+        <text class="panel-title">补充说明</text>
+        <text class="probe-line">保活开关、电池优化、通知权限与本地测试通知在首页「Phase 2 原生能力探针」区。</text>
+        <text class="probe-line">返回首页后按系统返回键，可验证保活开启时退后台而不是退出进程。</text>
+      </view>
+    </view>
+  </scroll-view>
+</template>
+
+<script setup lang="ts">
+import type { BLEDevice, WifiAp } from '@/hooks/useBLE';
+import type { FirmwareManifest, PushProgress } from '@/utils/firmwarePush';
+import { onUnmounted, ref } from 'vue';
+import { fetchDevice } from '@/api/baby';
+import { CACHE_KEY } from '@/constants/cache';
+import { useBLE } from '@/hooks/useBLE';
+import { SAMPLE_RATE, buildWav } from '@/utils/audioData';
+import {
+  abortLocalPush,
+  downloadFirmwareLocal,
+  ensureDeviceToken,
+  fetchFirmwareManifest,
+  probeDevice,
+  pushFirmwareToDevice,
+  waitForVersion,
+} from '@/utils/firmwarePush';
+import {
+  nativeClose,
+  nativeConnectWS,
+  nativeGetResult,
+  nativeGetState,
+  nativeProgress,
+  nativeStart,
+  nativeStop,
+  nativeWavRecAvailable,
+} from '@/utils/nativeWavRec';
+import { saveWavFile } from '@/utils/saveWav';
+import { isValidServerUrl, resolveServerUrl } from '@/utils/server';
+import { storage } from '@/utils/storage';
+
+let pageAlive = true;
+
+function errorMessage(e: unknown): string {
+  if (e instanceof Error)
+    return e.message || e.name;
+  return String(e);
+}
+
+function waitUntil(predicate: () => boolean, timeoutMs: number, intervalMs = 250): Promise<boolean> {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const tick = () => {
+      if (predicate()) {
+        resolve(true);
+        return;
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        resolve(false);
+        return;
+      }
+      setTimeout(tick, intervalMs);
+    };
+    tick();
+  });
+}
+
+/* ===================== BLE 配网 ===================== */
+
+const {
+  scanning,
+  devices,
+  connectedDevice,
+  statusText,
+  paired,
+  wifiList,
+  wifiScanning,
+  startScan,
+  stopScan,
+  close: closeBle,
+  connectDevice,
+  readDeviceInfo,
+  startWifiScan,
+  pair,
+} = useBLE();
+
+const bleMsg = ref('');
+const bleDeviceInfo = ref('');
+const connectingId = ref('');
+const pairing = ref(false);
+const fetchingToken = ref(false);
+const reuseWifi = ref(false);
+const wifiSsid = ref('');
+const wifiPass = ref('');
+const serverUrl = ref(resolveServerUrl() || '');
+const deviceToken = ref(storage.get<string>(CACHE_KEY.DEVICE_TOKEN) ?? '');
+const pairResult = ref('');
+
+async function onBleScan() {
+  if (scanning.value)
+    return;
+  if (connectingId.value !== '' || pairing.value) {
+    bleMsg.value = '连接或配网进行中，请等待当前操作结束';
+    return;
+  }
+  bleMsg.value = '';
+  try {
+    await startScan();
+  }
+  catch (e) {
+    bleMsg.value = `扫描异常：${errorMessage(e)}`;
+  }
+}
+
+function onBleStopScan() {
+  stopScan();
+}
+
+function onBleReset() {
+  if (pairing.value || connectingId.value !== '') {
+    bleMsg.value = '连接或配网进行中，请等待本次结果';
+    return;
+  }
+  closeBle();
+  devices.value = [];
+  wifiList.value = [];
+  bleDeviceInfo.value = '';
+  pairResult.value = '';
+  bleMsg.value = '已断开并重置 BLE';
+}
+
+async function onPickDevice(dev: BLEDevice) {
+  if (connectingId.value !== '' || pairing.value)
+    return;
+  if (connectedDevice.value) {
+    bleMsg.value = '当前已有连接，请先点「断开并重置 BLE」';
+    return;
+  }
+  connectingId.value = dev.deviceId;
+  bleDeviceInfo.value = '';
+  bleMsg.value = `正在连接 ${dev.name}...`;
+  try {
+    await connectDevice(dev);
+    if (!pageAlive)
+      return;
+    bleMsg.value = `已连接 ${dev.name}`;
+    try {
+      const info = await readDeviceInfo();
+      if (!pageAlive)
+        return;
+      bleDeviceInfo.value = JSON.stringify(info);
+    }
+    catch (e) {
+      if (!pageAlive)
+        return;
+      bleDeviceInfo.value = `读取 DeviceInfo 失败：${errorMessage(e)}`;
+    }
+  }
+  catch (e) {
+    if (!pageAlive)
+      return;
+    bleMsg.value = `连接失败：${errorMessage(e)}`;
+  }
+  finally {
+    connectingId.value = '';
+  }
+}
+
+async function onReadDeviceInfo() {
+  if (!connectedDevice.value) {
+    bleMsg.value = '请先连接 BLE 设备';
+    return;
+  }
+  try {
+    const info = await readDeviceInfo();
+    if (!pageAlive)
+      return;
+    bleDeviceInfo.value = JSON.stringify(info);
+    bleMsg.value = 'DeviceInfo 读取成功';
+  }
+  catch (e) {
+    if (!pageAlive)
+      return;
+    bleDeviceInfo.value = `读取 DeviceInfo 失败：${errorMessage(e)}`;
+  }
+}
+
+async function onWifiScan() {
+  if (!connectedDevice.value) {
+    bleMsg.value = '请先连接 BLE 设备';
+    return;
+  }
+  try {
+    await startWifiScan();
+  }
+  catch (e) {
+    if (!pageAlive)
+      return;
+    bleMsg.value = `设备扫描 WiFi 失败：${errorMessage(e)}`;
+  }
+}
+
+function onPickWifi(ap: WifiAp) {
+  wifiSsid.value = ap.ssid;
+}
+
+function toggleReuseWifi() {
+  reuseWifi.value = !reuseWifi.value;
+}
+
+async function onFetchDeviceToken() {
+  if (fetchingToken.value)
+    return;
+  fetchingToken.value = true;
+  try {
+    const token = await ensureDeviceToken(true);
+    if (!pageAlive)
+      return;
+    if (token) {
+      deviceToken.value = token;
+      bleMsg.value = '已从服务端读取设备令牌';
+    }
+    else {
+      bleMsg.value = '未取到设备令牌（需 owner 登录且服务端已配置）';
+    }
+  }
+  catch (e) {
+    if (!pageAlive)
+      return;
+    bleMsg.value = `读取设备令牌失败：${errorMessage(e)}`;
+  }
+  finally {
+    fetchingToken.value = false;
+  }
+}
+
+async function onPair() {
+  if (pairing.value)
+    return;
+  if (!connectedDevice.value) {
+    bleMsg.value = '请先连接 BLE 设备';
+    return;
+  }
+  const server = serverUrl.value.trim();
+  if (!server) {
+    bleMsg.value = '请填写服务器地址';
+    return;
+  }
+  if (!isValidServerUrl(server)) {
+    bleMsg.value = '服务器地址需以 ws:// 或 wss:// 开头';
+    return;
+  }
+  if (!reuseWifi.value && !wifiSsid.value) {
+    bleMsg.value = '请填写 WiFi SSID，或开启「沿用设备当前 WiFi」';
+    return;
+  }
+  if (!reuseWifi.value && !wifiPass.value) {
+    bleMsg.value = '请填写 WiFi 密码（暂不支持开放网络）';
+    return;
+  }
+  pairing.value = true;
+  pairResult.value = '';
+  bleMsg.value = reuseWifi.value ? '正在更新服务器配置...' : '正在配网（等待设备回连，最多约 45s）...';
+  try {
+    const token = deviceToken.value.trim();
+    if (token)
+      storage.set(CACHE_KEY.DEVICE_TOKEN, token);
+    const result = await pair(wifiSsid.value, wifiPass.value, server, token, { reuseWifi: reuseWifi.value });
+    if (!pageAlive)
+      return;
+    pairResult.value = result.success ? '配对成功' : `配对失败：${result.message}`;
+    if (result.success)
+      wifiPass.value = '';
+  }
+  catch (e) {
+    if (!pageAlive)
+      return;
+    pairResult.value = `配对异常：${errorMessage(e)}`;
+  }
+  finally {
+    pairing.value = false;
+  }
+}
+
+/* ===================== WAV 原生录制 ===================== */
+
+const collectUrl = ref(storage.get<string>(CACHE_KEY.COLLECT_BASE_URL) ?? '');
+const wavFileName = ref(`probe_${Date.now()}.wav`);
+const wavState = ref(nativeGetState());
+const wavMsg = ref(nativeWavRecAvailable ? '' : '当前平台不支持原生采集录制（仅 Android）');
+const wavResultText = ref('');
+const wavConnecting = ref(false);
+const wavRecording = ref(false);
+const wavStopping = ref(false);
+const wavRecordedSec = ref(0);
+const saveToneMsg = ref('');
+let wavStateTimer: ReturnType<typeof setInterval> | null = null;
+let wavProgressTimer: ReturnType<typeof setInterval> | null = null;
+
+function normalizeWavName(raw: string): string {
+  const base = raw.trim().replace(/[\\/]/g, '_');
+  if (base === '')
+    return '';
+  return /\.wav$/i.test(base) ? base : `${base}.wav`;
+}
+
+function collectWsUrl(): string {
+  let url = collectUrl.value.trim().replace(/\/+$/, '');
+  if (url === '')
+    return '';
+  if (!/^(https?|wss?):\/\//i.test(url))
+    url = `http://${url}`;
+  url = url.replace(/\/ws\/?$/i, '');
+  return `${url.replace(/^http/i, 'ws')}/ws`;
+}
+
+function clearWavProgressTimer() {
+  if (wavProgressTimer != null) {
+    clearInterval(wavProgressTimer);
+    wavProgressTimer = null;
+  }
+}
+
+function applyWavResult(result: ReturnType<typeof nativeGetResult>) {
+  if (result == null)
+    return;
+  wavResultText.value = JSON.stringify(result);
+  if (result.ok) {
+    const secs = (result.samples / SAMPLE_RATE).toFixed(1);
+    wavMsg.value = `保存成功：${result.path}（${result.bytes}B，${secs}s，lost=${result.lost}）`;
+  }
+  else {
+    wavMsg.value = `保存未完成：${result.reason}`;
+  }
+}
+
+async function onWavConnect() {
+  if (!nativeWavRecAvailable) {
+    wavMsg.value = '当前平台不支持原生采集录制（仅 Android）';
+    return;
+  }
+  if (wavConnecting.value || wavRecording.value || wavStopping.value)
+    return;
+  const url = collectWsUrl();
+  if (!url) {
+    wavMsg.value = '请填写采集服务地址';
+    return;
+  }
+  wavConnecting.value = true;
+  wavResultText.value = '';
+  wavMsg.value = `正在连接 ${url} ...`;
+  try {
+    storage.set(CACHE_KEY.COLLECT_BASE_URL, collectUrl.value.trim());
+    nativeConnectWS(url);
+    const ok = await waitUntil(() => nativeGetState() === 2, 8000, 250);
+    if (!pageAlive)
+      return;
+    wavState.value = nativeGetState();
+    if (ok) {
+      wavMsg.value = `采集 WS 已连接：${url}`;
+    }
+    else {
+      nativeClose();
+      wavState.value = nativeGetState();
+      wavMsg.value = `采集 WS 连接失败（state=${wavState.value}）`;
+    }
+  }
+  catch (e) {
+    if (!pageAlive)
+      return;
+    wavMsg.value = `连接采集 WS 失败：${errorMessage(e)}`;
+  }
+  finally {
+    wavConnecting.value = false;
+  }
+}
+
+function onWavDisconnect() {
+  if (wavRecording.value || wavStopping.value) {
+    wavMsg.value = '录音进行中，请先点「停止并保存」';
+    return;
+  }
+  nativeClose();
+  wavState.value = nativeGetState();
+  clearWavProgressTimer();
+  wavMsg.value = '已断开采集 WS';
+}
+
+function onWavStart() {
+  if (!nativeWavRecAvailable) {
+    wavMsg.value = '当前平台不支持原生采集录制（仅 Android）';
+    return;
+  }
+  if (wavRecording.value || wavStopping.value)
+    return;
+  if (nativeGetState() !== 2) {
+    wavMsg.value = '请先连接采集 WS';
+    return;
+  }
+  const name = normalizeWavName(wavFileName.value);
+  if (!name) {
+    wavMsg.value = '请填写录音文件名';
+    return;
+  }
+  wavFileName.value = name;
+  wavResultText.value = '';
+  if (!nativeStart(name)) {
+    wavMsg.value = 'nativeStart 失败（连接已断开或已有录音在跑）';
+    return;
+  }
+  wavRecording.value = true;
+  wavRecordedSec.value = 0;
+  wavMsg.value = `录音中：${name}（按「停止并保存」结束）`;
+  clearWavProgressTimer();
+  wavProgressTimer = setInterval(() => {
+    wavRecordedSec.value = Math.floor(nativeProgress() / SAMPLE_RATE);
+  }, 200);
+}
+
+async function onWavStop() {
+  if (!wavRecording.value || wavStopping.value)
+    return;
+  wavStopping.value = true;
+  clearWavProgressTimer();
+  wavMsg.value = '已发送停止，等待设备 done 回执...';
+  try {
+    const sent = nativeStop();
+    wavState.value = nativeGetState();
+    if (!sent) {
+      const existing = nativeGetResult();
+      wavRecording.value = false;
+      if (existing != null) {
+        wavRecordedSec.value = Math.floor(nativeProgress() / SAMPLE_RATE);
+        applyWavResult(existing);
+      }
+      else {
+        wavMsg.value = '停止失败：采集 WS 已断开且无保存结果';
+      }
+      return;
+    }
+    const got = await waitUntil(() => nativeGetResult() != null, 12000, 200);
+    if (!pageAlive)
+      return;
+    const result = nativeGetResult();
+    wavRecording.value = false;
+    wavState.value = nativeGetState();
+    if (!got || result == null) {
+      wavMsg.value = '等待保存结果超时（插件 8s 兜底未返回）';
+      return;
+    }
+    wavRecordedSec.value = Math.floor(nativeProgress() / SAMPLE_RATE);
+    applyWavResult(result);
+  }
+  catch (e) {
+    if (!pageAlive)
+      return;
+    wavRecording.value = false;
+    wavMsg.value = `停止录音失败：${errorMessage(e)}`;
+  }
+  finally {
+    wavStopping.value = false;
+  }
+}
+
+function onSaveTone() {
+  const samples = new Int16Array(Math.floor(SAMPLE_RATE / 2));
+  for (let i = 0; i < samples.length; i++)
+    samples[i] = Math.round(Math.sin(2 * Math.PI * 440 * i / SAMPLE_RATE) * 6000);
+  const name = `probe_tone_${Date.now()}.wav`;
+  saveToneMsg.value = `保存中：${name}`;
+  saveWavFile(buildWav(samples), name, {
+    onSaved: (where) => {
+      saveToneMsg.value = `保存成功：${where}`;
+    },
+    onError: (msg) => {
+      saveToneMsg.value = `保存失败：${msg}`;
+    },
+  });
+}
+
+/* ===================== LAN OTA 直推 ===================== */
+
+const deviceIp = ref('');
+const otaChecking = ref(false);
+const otaDeviceText = ref('');
+const manifestText = ref('');
+const probeText = ref('');
+const otaProgress = ref('');
+const otaResult = ref('');
+const otaRunning = ref(false);
+const otaCancelling = ref(false);
+let otaManifest: FirmwareManifest | null = null;
+let otaCancelRequested = false;
+let otaProbeOk = false;
+let otaCheckedIp = '';
+
+function normalizeHost(raw: string): string {
+  return raw.trim()
+    .replace(/^(https?|wss?):\/\//i, '')
+    .replace(/\/.*$/, '');
+}
+
+async function onOtaCheck() {
+  if (otaRunning.value || otaChecking.value)
+    return;
+  otaChecking.value = true;
+  otaResult.value = '';
+  otaManifest = null;
+  otaProbeOk = false;
+  otaCheckedIp = '';
+  probeText.value = '读取中...';
+  try {
+    const device = await fetchDevice();
+    if (!pageAlive)
+      return;
+    otaDeviceText.value = `设备：${device.name} ｜ 在线：${device.isOnline ? '是' : '否'} ｜ 当前版本：${device.fwVersion || '(未上报)'} ｜ 服务器 IP：${device.ip || '(无)'}`;
+    if (device.ip)
+      deviceIp.value = device.ip;
+
+    const manifest = await fetchFirmwareManifest();
+    if (!pageAlive)
+      return;
+    otaManifest = manifest;
+    if (!manifest) {
+      manifestText.value = '固件清单读取失败（需 owner 登录，或 server 未配置固件）';
+      probeText.value = '';
+      return;
+    }
+    manifestText.value = `目标固件：${manifest.version} ｜ ${manifest.size}B ｜ sha256 ${manifest.sha256.slice(0, 12)}…`;
+
+    const ip = normalizeHost(deviceIp.value);
+    if (!ip) {
+      probeText.value = '设备 IP 为空，请填写后重试';
+      return;
+    }
+    const token = await ensureDeviceToken();
+    if (!pageAlive)
+      return;
+    if (!token) {
+      probeText.value = '无法获取设备令牌（需 owner 登录且 server 已配置）';
+      return;
+    }
+    let probe = await probeDevice(ip, token);
+    if (!pageAlive)
+      return;
+    if (probe === 'unauthorized') {
+      const fresh = await ensureDeviceToken(true);
+      if (!pageAlive)
+        return;
+      if (fresh)
+        probe = await probeDevice(ip, fresh);
+    }
+    otaProbeOk = probe === 'ok';
+    otaCheckedIp = ip;
+    probeText.value = `设备 LAN 探测：${probe}（${ip}）${otaProbeOk ? '，可执行下方直推' : '，直推前置未通过'}`;
+  }
+  catch (e) {
+    if (!pageAlive)
+      return;
+    probeText.value = `读取/探测失败：${errorMessage(e)}`;
+  }
+  finally {
+    otaChecking.value = false;
+  }
+}
+
+function onOtaProgress(progress: PushProgress) {
+  if (!pageAlive)
+    return;
+  const phaseName = progress.phase === 'download' ? '下载' : progress.phase === 'push' ? '推送' : '校验';
+  const percent = progress.total > 0 ? Math.floor(progress.done * 100 / progress.total) : 0;
+  otaProgress.value = `${phaseName} ${percent}% · ${progress.done}/${progress.total} B · ${progress.bytesPerSec} B/s`;
+}
+
+async function runOta(ip: string, manifest: FirmwareManifest) {
+  if (otaRunning.value)
+    return;
+  otaProbeOk = false;
+  otaRunning.value = true;
+  otaCancelling.value = false;
+  otaCancelRequested = false;
+  otaResult.value = '';
+  otaProgress.value = '准备下载...';
+  const isCancelled = () => !pageAlive || otaCancelRequested;
+  try {
+    let image: ArrayBuffer;
+    try {
+      image = await downloadFirmwareLocal(manifest, onOtaProgress, isCancelled);
+    }
+    catch (e) {
+      if (!pageAlive)
+        return;
+      otaResult.value = isCancelled() ? '已取消（下载阶段）' : `下载失败：${errorMessage(e)}`;
+      return;
+    }
+    if (!pageAlive)
+      return;
+    if (isCancelled()) {
+      otaResult.value = '已取消（下载完成但未开始刷写）';
+      return;
+    }
+
+    const pushed = await pushFirmwareToDevice(ip, manifest, image, onOtaProgress, isCancelled);
+    if (!pageAlive)
+      return;
+    if (!pushed.ok) {
+      otaResult.value = pushed.error === 'cancelled'
+        ? '已取消（已通知设备 abort）'
+        : `推送失败：${pushed.error || 'unknown'}`;
+      return;
+    }
+
+    otaProgress.value = '推送完成，等待设备重启并回连上报新版本...';
+    const ok = await waitForVersion(manifest.version, async () => {
+      const device = await fetchDevice();
+      return device.fwVersion || '';
+    }, 180_000, isCancelled);
+    if (!pageAlive)
+      return;
+    if (isCancelled())
+      otaResult.value = '已取消（设备可能已完成刷写，请重新读取版本确认）';
+    else if (ok)
+      otaResult.value = `升级完成：设备已上报版本 ${manifest.version}`;
+    else
+      otaResult.value = `推送完成，但 ${manifest.version} 未在等待窗口内回连`;
+  }
+  catch (e) {
+    if (!pageAlive)
+      return;
+    otaResult.value = `OTA 异常：${errorMessage(e)}`;
+  }
+  finally {
+    if (pageAlive) {
+      otaRunning.value = false;
+      otaCancelling.value = false;
+    }
+  }
+}
+
+function onOtaPush() {
+  if (otaRunning.value || otaChecking.value)
+    return;
+  const ip = normalizeHost(deviceIp.value);
+  if (!ip) {
+    otaResult.value = '请先填写设备 IP';
+    return;
+  }
+  const manifest = otaManifest;
+  if (!manifest || !otaProbeOk || otaCheckedIp !== ip) {
+    otaResult.value = '请先用当前设备 IP 完成「读取设备/固件并探测」，且探测结果为 ok';
+    return;
+  }
+  uni.showModal({
+    title: '确认 LAN 直推固件？',
+    content: `目标 ${manifest.version}（${manifest.size}B）将写入 ${ip} 并重启设备；仅可在测试设备上执行，请确保供电稳定。`,
+    confirmText: '开始刷写',
+    cancelText: '取消',
+    success: (res) => {
+      if (res.confirm)
+        void runOta(ip, manifest);
+    },
+  });
+}
+
+function onOtaCancel() {
+  if (!otaRunning.value) {
+    otaResult.value = '当前没有进行中的 OTA';
+    return;
+  }
+  otaCancelRequested = true;
+  otaCancelling.value = true;
+  otaResult.value = '正在取消：下载会在当前分段结束后停止，推送阶段会补发 /ota/abort...';
+}
+
+/* ===================== 生命周期 ===================== */
+
+onReady(() => {
+  if (!nativeWavRecAvailable)
+    return;
+  wavStateTimer = setInterval(() => {
+    wavState.value = nativeGetState();
+  }, 500);
+});
+
+onUnmounted(() => {
+  pageAlive = false;
+  if (wavStateTimer != null) {
+    clearInterval(wavStateTimer);
+    wavStateTimer = null;
+  }
+  clearWavProgressTimer();
+  if (nativeWavRecAvailable)
+    nativeClose();
+  if (otaRunning.value) {
+    otaCancelRequested = true;
+    void abortLocalPush(normalizeHost(deviceIp.value));
+  }
+});
+</script>
+
+<style lang="scss">
+@use '@/styles/probe.scss';
+
+.page-scroll {
+  flex: 1;
+  background-color: $uni-bg-color-grey;
+}
+
+.page {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel {
+  @include probe.probe-panel;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-title {
+  color: $uni-color-primary;
+  font-size: 16px;
+  font-family: sans-serif;
+  font-weight: bold;
+  margin-bottom: 6px;
+}
+
+.sub-title {
+  color: $uni-text-color;
+  font-size: 14px;
+  font-family: sans-serif;
+  font-weight: bold;
+  margin-top: 8px;
+  margin-bottom: 4px;
+}
+
+.probe-line {
+  color: $uni-text-color;
+  font-size: 13px;
+  font-family: sans-serif;
+  margin-bottom: 4px;
+}
+
+.field {
+  height: 40px;
+  border: 1px solid $uni-border-color;
+  border-radius: 8px;
+  padding-left: 10px;
+  padding-right: 10px;
+  margin-bottom: 8px;
+  font-size: 14px;
+  color: $uni-text-color;
+}
+
+.btn {
+  height: 40px;
+  background-color: $uni-color-primary;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.btn-ghost {
+  background-color: $uni-bg-color-hover;
+}
+
+.btn-text {
+  color: #ffffff;
+  font-size: 14px;
+  font-family: sans-serif;
+  font-weight: bold;
+}
+
+.btn-ghost-text {
+  color: $uni-text-color;
+  font-size: 14px;
+  font-family: sans-serif;
+  font-weight: bold;
+}
+
+.row-item {
+  padding: 8px;
+  border: 1px solid $uni-border-color;
+  border-radius: 6px;
+  margin-bottom: 6px;
+  background-color: $uni-bg-color-grey;
+  display: flex;
+  flex-direction: column;
+}
+
+.row-title {
+  color: $uni-text-color;
+  font-size: 14px;
+  font-family: sans-serif;
+  font-weight: bold;
+}
+
+.row-sub {
+  color: $uni-text-color-grey;
+  font-size: 12px;
+  font-family: sans-serif;
+}
+</style>

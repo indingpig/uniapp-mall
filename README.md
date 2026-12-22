@@ -40,10 +40,12 @@ babycryMonitor/
 │       ├── routes/                  # REST：baby / history / stats / family
 │       ├── services/
 │       │   ├── detector.js          # 状态机（RMS 滑动窗口 + 设备端 EI 推理标签）
-│       │   ├── simulator.js         # 内置状态模拟器（无硬件时联调用）
+│       │   ├── statusRecorder.js    # 状态段落库（边界封口：离线/重启/跨午夜/调试隔离）
+│       │   ├── segmentStats.js      # 状态段 → 历史/统计口径（时长/次数/分布，纯函数）
+│       │   ├── debugEngine.js       # Web 调试台编排（默认不污染真实历史库）
 │       │   ├── familyStore.js       # 家庭共享存储（成员/邀请/角色鉴权，持久化 data/family.json）
 │       │   ├── notify.js            # ntfy 兜底推送（哭声/失联告警，配置见 .env.example）
-│       │   └── dataStore.js         # 历史数据存储
+│       │   └── dataStore.js         # 历史数据存储（samples 采样 + status_segments 状态段）
 │       └── ws/handler.js            # WebSocket 广播与 ESP32 上报处理
 │
 ├── arduino/                         # 硬件固件（ESP32-S3，PlatformIO）
@@ -70,7 +72,9 @@ pnpm run dev       # node --watch 开发运行
 
 - 端口：`PORT` 环境变量（代码默认 8080，`.env` 当前设 3001）
 - 健康检查：`GET /api/health`；WebSocket：`ws://localhost:3001/ws`
-- 无硬件联调：默认开启内置模拟器；`NO_SIMULATOR=true pnpm run dev` 可关闭
+- 无硬件联调：`node scripts/fake-device.mjs`（模拟真实设备帧，走正常入库链路）；
+  或开 `DEBUG_MODE=true` + `DEBUG_KEY` 后用 Web 调试台 `http://localhost:3001/debug`（默认不写真实历史库）
+- 服务端**已无内置模拟器**：库里只有真实设备数据，空库即真未配对
 
 ### 移动端 (uniapp)
 
@@ -115,7 +119,7 @@ ws://localhost:3001/ws?ftoken=<令牌>   # App 订阅端（家庭成员，携带
 | `inference` | ESP32 → 服务端 | Edge Impulse 端侧推理结果（如 `label: 'babycry'`），服务端转发广播给 App |
 | `volume` | 服务端 → App | 音量广播（附带当时状态） |
 | `statusChange` | 服务端 → App | 状态机切换事件 |
-| `listenState` | 服务端 → App | 监听状态回执（设备端推理已常开、恒为 true；音频流播放待接入） |
+| `listenState` | 服务端 → App | 监听状态回执（设备端推理已常开、恒为 true；远程音频流播放已砍 2026-12-04，见 todo-产品「明确不做」） |
 | `familyChanged` | 服务端 → App | 家庭成员变动广播（加入/移除/解散） |
 | `cmd` | 服务端 → ESP32 | 下行指令（`listen_on/off` 已随推理常开置空、保留协议；member 角色下发会被拒并回 `error`） |
 | `error` | 服务端 → App | 越权等业务错误提示 |
@@ -202,4 +206,6 @@ REST 接口：`/api/baby/status` `/api/baby/volume` `/api/baby/device`、`/api/h
 
 ## 📄 许可
 
-MIT License
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)：MIT 风格的宽松许可，但对 Anthropic, PBC 及其关联方（含其爬虫、训练/评估流水线与产品）明确排除授权，并保留文本与数据挖掘权，详见 [LICENSE](LICENSE) 第 2 条。
+
+> 说明：MITNC-1.0 属于 source-available（源码可见）许可，并非 OSI 开源或 FSF 自由软件。项目内第三方代码、依赖及上游文件（如 Edge Impulse 示例、`uni_modules` 插件等）仍遵循其各自原始许可，不得移除或替换其版权与许可声明。

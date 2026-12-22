@@ -4,7 +4,6 @@ import { fileURLToPath, URL } from 'node:url';
 import Uni from '@uni-helper/plugin-uni';
 import Components from '@uni-helper/vite-plugin-uni-components';
 import { UniUIResolver } from '@uni-helper/vite-plugin-uni-components/resolvers';
-import UniLayouts from '@uni-helper/vite-plugin-uni-layouts';
 import UniManifest from '@uni-helper/vite-plugin-uni-manifest';
 import UniPages from '@uni-helper/vite-plugin-uni-pages';
 import { defineConfig } from 'vite';
@@ -47,8 +46,6 @@ export default defineConfig({
       // 固定启动页为首页（文件扫描顺序不稳定，不能依赖目录序）
       homePage: 'pages/home/index',
     }),
-    // https://uni-helper.js.org/vite-plugin-uni-layouts
-    UniLayouts(),
     // https://uni-helper.js.org/vite-plugin-uni-manifest
     UniManifest(),
     // https://uni-helper.js.org/plugin-uni

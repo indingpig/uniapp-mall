@@ -1,0 +1,84 @@
+<script setup lang="ts">
+import { isKeepAliveEnabled, moveTaskToBack, setKeepAliveForeground, startKeepAlive, syncKeepAliveConfig } from '@/utils/keepalive';
+import { syncHmsPushToken } from '@/utils/hmsPush';
+import { setAppForeground } from '@/utils/notify';
+import { hasLocalPairing } from '@/utils/storage';
+
+// #ifdef APP-ANDROID || APP-HARMONY
+let firstBackTime = 0;
+// #endif
+
+onLaunch(() => {
+  console.warn('App Launch');
+  // 冷启先把前台态同步给原生壳：防止壳 WS 的 init(status='crying') 补响抢在 onShow 之前到达
+  setKeepAliveForeground(true);
+  // 后台保活（Android 前台服务）：开关打开且已配对时随启动拉起
+  if (isKeepAliveEnabled() && hasLocalPairing())
+    startKeepAlive();
+  // HMS 离线推送 Token 冷启同步（幂等；非华为机/未登录静默跳过）
+  syncHmsPushToken();
+});
+
+// 前后台标记：哭声通知只在后台发（前台由页面内铃声/状态卡承担提醒）
+onAppShow(() => {
+  setAppForeground(true);
+  setKeepAliveForeground(true);
+});
+
+onAppHide(() => {
+  setAppForeground(false);
+  setKeepAliveForeground(false);
+  // 退后台时顺手同步壳连接配置（凭据/推送开关的最终一道收口）
+  syncKeepAliveConfig();
+});
+
+// #ifdef APP-ANDROID || APP-HARMONY
+onLastPageBackPress(() => {
+  // 保活开启时返回键 = 退到后台（不销毁 Activity，保住前台服务与原生 WS）；
+  // 保活关闭或退后台失败时，按原双击退出逻辑处理
+  if (isKeepAliveEnabled()) {
+    if (moveTaskToBack()) {
+      firstBackTime = 0;
+      return;
+    }
+  }
+  if (firstBackTime === 0) {
+    uni.showToast({
+      title: '再按一次退出应用',
+      position: 'bottom',
+    });
+    firstBackTime = Date.now();
+    setTimeout(() => {
+      firstBackTime = 0;
+    }, 2000);
+  }
+  else if (Date.now() - firstBackTime < 2000) {
+    firstBackTime = Date.now();
+    uni.exit();
+  }
+});
+
+onExit(() => {
+  console.warn('App Exit');
+});
+// #endif
+</script>
+
+<style lang="scss">
+@use './styles/utilities.scss';
+
+/* 全局图标字体（38 枚单色交互图标，配套 components/AppIcon/AppIcon.uvue Unicode 直显） */
+@font-face {
+  font-family: 'baby-monitor';
+  src: url('/static/fonts/baby-monitor.ttf');
+}
+
+/* 每个页面公共css */
+.uni-row {
+  flex-direction: row;
+}
+
+.uni-column {
+  flex-direction: column;
+}
+</style>

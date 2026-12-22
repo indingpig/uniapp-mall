@@ -280,13 +280,41 @@ export function markDownloadAborted() {
  * 自然收敛（App 更新条消失），避免「恰为最新版」的常规重连误报 done
  */
 export function onDeviceConnected(fwVersion) {
-  if (!isBusy() || !fwVersion) return;
-  if (fwVersion === state.targetVersion) {
-    clearTimers();
+  if (!fwVersion) return;
+  /* 设备上报版本 >= 记录里的目标版本 → 那轮目标已达成。
+   *
+   * 分两种语义处理（不能一律广播 done）：
+   *   1) 状态机正在跑（triggered/downloading/rebooting）→ 这就是「升级成功」，
+   *      收敛 done 并广播，App 据此翻成功页。
+   *   2) 非进行中（停在历史 failed/done，典型的局域网直推场景：直推根本不经过
+   *      本状态机）→ **静默复位回 idle**，清掉 targetVersion/error/percent。
+   *      这里绝不能广播 done：done 会带着 state.targetVersion（旧目标版本号）
+   *      发出去，App 会显示「升级成功 → 那个早就过时的版本」，是伪造事实。
+   *
+   * 不做这个兜底的后果（2026-12-05 实测）：target 1.0.7 的 reboot_timeout
+   * 会一直挂着，而板子已被直推升到 1.0.10，App 轮询读到陈旧 failed 就误报
+   * 「升级未能完成」——设备明明好好的。 */
+  const reached = state.targetVersion
+    && SEMVER_RE.test(fwVersion)
+    && SEMVER_RE.test(state.targetVersion)
+    && compareSemver(fwVersion, state.targetVersion) >= 0;
+  if (!reached) {
+    // 设备带旧版本重连（下载失败自恢复路径）：交给 otaStatus 上报或超时兜底
+    return;
+  }
+
+  clearTimers();
+  if (isBusy()) {
     setState({ state: 'done', percent: 100, error: null });
     publish();
+    return;
   }
-  // 设备带旧版本重连（下载失败自恢复路径）：交给 otaStatus 上报或超时兜底
+
+  // 陈旧终态：静默复位，不广播 done（详见上方注释第 2 点）
+  if (state.state !== 'idle') {
+    setState({ state: 'idle', targetVersion: null, percent: 0, error: null });
+    publish();
+  }
 }
 
 /** 设备失败上报（otaStatus 帧）。ok:true 的成功上报不依赖此路径（以建连版本为准） */

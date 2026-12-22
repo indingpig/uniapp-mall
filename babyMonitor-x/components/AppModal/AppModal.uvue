@@ -1,0 +1,123 @@
+<script setup lang="ts">
+/**
+ * 全局确认/提示/输入弹框（配套 utils/appModal.ts，UCSS 版）
+ *
+ * 改造要点：
+ * - 移除组件内 onHide 依赖（由宿主页面 onHide 与 mainTab 切 Tab 统一调用 resolveAppModal(false) 收口）
+ * - 清除 Flex gap，改用显式 margin 控距
+ * - 按钮通过 AppButton 的 text prop 显式渲染 <text>
+ */
+import { ref, watch } from 'vue';
+import { colors } from '@/constants/colors';
+import { resolveAppModal, appModalState as state } from '@/utils/appModal';
+
+defineOptions({
+  styleIsolation: 'app',
+});
+
+const inputValue = ref('');
+const placeholderStyle = `color: ${colors.muted};`;
+
+// 每次打开用 content（editable 模式下的初始值）重置输入框；关闭时主动收起软键盘，防焦点穿透落入底层输入框
+watch(() => state.visible, (visible) => {
+  if (visible) {
+    inputValue.value = state.content;
+  }
+  else {
+    try {
+      uni.hideKeyboard();
+    }
+    catch {
+      // 非交互场景或测试环境无键盘 API 时静默忽略
+    }
+  }
+});
+
+function onConfirm() {
+  resolveAppModal(true, inputValue.value);
+}
+</script>
+
+<template>
+  <view v-if="state.visible" class="mask" @click="resolveAppModal(false)">
+    <view class="modal-card" @click.stop>
+      <text class="modal-card__title">{{ state.title }}</text>
+      <text v-if="state.content && !state.editable" class="modal-card__content">
+        {{ state.content }}
+      </text>
+      <input
+        v-if="state.editable"
+        v-model="inputValue"
+        class="modal-card__input"
+        :placeholder="state.placeholderText"
+        :placeholder-style="placeholderStyle"
+        :focus="state.editable"
+        :adjust-position="false"
+        confirm-type="done"
+        @confirm="onConfirm"
+      />
+      <view class="modal-card__actions">
+        <AppButton
+          v-if="state.showCancel"
+          class="flex-1"
+          variant="secondary"
+          size="quick"
+          :text="state.cancelText"
+          @click="resolveAppModal(false)"
+        />
+        <AppButton
+          class="flex-1"
+          :class="{ 'modal-card__btn-confirm': state.showCancel }"
+          :variant="state.danger ? 'danger-outline' : 'primary'"
+          size="quick"
+          :text="state.confirmText"
+          @click="onConfirm"
+        />
+      </view>
+    </view>
+  </view>
+</template>
+
+<style scoped lang="scss">
+.mask {
+  @include mask-overlay;
+}
+
+.modal-card {
+  @include dialog-card(334px, 24px 20px 20px, 20px);
+}
+
+.modal-card__title {
+  font-family: $font-family-base;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  color: $color-text-primary;
+  text-align: center;
+}
+
+.modal-card__content {
+  margin-top: 8px;
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 21px;
+  color: $color-text-secondary;
+  text-align: center;
+}
+
+.modal-card__input {
+  @include field-input;
+  margin-top: 12px;
+}
+
+.modal-card__actions {
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+  margin-top: 18px;
+}
+
+.modal-card__btn-confirm {
+  margin-left: 10px;
+}
+</style>

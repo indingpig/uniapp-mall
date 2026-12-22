@@ -167,6 +167,7 @@ describe('OTA 契约 · trigger 与固件下载全链路', () => {
   /** 测试固件（96KB 确定性字节流）与其哈希 */
   let fwBin;
   let fwSha256;
+  let fwPublishedAt;
   const FW_VERSION_NEW = '1.1.0';
   const FW_VERSION_OLD = '1.0.0';
 
@@ -177,6 +178,7 @@ describe('OTA 契约 · trigger 与固件下载全链路', () => {
     fwBin = Buffer.alloc(96 * 1024);
     for (let i = 0; i < fwBin.length; i++) fwBin[i] = i & 0xff;
     fwSha256 = createHash('sha256').update(fwBin).digest('hex');
+    fwPublishedAt = Date.now();
     writeFileSync(join(firmwareDir, 'baby_cry_detector-1.1.0.bin'), fwBin);
     writeFileSync(join(firmwareDir, 'manifest.json'), JSON.stringify({
       version: FW_VERSION_NEW,
@@ -184,7 +186,7 @@ describe('OTA 契约 · trigger 与固件下载全链路', () => {
       size: fwBin.length,
       sha256: fwSha256,
       notes: 'OTA 契约测试固件',
-      publishedAt: Date.now(),
+      publishedAt: fwPublishedAt,
     }));
     // 超时用小值（子进程 otaStore 模块加载时读取）：响应 2s / 重启 4s
     server = await startServer({
@@ -282,7 +284,7 @@ describe('OTA 契约 · trigger 与固件下载全链路', () => {
     assert.equal('fwVersion' in r.body.data, false);
   });
 
-  it('设备上报 1.0.0 → firmwareUpdate 返回 1.1.0 与 size/notes', async () => {
+  it('设备上报 1.0.0 → firmwareUpdate 返回 1.1.0 与 size/notes/publishedAt', async () => {
     await sendDeviceInfo(FW_VERSION_OLD);
     const r = await requestJson(server.base, '/api/baby/device', authed(ownerToken));
     assert.equal(r.body.data.fwVersion, FW_VERSION_OLD);
@@ -290,6 +292,7 @@ describe('OTA 契约 · trigger 与固件下载全链路', () => {
       version: FW_VERSION_NEW,
       notes: 'OTA 契约测试固件',
       size: fwBin.length,
+      publishedAt: fwPublishedAt,
     });
   });
 
@@ -377,6 +380,30 @@ describe('OTA 契约 · trigger 与固件下载全链路', () => {
     assert.equal(r.body.data.firmwareUpdate, null);
   });
 
+  /* 陈旧 failed 自动收敛（2026-12-05 真机 bug 的回归测试）：
+   * 局域网直推不经过本状态机，直推完成时状态机可能还停在上一轮的 failed。
+   * 若只在 isBusy() 时收敛，failed 会永久卡住，让 App 每次读到陈旧失败态、
+   * 在设备已经升级成功的情况下误报「升级未能完成」。 */
+  it('陈旧 failed 遇设备带「达到或超过目标」的版本重连 → 静默复位 idle（不伪造 done）', async () => {
+    // 造一个 failed：触发后不等下载，等 2s 无响应看门狗（子进程 env 2000ms）
+    await sendDeviceInfo(FW_VERSION_OLD);
+    const r = await jsonPost(server.base, '/api/baby/ota/trigger', {}, authed(ownerToken));
+    assert.equal(r.status, 200);
+    await sleep(2500);
+    let st = await requestJson(server.base, '/api/baby/device', authed(ownerToken));
+    assert.equal(st.body.data.otaState.state, 'failed');
+    assert.equal(st.body.data.otaState.targetVersion, FW_VERSION_NEW);
+
+    // 设备用「比目标更高」的版本重连（直推把版本推过了目标的情形）
+    await sendDeviceInfo('1.2.0');
+    st = await requestJson(server.base, '/api/baby/device', authed(ownerToken));
+    /* 非进行中的陈旧态必须复位成 idle，而不是 done：
+     * 广播 done 会带着过时的 targetVersion 发给 App，等于伪造一次成功升级。 */
+    assert.equal(st.body.data.otaState.state, 'idle', '陈旧 failed 必须被复位，不得卡住');
+    assert.equal(st.body.data.otaState.targetVersion, null, 'targetVersion 必须清空');
+    assert.equal(st.body.data.otaState.error, null);
+  });
+
   it('下载发起后设备始终不拉取 → 超时收敛 failed (device_no_response)', async () => {
     await sendDeviceInfo(FW_VERSION_OLD);
     const r = await jsonPost(server.base, '/api/baby/ota/trigger', {}, authed(ownerToken));
@@ -411,5 +438,145 @@ describe('OTA 契约 · trigger 与固件下载全链路', () => {
     assert.equal(r.body.data.accepted, true);
     const dl = await waitForProgress(f => f.state === 'triggered', 3000, 're-trigger');
     assert.equal(dl.version, FW_VERSION_NEW);
+  });
+
+  /* ---------------- 局域网直推通道的服务端支撑（2026-12-05） ----------------
+   * 直推本身跑在板子侧（/ota/* 端点），服务端只提供两件事：
+   *   1. Range 分段拉取固件 —— 手机下到本地时能报真实进度/速度
+   *   2. manifest（含 sha256）—— 板子终检的入参，App 不能靠猜
+   * 二者都必须只读、不推进 OTA 状态机（状态机语义只属于设备下载）。 */
+
+  it('Range 分段拉取：206 + Content-Range，字节切片正确', async () => {
+    const res = await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN, 'Range': 'bytes=1000-1999' },
+    });
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get('content-length'), '1000');
+    assert.equal(res.headers.get('content-range'), `bytes 1000-1999/${fwBin.length}`);
+    const part = Buffer.from(await res.arrayBuffer());
+    assert.equal(part.length, 1000);
+    assert.ok(part.equals(fwBin.subarray(1000, 2000)), 'Range 切片必须与原文件逐字节一致');
+  });
+
+  it('Range 尾段（末字节）与越界请求', async () => {
+    const tail = await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN, 'Range': `bytes=${fwBin.length - 10}-` },
+    });
+    assert.equal(tail.status, 206);
+    assert.equal(tail.headers.get('content-length'), '10');
+    const buf = Buffer.from(await tail.arrayBuffer());
+    assert.ok(buf.equals(fwBin.subarray(fwBin.length - 10)));
+
+    // 起址超出文件长度 → 416（不能让 App 拿到空 200 误判成功）
+    const bad = await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN, 'Range': `bytes=${fwBin.length + 5}-` },
+    });
+    assert.equal(bad.status, 416);
+  });
+
+  it('Range 越界 416 必须带 Content-Range: bytes */<size>', async () => {
+    const bad = await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN, 'Range': `bytes=${fwBin.length + 5}-` },
+    });
+    assert.equal(bad.status, 416);
+    // 没有这个头，客户端无从得知真实长度，重试策略会一路错下去
+    assert.equal(bad.headers.get('content-range'), `bytes */${fwBin.length}`);
+  });
+
+  it('Range 响应带 ETag（= 镜像 sha256），整包与分段一致', async () => {
+    const part = await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN, 'Range': 'bytes=0-99' },
+    });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get('etag'), `"${fwSha256}"`);
+    await part.arrayBuffer();
+
+    const whole = await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN },
+    });
+    assert.equal(whole.status, 200);
+    assert.equal(whole.headers.get('etag'), `"${fwSha256}"`);
+    await whole.arrayBuffer();
+  });
+
+  it('Range 头带前导空白也能识别（trim 后判断）', async () => {
+    const res = await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN, 'Range': ' bytes=0-99' },
+    });
+    assert.equal(res.status, 206);
+    await res.arrayBuffer();
+  });
+
+  it('Range 请求不推进 OTA 状态机（只读语义）', async () => {
+    // 先复位到一个确定态：触发一次但不等下载
+    await sendDeviceInfo(FW_VERSION_OLD);
+    const before = await requestJson(server.base, '/api/baby/device', authed(ownerToken));
+    const stateBefore = before.body.data.otaState.state;
+    await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN, 'Range': 'bytes=0-999' },
+    }).then(r => r.arrayBuffer());
+    const after = await requestJson(server.base, '/api/baby/device', authed(ownerToken));
+    assert.equal(after.body.data.otaState.state, stateBefore, 'Range 拉取不得改变 otaState');
+  });
+
+  it('Range 拉取不占用设备下载的防重入标志（可与设备下载并存）', async () => {
+    // 首次 Range 不占 downloadInFlight：连续两次都应成功（设备整包下载才独占）
+    const a = await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN, 'Range': 'bytes=0-99' },
+    });
+    const b = await fetch(`${server.base}/api/ota/firmware.bin`, {
+      headers: { 'x-api-key': DEVICE_TOKEN, 'Range': 'bytes=100-199' },
+    });
+    assert.equal(a.status, 206);
+    assert.equal(b.status, 206);
+    await a.arrayBuffer();
+    await b.arrayBuffer();
+  });
+
+  it('GET /api/baby/ota/manifest：owner 可读且 sha256 与镜像一致', async () => {
+    const r = await requestJson(server.base, '/api/baby/ota/manifest', authed(ownerToken));
+    assert.equal(r.status, 200);
+    assert.equal(r.body.data.version, FW_VERSION_NEW);
+    assert.equal(r.body.data.size, fwBin.length);
+    assert.equal(r.body.data.sha256, fwSha256);
+  });
+
+  it('GET /api/baby/ota/manifest：匿名/member 拿不到（ownerGuard）', async () => {
+    const anon = await requestJson(server.base, '/api/baby/ota/manifest');
+    assert.equal(anon.status, 401);
+    const member = await requestJson(server.base, '/api/baby/ota/manifest', authed(memberToken));
+    assert.equal(member.status, 403);
+  });
+
+  /* 设备令牌下发（2026-12-05）：直推需要它做板侧鉴权，而已配网手机的本机
+   * 缓存可能压根没有这个键（真机实证：直推恒被「本机无设备令牌」跳过）。
+   * 端点只对 owner 开放 —— member 同住也不给，最小权限。 */
+
+  it('GET /api/baby/device-token：owner 可取回与 env 一致的令牌', async () => {
+    const r = await requestJson(server.base, '/api/baby/device-token', authed(ownerToken));
+    assert.equal(r.status, 200);
+    assert.equal(r.body.data.token, DEVICE_TOKEN);
+  });
+
+  it('GET /api/baby/device-token：响应带 Cache-Control: no-store（主密钥不得被缓存）', async () => {
+    // 用原生 fetch：requestJson 只回 {status, body}，取不到响应头
+    // authed() 返回的是 {headers:{...}}，这里要直接展开成 fetch 的 options
+    const res = await fetch(`${server.base}/api/baby/device-token`, authed(ownerToken));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    await res.arrayBuffer();
+  });
+
+  it('GET /api/baby/device-token：匿名 401 / member 403', async () => {
+    const anon = await requestJson(server.base, '/api/baby/device-token');
+    assert.equal(anon.status, 401);
+    const member = await requestJson(server.base, '/api/baby/device-token', authed(memberToken));
+    assert.equal(member.status, 403);
+  });
+
+  it('GET /api/baby/device-token 不泄露其它 env（只回 token 一个字段）', async () => {
+    const r = await requestJson(server.base, '/api/baby/device-token', authed(ownerToken));
+    assert.equal(r.status, 200);
+    assert.deepEqual(Object.keys(r.body.data), ['token']);
   });
 });

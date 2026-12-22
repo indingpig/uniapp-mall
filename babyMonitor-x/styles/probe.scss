@@ -1,0 +1,14 @@
+/**
+ * Phase 1 探针专用 SCSS 局部文件
+ *
+ * pages/home/index.uvue 通过 `@use '@/styles/probe.scss';` 引入，用于验证：
+ * - 跨文件 SCSS `@use` 在 uni-app x 蒸汽模式可用
+ * - `@/` 路径别名在 SCSS 中可解析（与 TS 侧 `@/*` 对齐）
+ * 页面编译通过即说明这两点成立。
+ */
+@mixin probe-panel {
+  background-color: #ffffff;
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+}

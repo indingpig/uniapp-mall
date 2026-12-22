@@ -46,6 +46,7 @@
 #include "ota_updater.h"
 #include "server_link.h"
 #include "collect_server.h"
+#include "local_ota.h"   // 局域网直推：localOtaIsRunning() 参与 sessionBusy 门禁
 #include "led.h"
 #include <nvs_flash.h>
 #include <Preferences.h>
@@ -590,7 +591,13 @@ void loop() {
   // 若门禁只看 BLE 或只看「正在录音」, 断 BLE 瞬间推理即抢跑, wsRing
   // 旁若无人地膨胀 —— 2026-11-20 真机采集会话被拒的根因。
   // 采集会话期间推理暂停 (EI 竞技场按秒 alloc/free ~28K, 会让出干净空间)
-  bool sessionBusy = bleProvisionIsConnected() || collectServerIsClientActive() || s_windowActive;
+  // 局域网直推 OTA 同样必须计入（2026-12-05 补齐）：直推在 /ota/begin 里
+  // 调 stopListening() 释放推理占用的内部堆，但它跑在 collectServer 的
+  // HTTP 处理里，同一次 loop() 末尾的 30s 重试与「会话结束恢复常开」分支
+  // 会立刻把推理拉回来，把刚释放的内存又占满（板子实测 free 从 63K 掉回
+  // 30K 量级，备用槽写盘中途分配失败）。
+  bool sessionBusy = bleProvisionIsConnected() || collectServerIsClientActive()
+                     || s_windowActive || localOtaIsRunning();
   if (sessionBusy != s_sessionBusy) {
     s_sessionBusy = sessionBusy;
     if (sessionBusy) {

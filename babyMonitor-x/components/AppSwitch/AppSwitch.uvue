@@ -1,0 +1,90 @@
+<script setup lang="ts">
+/**
+ * 开关（设计规范 v1.1 第 4 节：44×26 r13，球 22 带投影，ON=绿、球居右；
+ * OFF 轨道 #D5CFC2 见 5.5 监测设置卡，UCSS 版）
+ *
+ * UCSS 改造要点：
+ * - 拆掉 `.switch--on .switch__knob` 后代选择器，改为直接绑定 `.switch__knob--on`
+ * - 尺寸全部改为逻辑 px，滑块行程 = 44 - 22 - 2×2 = 18px
+ *
+ * @example
+ *   <AppSwitch v-model="cryAlert" />
+ *   <AppSwitch v-model="pushNotify" disabled />
+ */
+defineOptions({
+  styleIsolation: 'app',
+});
+
+interface Props {
+  modelValue: boolean;
+  disabled?: boolean;
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  disabled: false,
+});
+
+const emit = defineEmits<{
+  'update:modelValue': [value: boolean];
+  'change': [value: boolean];
+}>();
+
+function toggle() {
+  if (props.disabled)
+    return;
+  const next = !props.modelValue;
+  emit('update:modelValue', next);
+  emit('change', next);
+}
+</script>
+
+<template>
+  <view
+    class="switch"
+    :class="{ 'switch--on': modelValue, 'switch--disabled': disabled }"
+    @click="toggle"
+  >
+    <view class="switch__knob" :class="{ 'switch__knob--on': modelValue }" />
+  </view>
+</template>
+
+<style scoped lang="scss">
+.switch {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  border-radius: 13px;
+  background-color: $color-switch-off;
+  transition-property: background-color;
+  transition-duration: 150ms;
+  transition-timing-function: ease;
+  flex-shrink: 0;
+}
+
+.switch--on {
+  background-color: $color-primary;
+}
+
+.switch--disabled {
+  opacity: 0.5;
+}
+
+.switch__knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  background-color: $color-white;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+  transition-property: transform;
+  transition-duration: 150ms;
+  transition-timing-function: ease;
+}
+
+.switch__knob--on {
+  /* 行程 = 轨道宽 − 球径 − 两侧内边距（44 − 22 − 2×2） */
+  transform: translateX(18px);
+}
+</style>

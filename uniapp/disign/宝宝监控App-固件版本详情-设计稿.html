@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>宝宝监控 App · 固件版本详情 设计稿（v1.1.41 · 9 屏终稿）</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#F4EDE1;--sf:#FFFFFF;--ink:#3B362E;--ink2:#8C8578;--ink3:#B3AB9D;
+  --green:#7BA05B;--gink:#55823F;--gbg:#E9F0E1;
+  --amber:#D99A3D;--aink:#B07A28;--abg:#F7EBD4;
+  --red:#D96A5B;--redbg:#F8E3DE;--soft:#EDE6D8;
+  --bd:#EBE3D4;--div:#F2EDE2;--btnbd:#E5DECF;
+}
+body{font-family:"PingFang SC","Hiragino Sans GB","HarmonyOS Sans SC","MiSans","Noto Sans SC","Microsoft YaHei",-apple-system,sans-serif;background:#FAF9F6;color:var(--ink);padding:36px 20px 72px;-webkit-font-smoothing:antialiased}
+.hd{max-width:1320px;margin:0 auto 28px}
+.hd h1{font-size:24px;font-weight:800;letter-spacing:-.2px}
+.hd p{font-size:13px;color:var(--ink2);margin-top:8px;line-height:1.9}
+.warn{display:inline-block;margin-top:12px;background:var(--gbg);color:var(--gink);border-radius:999px;padding:5px 14px;font-size:12px;font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--bd);border-radius:999px;padding:4px 10px;font-size:11px;color:var(--ink2)}
+.chip i{width:10px;height:10px;border-radius:3px;display:inline-block;border:1px solid rgba(59,54,46,.12)}
+.chip b{font-weight:500;color:var(--ink3);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px}
+.sec-h{max-width:1320px;margin:44px auto 18px;font-size:18px;font-weight:800;color:var(--ink)}
+.sec-sub{max-width:1320px;margin:-10px auto 20px;font-size:12.5px;color:var(--ink2);line-height:1.7}
+.board{display:flex;flex-wrap:wrap;gap:42px;justify-content:center;max-width:1400px;margin:0 auto}
+.shot{width:390px}
+.lab{font-size:15px;font-weight:700;color:var(--ink2);margin-bottom:10px}
+.lab small{display:block;font-size:11.5px;font-weight:400;color:var(--ink3);margin-top:4px;line-height:1.6}
+.shot svg{width:390px;height:844px;display:block;border-radius:26px;box-shadow:0 12px 40px rgba(58,54,46,.12)}
+.spec{max-width:1320px;margin:64px auto 0}
+.spec h2{font-size:19px;font-weight:800;margin-bottom:6px}
+.spec .sub{font-size:12.5px;color:var(--ink3);line-height:1.8;margin-bottom:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.card{background:#fff;border:1px solid var(--bd);border-radius:16px;padding:20px 20px 18px}
+.card h3{font-size:13.5px;font-weight:700;margin-bottom:10px;color:var(--ink)}
+.card table{width:100%;border-collapse:collapse;font-size:12px;line-height:1.65}
+.card td{padding:6px 0;vertical-align:top;border-top:1px solid var(--div);color:var(--ink2)}
+.card tr:first-child td{border-top:none}
+.card td:first-child{color:var(--ink3);width:34%;padding-right:10px;white-space:nowrap}
+.card code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;background:#F7F3EA;border-radius:4px;padding:1px 4px;color:var(--gink)}
+.flow{max-width:1320px;margin:20px auto 0;background:#fff;border:1px solid var(--bd);border-radius:16px;padding:18px 20px;font-size:12.5px;color:var(--ink2);line-height:1.9}
+.flow b{color:var(--ink)}
+.note{max-width:1320px;margin:18px auto 0;font-size:12px;color:var(--ink2);line-height:1.9;background:#fff;border:1px dashed var(--bd);border-radius:14px;padding:14px 18px}
+</style>
+</head>
+<body>
+
+<div class="hd">
+  <h1>宝宝监控 App · 固件版本详情 设计稿（v1.1.41）</h1>
+  <p>严格沿用《宝宝监控App-设计规范-v1.1.md》暖奶油底 <b>#F4EDE1</b>、橄榄绿唯一主色、琥珀留意提示与 <b>390×844</b> 基准；<b>零新增图标</b>（全部复用图标库内 <code>ic-device</code> / <code>ic-download</code> / <code>ic-check</code> / <code>ic-refresh</code> / <code>ic-spinner</code> / <code>ic-error</code> / <code>ic-wifi-off</code> / <code>ic-chevron-*</code>）。<br>
+  覆盖 <b>设备详情页（17）入口修订</b> 与 <b>固件版本详情页（33）7 大状态 + 升级确认弹框</b>，完整对齐后端 <code>otaStore</code> 状态机（<code>idle → triggered → downloading → rebooting → done | failed</code>）。</p>
+  <span class="warn">9 屏完整方案 · 390×844 · 入口落位设备详情「固件版本」行 · 零新增图标</span>
+  <div class="chips">
+    <span class="chip"><i style="background:#F4EDE1"></i>bg-page <b>#F4EDE1</b></span>
+    <span class="chip"><i style="background:#FFFFFF"></i>surface <b>#FFFFFF</b></span>
+    <span class="chip"><i style="background:#7BA05B"></i>primary <b>#7BA05B</b></span>
+    <span class="chip"><i style="background:#55823F"></i>primary-deep <b>#55823F</b></span>
+    <span class="chip"><i style="background:#E9F0E1"></i>primary-soft <b>#E9F0E1</b></span>
+    <span class="chip"><i style="background:#D99A3D"></i>amber <b>#D99A3D</b></span>
+    <span class="chip"><i style="background:#B07A28"></i>amber-ink <b>#B07A28</b></span>
+    <span class="chip"><i style="background:#F7EBD4"></i>amber-soft <b>#F7EBD4</b></span>
+    <span class="chip"><i style="background:#D96A5B"></i>danger <b>#D96A5B</b></span>
+    <span class="chip"><i style="background:#EDE6D8"></i>card-soft <b>#EDE6D8</b></span>
+  </div>
+</div>
+
+<!-- ==================== 第一组：入口 + 常态 ==================== -->
+<h2 class="sec-h">一、入口落位与常态（17 入口修订 · 33 已是最新 · 33 检查中）</h2>
+<p class="sec-sub">设备详情页「连接信息」卡第 4 行「固件版本」升级为可点击入口（有更新时右侧附琥珀「新版本」徽章 + 箭头；下方琥珀更新条点击亦统一进入 33 页，避免两处弹窗割裂）。</p>
+
+<div class="board">
+
+  <!-- 屏 0：17 设备详情 · 固件版本入口修订 -->
+  <div class="shot">
+    <div class="lab">17 · 设备详情（固件版本入口修订）<small>连接信息卡第 4 行「固件版本」可点击进入 33 页；有更新附琥珀「新版本」徽章</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="s0" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#73664D" flood-opacity="0.08"/></filter>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <!-- 状态栏 -->
+      <text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E">9:41</text>
+      <g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g>
+      <g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g>
+
+      <!-- 单行导航栏 -->
+      <g transform="translate(20,56)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E">设备详情</text>
+      <text x="370" y="74" font-size="14" font-weight="500" fill="#55823F" text-anchor="end">重命名</text>
+
+      <!-- 设备概览卡 -->
+      <rect x="20" y="96" width="350" height="194" rx="20" fill="#FFFFFF" stroke="#EBE3D4" filter="url(#s0)"/>
+      <circle cx="195" cy="140" r="31" fill="#E9F0E1"/>
+      <g transform="translate(177,122) scale(1.5)" fill="none">
+        <path d="M8 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" stroke="#7BA05B" stroke-width="1.8"/>
+        <path d="M14.8 9.5a2.8 2.8 0 1 1-5.6 0a2.8 2.8 0 1 1 5.6 0z" stroke="#7BA05B" stroke-width="1.8"/>
+        <path d="M8 19C9.2 17.6 10.6 16.9 12 16.9C13.4 16.9 14.8 17.6 16 19" stroke="#7BA05B" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M5.5 22C7.3 19.8 9.5 18.8 12 18.8C14.5 18.8 16.7 19.8 18.5 22" stroke="#7BA05B" stroke-width="1.8" stroke-linecap="round"/>
+      </g>
+      <text x="195" y="193" font-size="19" font-weight="700" fill="#3B362E" text-anchor="middle">BabyMonitor-3004</text>
+      <circle cx="144" cy="213" r="3.5" fill="#7BA05B"/>
+      <text x="154" y="217" font-size="12" font-weight="400" fill="#55823F">设备在线 · 运行正常</text>
+      <text x="78" y="250" font-size="15" font-weight="700" fill="#3B362E" text-anchor="middle">1h 24m</text>
+      <text x="78" y="269" font-size="11" font-weight="400" fill="#8C8578" text-anchor="middle">已连接</text>
+      <text x="195" y="250" font-size="15" font-weight="700" fill="#3B362E" text-anchor="middle">12</text>
+      <text x="195" y="269" font-size="11" font-weight="400" fill="#8C8578" text-anchor="middle">今日事件</text>
+      <text x="312" y="250" font-size="15" font-weight="700" fill="#3B362E" text-anchor="middle">标准</text>
+      <text x="312" y="269" font-size="11" font-weight="400" fill="#8C8578" text-anchor="middle">灵敏度</text>
+      <rect x="136" y="241" width="1" height="28" fill="#F2EDE2"/>
+      <rect x="253" y="241" width="1" height="28" fill="#F2EDE2"/>
+
+      <!-- 连接信息卡（含第 4 行：固件版本入口） -->
+      <rect x="20" y="302" width="350" height="162" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="330" font-size="15" font-weight="600" fill="#3B362E">连接信息</text>
+
+      <text x="36" y="359" font-size="13" font-weight="400" fill="#8C8578">WiFi 网络</text>
+      <text x="300" y="359" font-size="13" font-weight="500" fill="#3B362E" text-anchor="end">Home-WiFi-2.4G</text>
+      <text x="338" y="359" font-size="12.5" font-weight="500" fill="#55823F" text-anchor="end">更换</text>
+      <g transform="translate(342,347) scale(0.625)" fill="none"><path d="M9 18l6-6-6-6" stroke="#55823F" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></g>
+
+      <text x="36" y="388" font-size="13" font-weight="400" fill="#8C8578">设备 IP</text>
+      <text x="354" y="388" font-size="13" font-weight="500" fill="#3B362E" text-anchor="end">192.0.2.10</text>
+
+      <text x="36" y="417" font-size="13" font-weight="400" fill="#8C8578">信号强度</text>
+      <text x="354" y="417" font-size="13" font-weight="500" fill="#55823F" text-anchor="end">良好 · -39 dBm</text>
+
+      <!-- 固件版本入口行（高亮框指示新入口） -->
+      <rect x="28" y="430" width="334" height="28" rx="8" fill="#FAF6EE" stroke="#E9D8B8" stroke-dasharray="3 2"/>
+      <text x="36" y="448" font-size="13" font-weight="400" fill="#8C8578">固件版本</text>
+      <text x="284" y="448" font-size="13" font-weight="500" fill="#3B362E" text-anchor="end">v1.2.0</text>
+      <rect x="292" y="435" width="44" height="18" rx="9" fill="#F7EBD4"/>
+      <text x="314" y="447.5" font-size="10" font-weight="600" fill="#B07A28" text-anchor="middle">新版本</text>
+      <g transform="translate(342,436) scale(0.625)" fill="none"><path d="M9 18l6-6-6-6" stroke="#B3AB9D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></g>
+
+      <!-- 琥珀更新条（快捷入口，同跳 33 页） -->
+      <rect x="20" y="474" width="350" height="38" rx="12" fill="#F7EBD4"/>
+      <g transform="translate(34,485) scale(0.6667)" fill="none">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="#B07A28" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M7 10l5 5 5-5" stroke="#B07A28" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M12 15V3" stroke="#B07A28" stroke-width="2" stroke-linecap="round"/>
+      </g>
+      <text x="58" y="497" font-size="12" font-weight="500" fill="#B07A28">发现新版本 v1.2.1，建议更新</text>
+      <text x="354" y="497" font-size="12" font-weight="600" fill="#B07A28" text-anchor="end">去更新 ›</text>
+
+      <!-- 监测设置卡 -->
+      <rect x="20" y="522" width="350" height="190" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="550" font-size="15" font-weight="600" fill="#3B362E">监测设置</text>
+      <text x="36" y="585" font-size="14" font-weight="400" fill="#3B362E">哭声灵敏度</text>
+      <text x="334" y="585" font-size="13" font-weight="400" fill="#8C8578" text-anchor="end">标准</text>
+      <g transform="translate(342,573) scale(0.625)" fill="none"><path d="M9 18l6-6-6-6" stroke="#B3AB9D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <rect x="36" y="601" width="318" height="1" fill="#F2EDE2"/>
+      <text x="36" y="633" font-size="14" font-weight="400" fill="#3B362E">哭声提醒</text>
+      <rect x="310" y="615" width="44" height="26" rx="13" fill="#7BA05B"/><circle cx="341" cy="628" r="11" fill="#FFFFFF"/>
+      <rect x="36" y="651" width="318" height="1" fill="#F2EDE2"/>
+      <text x="36" y="683" font-size="14" font-weight="400" fill="#3B362E">状态变化提醒</text>
+      <rect x="310" y="665" width="44" height="26" rx="13" fill="#D5CFC2"/><circle cx="321" cy="678" r="11" fill="#FFFFFF"/>
+
+      <!-- 底部危险操作 -->
+      <rect x="20" y="736" width="350" height="46" rx="23" fill="#FFFFFF" stroke="#E5DECF"/>
+      <text x="195" y="764" font-size="15" font-weight="600" fill="#D96A5B" text-anchor="middle">解除配对</text>
+      <text x="195" y="801" font-size="11" font-weight="400" fill="#B3AB9D" text-anchor="middle">解除后需重新扫描并配对设备</text>
+      <rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/>
+    </svg>
+  </div>
+
+  <!-- 屏 1：33 固件版本 · 已是最新（默认态） -->
+  <div class="shot">
+    <div class="lab">33 · 固件版本 · 已是最新（默认态）<small>版本概览卡 + 固件信息卡 + 升级说明卡 + 底部「检查更新」主 CTA</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="s1" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#73664D" flood-opacity="0.08"/></filter>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <!-- 状态栏 -->
+      <text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E">9:41</text>
+      <g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g>
+      <g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g>
+
+      <!-- 单行导航栏 -->
+      <g transform="translate(20,56)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E">固件版本</text>
+
+      <!-- 顶部版本概览卡 -->
+      <rect x="20" y="96" width="350" height="214" rx="20" fill="#FFFFFF" stroke="#EBE3D4" filter="url(#s1)"/>
+      <circle cx="195" cy="152" r="34" fill="#E9F0E1"/>
+      <g transform="translate(176,133) scale(1.5833)" fill="none">
+        <path d="M8 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" stroke="#7BA05B" stroke-width="1.8"/>
+        <path d="M14.8 9.5a2.8 2.8 0 1 1-5.6 0a2.8 2.8 0 1 1 5.6 0z" stroke="#7BA05B" stroke-width="1.8"/>
+        <path d="M8 19C9.2 17.6 10.6 16.9 12 16.9C13.4 16.9 14.8 17.6 16 19" stroke="#7BA05B" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M5.5 22C7.3 19.8 9.5 18.8 12 18.8C14.5 18.8 16.7 19.8 18.5 22" stroke="#7BA05B" stroke-width="1.8" stroke-linecap="round"/>
+      </g>
+      <!-- 已最新角标 -->
+      <circle cx="220" cy="176" r="11" fill="#7BA05B" stroke="#FFFFFF" stroke-width="2.5"/>
+      <g transform="translate(214,170) scale(0.5)" fill="none"><path d="M20 6L9 17l-5-5" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>
+
+      <text x="195" y="218" font-size="22" font-weight="700" fill="#3B362E" text-anchor="middle">v1.2.0</text>
+      <rect x="147" y="230" width="96" height="24" rx="12" fill="#E9F0E1"/>
+      <text x="195" y="246" font-size="12" font-weight="600" fill="#55823F" text-anchor="middle">已是最新版本</text>
+      <text x="195" y="280" font-size="12" font-weight="400" fill="#8C8578" text-anchor="middle">设备运行正常 · 刚刚检查</text>
+
+      <!-- 固件信息卡 -->
+      <rect x="20" y="324" width="350" height="202" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="354" font-size="15" font-weight="600" fill="#3B362E">固件信息</text>
+
+      <text x="36" y="388" font-size="13.5" font-weight="400" fill="#8C8578">所属设备</text>
+      <text x="354" y="388" font-size="13.5" font-weight="500" fill="#3B362E" text-anchor="end">BabyMonitor-3004</text>
+      <rect x="36" y="406" width="318" height="1" fill="#F2EDE2"/>
+
+      <text x="36" y="428" font-size="13.5" font-weight="400" fill="#8C8578">当前版本</text>
+      <text x="354" y="428" font-size="13.5" font-weight="500" fill="#3B362E" text-anchor="end">v1.2.0</text>
+      <rect x="36" y="446" width="318" height="1" fill="#F2EDE2"/>
+
+      <text x="36" y="468" font-size="13.5" font-weight="400" fill="#8C8578">设备状态</text>
+      <circle cx="318" cy="463.5" r="3.5" fill="#7BA05B"/>
+      <text x="354" y="468" font-size="13.5" font-weight="500" fill="#55823F" text-anchor="end">在线</text>
+      <rect x="36" y="486" width="318" height="1" fill="#F2EDE2"/>
+
+      <text x="36" y="508" font-size="13.5" font-weight="400" fill="#8C8578">升级方式</text>
+      <text x="354" y="508" font-size="13.5" font-weight="500" fill="#3B362E" text-anchor="end">Wi-Fi 远程升级</text>
+
+      <!-- 底部说明卡（v1.1.40 中性底 #EDE6D8） -->
+      <rect x="20" y="540" width="350" height="94" rx="16" fill="#EDE6D8"/>
+      <text x="36" y="564" font-size="11.5" font-weight="400" fill="#8C8578">• 固件由设备通过 Wi-Fi 自动下载并完成校验，手机无需</text>
+      <text x="45" y="582" font-size="11.5" font-weight="400" fill="#8C8578">保持蓝牙连接。</text>
+      <text x="36" y="604" font-size="11.5" font-weight="400" fill="#8C8578">• 升级过程约 1 分钟，期间设备将短暂离线并自动重启</text>
+      <text x="45" y="622" font-size="11.5" font-weight="400" fill="#8C8578">恢复监护。</text>
+
+      <!-- 底部主 CTA -->
+      <rect x="20" y="746" width="350" height="50" rx="25" fill="#7BA05B"/>
+      <g transform="translate(153,763) scale(0.6667)" fill="none">
+        <path d="M21 12a9 9 0 1 1-3-6.7L21 8" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M21 3v5h-5" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="177" y="776" font-size="15" font-weight="600" fill="#FFFFFF">检查更新</text>
+
+      <rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/>
+    </svg>
+  </div>
+
+  <!-- 屏 2：33 固件版本 · 正在检查更新 -->
+  <div class="shot">
+    <div class="lab">33 · 固件版本 · 正在检查更新<small>点击「检查更新」后原地旋转指示器，按钮禁用防连点；无更新回态 1 并轻提示</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="s2" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#73664D" flood-opacity="0.08"/></filter>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E">9:41</text>
+      <g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g>
+      <g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g>
+
+      <g transform="translate(20,56)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E">固件版本</text>
+
+      <!-- 顶部检查中卡 -->
+      <rect x="20" y="96" width="350" height="214" rx="20" fill="#FFFFFF" stroke="#EBE3D4" filter="url(#s2)"/>
+      <circle cx="195" cy="152" r="34" fill="#E9F0E1"/>
+      <g transform="translate(179,136) scale(1.3333)" fill="none">
+        <circle cx="12" cy="12" r="9" stroke="#D5E4C8" stroke-width="2.4"/>
+        <path d="M12 3a9 9 0 1 1-9 9" stroke="#7BA05B" stroke-width="2.4" stroke-linecap="round"/>
+      </g>
+      <text x="195" y="218" font-size="19" font-weight="600" fill="#3B362E" text-anchor="middle">正在检查更新…</text>
+      <text x="195" y="246" font-size="13" font-weight="500" fill="#8C8578" text-anchor="middle">当前版本 v1.2.0</text>
+      <text x="195" y="276" font-size="12" font-weight="400" fill="#B3AB9D" text-anchor="middle">正在向服务器核对最新可用固件</text>
+
+      <!-- 固件信息卡 -->
+      <rect x="20" y="324" width="350" height="202" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="354" font-size="15" font-weight="600" fill="#3B362E">固件信息</text>
+      <text x="36" y="388" font-size="13.5" font-weight="400" fill="#8C8578">所属设备</text>
+      <text x="354" y="388" font-size="13.5" font-weight="500" fill="#3B362E" text-anchor="end">BabyMonitor-3004</text>
+      <rect x="36" y="406" width="318" height="1" fill="#F2EDE2"/>
+      <text x="36" y="428" font-size="13.5" font-weight="400" fill="#8C8578">当前版本</text>
+      <text x="354" y="428" font-size="13.5" font-weight="500" fill="#3B362E" text-anchor="end">v1.2.0</text>
+      <rect x="36" y="446" width="318" height="1" fill="#F2EDE2"/>
+      <text x="36" y="468" font-size="13.5" font-weight="400" fill="#8C8578">设备状态</text>
+      <circle cx="318" cy="463.5" r="3.5" fill="#7BA05B"/>
+      <text x="354" y="468" font-size="13.5" font-weight="500" fill="#55823F" text-anchor="end">在线</text>
+      <rect x="36" y="486" width="318" height="1" fill="#F2EDE2"/>
+      <text x="36" y="508" font-size="13.5" font-weight="400" fill="#8C8578">升级方式</text>
+      <text x="354" y="508" font-size="13.5" font-weight="500" fill="#3B362E" text-anchor="end">Wi-Fi 远程升级</text>
+
+      <rect x="20" y="540" width="350" height="94" rx="16" fill="#EDE6D8"/>
+      <text x="36" y="564" font-size="11.5" font-weight="400" fill="#8C8578">• 固件由设备通过 Wi-Fi 自动下载并完成校验，手机无需</text>
+      <text x="45" y="582" font-size="11.5" font-weight="400" fill="#8C8578">保持蓝牙连接。</text>
+      <text x="36" y="604" font-size="11.5" font-weight="400" fill="#8C8578">• 升级过程约 1 分钟，期间设备将短暂离线并自动重启</text>
+      <text x="45" y="622" font-size="11.5" font-weight="400" fill="#8C8578">恢复监护。</text>
+
+      <!-- 底部检查中 CTA（绿底降透 + 旋转环） -->
+      <rect x="20" y="746" width="350" height="50" rx="25" fill="#7BA05B" opacity="0.65"/>
+      <g transform="translate(149,763) scale(0.6667)" fill="none">
+        <path d="M12 3a9 9 0 1 1-9 9" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
+      </g>
+      <text x="173" y="776" font-size="15" font-weight="600" fill="#FFFFFF">正在检查…</text>
+
+      <rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/>
+    </svg>
+  </div>
+
+</div>
+
+<!-- ==================== 第二组：发现新版本 → 确认 → 下载安装中 ==================== -->
+<h2 class="sec-h">二、发现新版本与下载安装流程（发现新版本 · 升级确认弹框 · 下载与安装中）</h2>
+<p class="sec-sub">发现新版本后完整呈现版本变更、更新日志与包体积，点击「下载并安装」先二次确认防误触（监护期间重启需家长知情），确认后页内直接切为实时进度视图并支持切页续接。</p>
+
+<div class="board">
+
+  <!-- 屏 3：33 固件版本 · 发现新版本 -->
+  <div class="shot">
+    <div class="lab">33 · 固件版本 · 发现新版本<small>琥珀下载主视觉 + 更新内容日志 + 安全校验信息 + 底部「下载并安装」主 CTA</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="s3" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#73664D" flood-opacity="0.08"/></filter>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E">9:41</text>
+      <g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g>
+      <g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g>
+
+      <g transform="translate(20,56)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E">固件版本</text>
+
+      <!-- 新版本概览卡 -->
+      <rect x="20" y="96" width="350" height="196" rx="20" fill="#FFFFFF" stroke="#EBE3D4" filter="url(#s3)"/>
+      <circle cx="195" cy="148" r="32" fill="#F7EBD4"/>
+      <g transform="translate(180,133) scale(1.25)" fill="none">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="#B07A28" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M7 10l5 5 5-5" stroke="#B07A28" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M12 15V3" stroke="#B07A28" stroke-width="2" stroke-linecap="round"/>
+      </g>
+      <text x="195" y="207" font-size="20" font-weight="700" fill="#3B362E" text-anchor="middle">发现新版本 v1.2.1</text>
+
+      <!-- 版本流转 + 建议更新胶囊 -->
+      <text x="163" y="236" font-size="12.5" font-weight="500" fill="#8C8578" text-anchor="middle">当前 v1.2.0 → v1.2.1</text>
+      <rect x="228" y="221" width="60" height="21" rx="10.5" fill="#F7EBD4"/>
+      <text x="258" y="235.5" font-size="11" font-weight="600" fill="#B07A28" text-anchor="middle">建议更新</text>
+      <text x="195" y="268" font-size="12" font-weight="400" fill="#8C8578" text-anchor="middle">安装包 1.8 MB · 设备在线，可随时升级</text>
+
+      <!-- 更新内容卡 -->
+      <rect x="20" y="306" width="350" height="252" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="336" font-size="15" font-weight="600" fill="#3B362E">更新内容</text>
+      <text x="354" y="336" font-size="12" font-weight="400" fill="#B3AB9D" text-anchor="end">2026-12-01</text>
+
+      <circle cx="41" cy="363" r="3" fill="#7BA05B"/>
+      <text x="52" y="368" font-size="13.5" font-weight="400" fill="#3B362E">优化夜间低音量哭声识别准确率，减少</text>
+      <text x="52" y="388" font-size="13.5" font-weight="400" fill="#3B362E">环境杂音误报</text>
+
+      <circle cx="41" cy="413" r="3" fill="#7BA05B"/>
+      <text x="52" y="418" font-size="13.5" font-weight="400" fill="#3B362E">修复部分 2.4GHz 路由器下偶发断连后</text>
+      <text x="52" y="438" font-size="13.5" font-weight="400" fill="#3B362E">重连偏慢的问题</text>
+
+      <circle cx="41" cy="463" r="3" fill="#7BA05B"/>
+      <text x="52" y="468" font-size="13.5" font-weight="400" fill="#3B362E">提升 Wi-Fi 信号波动时的音频传输稳定性</text>
+
+      <rect x="36" y="486" width="318" height="1" fill="#F2EDE2"/>
+      <text x="36" y="512" font-size="12.5" font-weight="400" fill="#8C8578">安装包大小</text>
+      <text x="354" y="512" font-size="12.5" font-weight="500" fill="#3B362E" text-anchor="end">1.8 MB</text>
+      <text x="36" y="540" font-size="12.5" font-weight="400" fill="#8C8578">完整性保护</text>
+      <text x="354" y="540" font-size="12.5" font-weight="500" fill="#55823F" text-anchor="end">SHA-256 自动校验</text>
+
+      <!-- 升级须知卡 -->
+      <rect x="20" y="572" width="350" height="84" rx="16" fill="#EDE6D8"/>
+      <text x="36" y="596" font-size="11.5" font-weight="400" fill="#8C8578">• 升级约需 1 分钟，期间设备将重启并短暂离线，请确</text>
+      <text x="45" y="614" font-size="11.5" font-weight="400" fill="#8C8578">保 USB 供电稳定，切勿断电。</text>
+      <text x="36" y="636" font-size="11.5" font-weight="400" fill="#8C8578">• 校验异常时设备会自动保留旧版本并恢复监护。</text>
+
+      <!-- 底部主 CTA + 重新检查 -->
+      <rect x="20" y="714" width="350" height="50" rx="25" fill="#7BA05B"/>
+      <g transform="translate(109,731) scale(0.6667)" fill="none">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M7 10l5 5 5-5" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M12 15V3" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
+      </g>
+      <text x="133" y="744" font-size="15" font-weight="600" fill="#FFFFFF">下载并安装（1.8 MB）</text>
+      <text x="195" y="792" font-size="13" font-weight="500" fill="#8C8578" text-anchor="middle">重新检查更新</text>
+
+      <rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/>
+    </svg>
+  </div>
+
+  <!-- 屏 4：33 固件版本 · 升级确认弹框 -->
+  <div class="shot">
+    <div class="lab">33 · 固件版本 · 升级确认弹框<small>品牌统一弹框基底（遮罩 #00000059 / 白卡 w334 r20 严格居中 / 双按钮 142×46）</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E">9:41</text>
+      <g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g>
+      <g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g>
+
+      <!-- 背景页（发现新版本） -->
+      <g transform="translate(20,56)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E">固件版本</text>
+      <rect x="20" y="96" width="350" height="196" rx="20" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <circle cx="195" cy="148" r="32" fill="#F7EBD4"/>
+      <g transform="translate(180,133) scale(1.25)" fill="none"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="#B07A28" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 10l5 5 5-5" stroke="#B07A28" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 15V3" stroke="#B07A28" stroke-width="2" stroke-linecap="round"/></g>
+      <text x="195" y="207" font-size="20" font-weight="700" fill="#3B362E" text-anchor="middle">发现新版本 v1.2.1</text>
+      <text x="195" y="236" font-size="12.5" font-weight="500" fill="#8C8578" text-anchor="middle">当前 v1.2.0 → v1.2.1</text>
+      <rect x="20" y="306" width="350" height="252" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="336" font-size="15" font-weight="600" fill="#3B362E">更新内容</text>
+      <rect x="20" y="572" width="350" height="84" rx="16" fill="#EDE6D8"/>
+      <rect x="20" y="714" width="350" height="50" rx="25" fill="#7BA05B"/>
+      <text x="195" y="744" font-size="15" font-weight="600" fill="#FFFFFF" text-anchor="middle">下载并安装（1.8 MB）</text>
+
+      <!-- 半透明遮罩 #00000059 -->
+      <rect width="390" height="844" fill="#000000" opacity="0.35"/>
+
+      <!-- 严格垂直居中白卡 w334 h256 y=294 (中心 422) -->
+      <rect x="28" y="294" width="334" height="256" rx="20" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="195" y="336" font-size="18" font-weight="700" fill="#3B362E" text-anchor="middle">确认升级固件</text>
+      <text x="195" y="362" font-size="13" font-weight="500" fill="#55823F" text-anchor="middle">v1.2.0 → v1.2.1（1.8 MB）</text>
+
+      <text x="48" y="396" font-size="13" font-weight="400" fill="#3B362E">升级约需 1 分钟，期间设备将重启并短暂</text>
+      <text x="48" y="418" font-size="13" font-weight="400" fill="#3B362E">离线，完成后自动恢复实时监护。</text>
+
+      <rect x="48" y="434" width="294" height="32" rx="8" fill="#F7EBD4"/>
+      <text x="195" y="454.5" font-size="11.5" font-weight="500" fill="#B07A28" text-anchor="middle">请确保供电稳定，升级过程中切勿断电</text>
+
+      <!-- 等宽双按钮 142×46 r23 -->
+      <rect x="48" y="484" width="142" height="46" rx="23" fill="#FFFFFF" stroke="#E5DECF"/>
+      <text x="119" y="512" font-size="15" font-weight="600" fill="#8C8578" text-anchor="middle">取消</text>
+      <rect x="200" y="484" width="142" height="46" rx="23" fill="#7BA05B"/>
+      <text x="271" y="512" font-size="15" font-weight="600" fill="#FFFFFF" text-anchor="middle">开始升级</text>
+
+      <rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/>
+    </svg>
+  </div>
+
+  <!-- 屏 5：33 固件版本 · 下载与安装中（OTA 进行态） -->
+  <div class="shot">
+    <div class="lab">33 · 固件版本 · 下载与安装中<small>1.5s 轮询驱动真实百分比 + 三步进度条（下发→下载→校验重启）+ 切页可续接</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="s5" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#73664D" flood-opacity="0.08"/></filter>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E">9:41</text>
+      <g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g>
+      <g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g>
+
+      <g transform="translate(20,56)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E">固件版本</text>
+
+      <!-- 进度主卡 -->
+      <rect x="20" y="96" width="350" height="284" rx="20" fill="#FFFFFF" stroke="#EBE3D4" filter="url(#s5)"/>
+      <circle cx="195" cy="148" r="32" fill="#E9F0E1"/>
+      <!-- 环绕旋转进度弧 -->
+      <circle cx="195" cy="148" r="32" fill="none" stroke="#7BA05B" stroke-width="2.6" stroke-dasharray="128 74" stroke-linecap="round" transform="rotate(-90 195 148)"/>
+      <g transform="translate(181,134) scale(1.1667)" fill="none">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="#55823F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M7 10l5 5 5-5" stroke="#55823F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M12 15V3" stroke="#55823F" stroke-width="2" stroke-linecap="round"/>
+      </g>
+
+      <text x="195" y="206" font-size="19" font-weight="700" fill="#3B362E" text-anchor="middle">正在下载固件</text>
+      <text x="195" y="230" font-size="12.5" font-weight="400" fill="#8C8578" text-anchor="middle">目标版本 v1.2.1 · 设备正在接收镜像</text>
+
+      <!-- 百分比与进度条 -->
+      <text x="40" y="266" font-size="12.5" font-weight="500" fill="#8C8578">下载进度</text>
+      <text x="350" y="266" font-size="18" font-weight="700" fill="#55823F" text-anchor="end">64%</text>
+      <rect x="40" y="278" width="310" height="10" rx="5" fill="#EDE6D8"/>
+      <rect x="40" y="278" width="198" height="10" rx="5" fill="#7BA05B"/>
+
+      <!-- 三步状态条（规范 §8：20px 圆点 + 连接线） -->
+      <rect x="90" y="325" width="93" height="2" rx="1" fill="#7BA05B"/>
+      <rect x="207" y="325" width="93" height="2" rx="1" fill="#EBE3D4"/>
+
+      <circle cx="78" cy="326" r="10" fill="#7BA05B"/>
+      <g transform="translate(72,320) scale(0.5)" fill="none"><path d="M20 6L9 17l-5-5" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="78" y="355" font-size="11" font-weight="500" fill="#55823F" text-anchor="middle">下发指令</text>
+
+      <circle cx="195" cy="326" r="14" fill="#E9F0E1"/>
+      <circle cx="195" cy="326" r="10" fill="#7BA05B"/>
+      <text x="195" y="330" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">2</text>
+      <text x="195" y="355" font-size="11" font-weight="600" fill="#3B362E" text-anchor="middle">下载传输</text>
+
+      <circle cx="312" cy="326" r="10" fill="#EDE6D8"/>
+      <text x="312" y="330" font-size="11" font-weight="600" fill="#8C8578" text-anchor="middle">3</text>
+      <text x="312" y="355" font-size="11" font-weight="400" fill="#B3AB9D" text-anchor="middle">校验重启</text>
+
+      <!-- 琥珀不断电提示条 -->
+      <rect x="20" y="394" width="350" height="40" rx="12" fill="#F7EBD4"/>
+      <circle cx="42" cy="414" r="8" fill="#D99A3D"/>
+      <rect x="41" y="409.5" width="2" height="5.5" rx="1" fill="#FFFFFF"/>
+      <circle cx="42" cy="417.5" r="1.1" fill="#FFFFFF"/>
+      <text x="58" y="418.5" font-size="12" font-weight="500" fill="#B07A28">升级期间请勿断开设备电源或关闭 Wi-Fi</text>
+
+      <!-- 更新内容预览卡（等待期缓解焦虑） -->
+      <rect x="20" y="448" width="350" height="176" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="478" font-size="14.5" font-weight="600" fill="#3B362E">v1.2.1 更新内容</text>
+      <circle cx="41" cy="505" r="2.8" fill="#7BA05B"/>
+      <text x="52" y="510" font-size="13" font-weight="400" fill="#8C8578">优化夜间低音量哭声识别准确率，减少误报</text>
+      <circle cx="41" cy="539" r="2.8" fill="#7BA05B"/>
+      <text x="52" y="544" font-size="13" font-weight="400" fill="#8C8578">修复部分 2.4GHz 路由器偶发断连重连慢问题</text>
+      <circle cx="41" cy="573" r="2.8" fill="#7BA05B"/>
+      <text x="52" y="578" font-size="13" font-weight="400" fill="#8C8578">提升信号波动时的音频传输稳定性</text>
+      <text x="36" y="608" font-size="11.5" font-weight="400" fill="#B3AB9D">下载完成后将自动校验 SHA-256 并重启设备</text>
+
+      <!-- 底部禁用 CTA + 后台继续提示 -->
+      <rect x="20" y="724" width="350" height="50" rx="25" fill="#EDE6D8"/>
+      <text x="195" y="754" font-size="15" font-weight="600" fill="#A39B8C" text-anchor="middle">升级进行中（64%）</text>
+      <text x="195" y="796" font-size="11" font-weight="400" fill="#B3AB9D" text-anchor="middle">离开此页面不会中断升级，稍后可回来查看结果</text>
+
+      <rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/>
+    </svg>
+  </div>
+
+</div>
+
+<!-- ==================== 第三组：结果态与边界态 ==================== -->
+<h2 class="sec-h">三、结果态与边界态（升级成功 · 升级失败 · 设备离线）</h2>
+<p class="sec-sub">设备重启以新版本回连即自动进入成功态；任一阶段超时或校验失败落入失败态（映射中文可读原因 + 3 条人类语言排查 + 一键重试）；离线态清晰告知原因并禁用升级入口。</p>
+
+<div class="board">
+
+  <!-- 屏 6：33 固件版本 · 升级成功 -->
+  <div class="shot">
+    <div class="lab">33 · 固件版本 · 升级成功（done）<small>设备以目标版本重启回连自动收敛，展示已生效的更新摘要</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="s6" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#73664D" flood-opacity="0.08"/></filter>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E">9:41</text>
+      <g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g>
+      <g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g>
+
+      <g transform="translate(20,56)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E">固件版本</text>
+
+      <!-- 成功主卡 -->
+      <rect x="20" y="96" width="350" height="226" rx="20" fill="#FFFFFF" stroke="#EBE3D4" filter="url(#s6)"/>
+      <circle cx="195" cy="156" r="40" fill="#E9F0E1" opacity="0.5"/>
+      <circle cx="195" cy="156" r="32" fill="#E9F0E1"/>
+      <g transform="translate(179,140) scale(1.3333)" fill="none">
+        <path d="M20 6L9 17l-5-5" stroke="#55823F" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="195" y="220" font-size="20" font-weight="700" fill="#55823F" text-anchor="middle">升级成功</text>
+      <text x="195" y="246" font-size="13" font-weight="400" fill="#8C8578" text-anchor="middle">设备已重启并恢复正常监护</text>
+      <rect x="125" y="264" width="140" height="26" rx="13" fill="#E9F0E1"/>
+      <text x="195" y="281.5" font-size="12.5" font-weight="600" fill="#55823F" text-anchor="middle">v1.2.0 → v1.2.1</text>
+
+      <!-- 本次已更新内容卡 -->
+      <rect x="20" y="336" width="350" height="218" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="366" font-size="15" font-weight="600" fill="#3B362E">本次已更新内容</text>
+
+      <circle cx="41" cy="395" r="3" fill="#7BA05B"/>
+      <text x="52" y="400" font-size="13.5" font-weight="400" fill="#3B362E">优化夜间低音量哭声识别准确率，减少</text>
+      <text x="52" y="420" font-size="13.5" font-weight="400" fill="#3B362E">环境杂音误报</text>
+
+      <circle cx="41" cy="445" r="3" fill="#7BA05B"/>
+      <text x="52" y="450" font-size="13.5" font-weight="400" fill="#3B362E">修复部分 2.4GHz 路由器下偶发断连问题</text>
+
+      <circle cx="41" cy="477" r="3" fill="#7BA05B"/>
+      <text x="52" y="482" font-size="13.5" font-weight="400" fill="#3B362E">提升信号波动时的音频传输稳定性</text>
+
+      <rect x="36" y="504" width="318" height="1" fill="#F2EDE2"/>
+      <text x="36" y="532" font-size="13" font-weight="400" fill="#8C8578">当前运行版本</text>
+      <text x="354" y="532" font-size="13" font-weight="600" fill="#55823F" text-anchor="end">v1.2.1 · 已是最新</text>
+
+      <!-- 底部完成 CTA -->
+      <rect x="20" y="746" width="350" height="50" rx="25" fill="#7BA05B"/>
+      <text x="195" y="776" font-size="15" font-weight="600" fill="#FFFFFF" text-anchor="middle">完成，返回设备详情</text>
+
+      <rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/>
+    </svg>
+  </div>
+
+  <!-- 屏 7：33 固件版本 · 升级失败 -->
+  <div class="shot">
+    <div class="lab">33 · 固件版本 · 升级失败（failed）<small>映射服务端失败码中文说明 + 3 条排查建议 + 重新尝试升级 / 暂不升级</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="s7" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#73664D" flood-opacity="0.08"/></filter>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E">9:41</text>
+      <g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g>
+      <g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g>
+
+      <g transform="translate(20,56)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E">固件版本</text>
+
+      <!-- 失败主卡 -->
+      <rect x="20" y="96" width="350" height="218" rx="20" fill="#FFFFFF" stroke="#EBE3D4" filter="url(#s7)"/>
+      <circle cx="195" cy="152" r="34" fill="#F8E3DE"/>
+      <g transform="translate(179,136) scale(1.3333)">
+        <circle cx="12" cy="12" r="10" fill="#D96A5B"/>
+        <line x1="12" y1="7" x2="12" y2="13" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
+        <circle cx="12" cy="17" r="1.2" fill="#FFFFFF"/>
+      </g>
+      <text x="195" y="216" font-size="19" font-weight="700" fill="#D96A5B" text-anchor="middle">升级未能完成</text>
+      <text x="195" y="244" font-size="13" font-weight="400" fill="#8C8578" text-anchor="middle">固件校验失败，设备已拒绝刷写并恢复监护</text>
+      <rect x="135" y="264" width="120" height="24" rx="12" fill="#EDE6D8"/>
+      <text x="195" y="280" font-size="11.5" font-weight="500" fill="#8C8578" text-anchor="middle">当前仍运行 v1.2.0</text>
+
+      <!-- 建议排查卡 -->
+      <rect x="20" y="328" width="350" height="196" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="358" font-size="15" font-weight="600" fill="#3B362E">建议排查</text>
+
+      <circle cx="45" cy="388" r="9.5" fill="#EDE6D8"/>
+      <text x="45" y="392" font-size="11" font-weight="600" fill="#8C8578" text-anchor="middle">1</text>
+      <text x="63" y="393" font-size="13" font-weight="400" fill="#3B362E">确认设备 USB 供电稳定，未在途中松动</text>
+
+      <circle cx="45" cy="426" r="9.5" fill="#EDE6D8"/>
+      <text x="45" y="430" font-size="11" font-weight="600" fill="#8C8578" text-anchor="middle">2</text>
+      <text x="63" y="431" font-size="13" font-weight="400" fill="#3B362E">确认设备所在位置的 Wi-Fi 信号畅通稳定</text>
+
+      <circle cx="45" cy="464" r="9.5" fill="#EDE6D8"/>
+      <text x="45" y="468" font-size="11" font-weight="600" fill="#8C8578" text-anchor="middle">3</text>
+      <text x="63" y="469" font-size="13" font-weight="400" fill="#3B362E">若设备长时间未恢复在线，可重新插拔电</text>
+      <text x="63" y="489" font-size="13" font-weight="400" fill="#3B362E">源后再发起升级</text>
+
+      <!-- 底部双按钮 -->
+      <rect x="20" y="684" width="350" height="50" rx="25" fill="#7BA05B"/>
+      <g transform="translate(137,701) scale(0.6667)" fill="none">
+        <path d="M21 12a9 9 0 1 1-3-6.7L21 8" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M21 3v5h-5" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="161" y="714" font-size="15" font-weight="600" fill="#FFFFFF">重新尝试升级</text>
+
+      <rect x="20" y="746" width="350" height="48" rx="24" fill="#FFFFFF" stroke="#E5DECF"/>
+      <text x="195" y="775" font-size="15" font-weight="600" fill="#8C8578" text-anchor="middle">暂不升级，返回</text>
+
+      <rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/>
+    </svg>
+  </div>
+
+  <!-- 屏 8：33 固件版本 · 设备离线态 -->
+  <div class="shot">
+    <div class="lab">33 · 固件版本 · 设备离线态<small>顶部琥珀离线提示条 + 灰化版本卡 + 禁用按钮 + 底部「刷新设备状态」</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="s8" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#73664D" flood-opacity="0.08"/></filter>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="44" font-size="15" font-weight="600" fill="#3B362E">9:41</text>
+      <g transform="translate(296,25)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,25)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><path d="M6 10.4C7.2 9.4 8.8 9.4 10 10.4" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.8" r="1.1" fill="#3B362E"/></g>
+      <g transform="translate(341,25)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.5" fill="none"/><rect x="2.5" y="2.5" width="13" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round"/></g>
+
+      <g transform="translate(20,56)" fill="none"><path d="M15 18l-6-6 6-6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+      <text x="56" y="74" font-size="17" font-weight="600" fill="#3B362E">固件版本</text>
+
+      <!-- 顶部琥珀离线提示条（对齐 12.1 离线条） -->
+      <rect x="20" y="96" width="350" height="38" rx="12" fill="#F7EBD4"/>
+      <g transform="translate(34,107) scale(0.6667)" fill="none">
+        <path d="M5 12.55a11 11 0 0 1 14.08 0" stroke="#B07A28" stroke-width="2" stroke-linecap="round"/>
+        <path d="M1.42 9a16 16 0 0 1 21.16 0" stroke="#B07A28" stroke-width="2" stroke-linecap="round"/>
+        <path d="M8.53 16.11a6 6 0 0 1 6.95 0" stroke="#B07A28" stroke-width="2" stroke-linecap="round"/>
+        <line x1="1" y1="1" x2="23" y2="23" stroke="#B07A28" stroke-width="2" stroke-linecap="round"/>
+      </g>
+      <text x="58" y="119.5" font-size="12" font-weight="500" fill="#B07A28">设备当前离线，上线后才能检查与升级固件</text>
+
+      <!-- 离线概览卡 -->
+      <rect x="20" y="148" width="350" height="202" rx="20" fill="#FFFFFF" stroke="#EBE3D4" filter="url(#s8)"/>
+      <circle cx="195" cy="200" r="32" fill="#EDE6D8"/>
+      <g transform="translate(177,182) scale(1.5)" fill="none">
+        <path d="M8 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" stroke="#B3AB9D" stroke-width="1.8"/>
+        <path d="M14.8 9.5a2.8 2.8 0 1 1-5.6 0a2.8 2.8 0 1 1 5.6 0z" stroke="#B3AB9D" stroke-width="1.8"/>
+        <path d="M8 19C9.2 17.6 10.6 16.9 12 16.9C13.4 16.9 14.8 17.6 16 19" stroke="#B3AB9D" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M5.5 22C7.3 19.8 9.5 18.8 12 18.8C14.5 18.8 16.7 19.8 18.5 22" stroke="#B3AB9D" stroke-width="1.8" stroke-linecap="round"/>
+      </g>
+      <text x="195" y="258" font-size="20" font-weight="700" fill="#8C8578" text-anchor="middle">v1.2.0</text>
+      <rect x="161" y="270" width="68" height="22" rx="11" fill="#EDE6D8"/>
+      <text x="195" y="285" font-size="11.5" font-weight="500" fill="#8C8578" text-anchor="middle">设备离线</text>
+      <text x="195" y="318" font-size="12" font-weight="400" fill="#B3AB9D" text-anchor="middle">请确认设备电源与 Wi-Fi 连接正常</text>
+
+      <!-- 固件信息卡 -->
+      <rect x="20" y="364" width="350" height="162" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="394" font-size="15" font-weight="600" fill="#3B362E">固件信息</text>
+      <text x="36" y="428" font-size="13.5" font-weight="400" fill="#8C8578">所属设备</text>
+      <text x="354" y="428" font-size="13.5" font-weight="500" fill="#3B362E" text-anchor="end">BabyMonitor-3004</text>
+      <rect x="36" y="446" width="318" height="1" fill="#F2EDE2"/>
+      <text x="36" y="468" font-size="13.5" font-weight="400" fill="#8C8578">上次版本</text>
+      <text x="354" y="468" font-size="13.5" font-weight="500" fill="#8C8578" text-anchor="end">v1.2.0</text>
+      <rect x="36" y="486" width="318" height="1" fill="#F2EDE2"/>
+      <text x="36" y="508" font-size="13.5" font-weight="400" fill="#8C8578">设备状态</text>
+      <circle cx="318" cy="503.5" r="3.5" fill="#B3AB9D"/>
+      <text x="354" y="508" font-size="13.5" font-weight="500" fill="#8C8578" text-anchor="end">离线</text>
+
+      <!-- 底部禁用 CTA + 刷新链接 -->
+      <rect x="20" y="714" width="350" height="50" rx="25" fill="#EDE6D8"/>
+      <text x="195" y="744" font-size="15" font-weight="600" fill="#A39B8C" text-anchor="middle">设备离线，暂不可升级</text>
+      <text x="195" y="792" font-size="13" font-weight="500" fill="#55823F" text-anchor="middle">刷新设备状态</text>
+
+      <rect x="128" y="826" width="134" height="5" rx="2.5" fill="#3B362E" opacity="0.2"/>
+    </svg>
+  </div>
+
+</div>
+
+<!-- ==================== 设计规格与工程对齐 ==================== -->
+<section class="spec">
+  <h2>设计规范与工程对齐（§5.10）</h2>
+  <p class="sub">本节与《宝宝监控App-设计规范-v1.1.md》v1.1.41 同源，可直接指导 uni-app 页面开发与后端字段对接。</p>
+
+  <div class="grid">
+    <div class="card">
+      <h3>一、入口与权限（17 → 33）</h3>
+      <table>
+        <tr><td>主入口</td><td>设备详情页「连接信息」卡第 4 行「固件版本」，行高 ≥44px</td></tr>
+        <tr><td>所有者展示</td><td>无更新：<code>v1.2.0 ›</code>；有更新：<code>v1.2.0</code> + 琥珀胶囊 <code>新版本</code>（44×18 r9）+ <code>›</code></td></tr>
+        <tr><td>快捷入口</td><td>17 页琥珀更新条「发现新版本 v1.2.1，建议更新 · 去更新 ›」点击亦统一跳入 33 页（移除 17 页内嵌的 OTA 确认/进度两枚重弹框，升级流收敛至单页）</td></tr>
+        <tr><td>成员权限</td><td>家庭成员为只读（P-02）：17 页「固件版本」行仅展示 <code>v1.2.0</code>，无「新版本」徽章与箭头、不可进入；琥珀条保持隐藏</td></tr>
+        <tr><td>旧固件兼容</td><td>旧固件未上报 <code>fwVersion</code> 时，17 页显示 <code>-- ›</code>；进入 33 页提示「当前旧版固件暂不支持远程升级，请通过串口烧录升级」并禁用按钮</td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3>二、页面骨架与视觉规格</h3>
+      <table>
+        <tr><td>路由建议</td><td><code>/pages/firmware/index</code>（二级页，无 TabBar）</td></tr>
+        <tr><td>导航栏</td><td>单行吸顶（对齐 17 / 27 / 29）：<code>ic-chevron-left</code> 24px + <code>固件版本</code> 17/600</td></tr>
+        <tr><td>顶部主卡</td><td><code>r20</code> 白卡 + 1px <code>#EBE3D4</code> + 状态卡轻投影；圆底 64~68px（绿/琥珀/红/灰随状态语义）</td></tr>
+        <tr><td>信息/日志卡</td><td><code>r16</code> 白卡 + 1px <code>#EBE3D4</code>；卡内标题 15/600；内部分割线 <code>#F2EDE2</code></td></tr>
+        <tr><td>说明卡</td><td><code>r16</code> 中性底 <code>#EDE6D8</code>（v1.1.40 口径）；11.5px <code>#8C8578</code> 条列说明</td></tr>
+        <tr><td>主按钮</td><td>复用 <code>AppButton size="cta"</code>（h50 r25 绿底白字）；禁用态 <code>#EDE6D8</code> 底 + <code>#A39B8C</code> 字</td></tr>
+        <tr><td>确认弹框</td><td>同 25 / 32 基底：遮罩 <code>#00000059</code> + 白卡 <code>w334 r20</code> 严格垂直居中 + 双按钮 <code>142×46 r23</code></td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3>三、状态机与交互流转</h3>
+      <table>
+        <tr><td>进页检查</td><td><code>onShow</code> 拉取 <code>GET /api/baby/device</code>：若 <code>otaState</code> 为进行中则直入「下载与安装中」续接进度；离线入「离线态」；有 <code>firmwareUpdate</code> 入「发现新版本」；否则入「已是最新」</td></tr>
+        <tr><td>手动检测</td><td>点击「检查更新」→ 切「检查中」态（最少展示 400ms 防闪屏）→ 重新拉取 <code>/api/baby/device</code>：无更新回「已是最新」并 toast「当前已是最新版本」；有更新平滑切「发现新版本」</td></tr>
+        <tr><td>下载安装</td><td>点击「下载并安装」→ 弹「确认升级固件」→ 点击「开始升级」调 <code>POST /api/baby/ota/trigger</code> → 切「下载与安装中」并启动 1.5s 轮询</td></tr>
+        <tr><td>三步映射</td><td><code>triggered</code> = 步 1 激活（「正在下发升级指令…」）；<code>downloading</code> = 步 2 激活 + 百分比进度条；<code>rebooting</code> = 步 3 激活（「校验通过，设备重启中…」，进度 100%）</td></tr>
+        <tr><td>切页续接</td><td>升级进行中允许左上角返回，不中断设备端下载；<code>onHide</code> 停轮询，再次进入 33 页时由 <code>otaState</code> 自动续接</td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3>四、后端职责与工程边界（直接照做）</h3>
+      <table>
+        <tr><td>后端现状</td><td><code>otaStore.js</code> / <code>routes/ota.js</code> / <code>routes/baby.js</code> 已实现完整 OTA，<b>禁止重写或新建 /ota/check</b>；检查更新直接复调 <code>GET /api/baby/device</code>（按 mtime 自动感知新发版）</td></tr>
+        <tr><td>后端唯一增补</td><td><code>server/src/routes/baby.js</code> 的 <code>firmwareUpdate</code> 补透出 <code>publishedAt: update.publishedAt</code>（1 行，为 0 时前端隐藏日期），跑 <code>pnpm test</code></td></tr>
+        <tr><td>离线缓存</td><td><code>cache.ts</code> 新增 <code>LAST_FW_VERSION</code>，在线拉到 <code>fwVersion</code> 时写入，离线展示上次版本，无缓存显示 <code>--</code></td></tr>
+        <tr><td>结果快照</td><td>触发升级前暂存 <code>fromVersion</code> 与 <code>notes</code> 供成功页展示；<b>仅本会话亲历进行态</b>才进成功/失败页，忽略历史 <code>done/failed</code></td></tr>
+        <tr><td>17 页清理</td><td>删去 <code>device-detail/index.vue</code> 原内嵌 OTA 两枚弹框与轮询；升级中回 17 页显示「升级中 XX% ›」点进 33 续接</td></tr>
+        <tr><td>notes / 体积</td><td><code>notes</code> 按 <code>\n</code> 拆绿点列表，空则兜底「常规稳定性与性能优化」；<code>size</code> 转 MB（1 位小数）</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <div class="flow">
+    <b>完整用户路径：</b>设备详情（17）点「固件版本」或琥珀更新条 → <b>固件版本详情（33）</b> →
+    ① 在线无更新：展示「已是最新」→ 点「检查更新」→「检查中」→ 发现新版本 / 轻提示已是最新；
+    ② 发现新版本：查看更新日志与体积 → 点「下载并安装」→ 二次确认弹框 →「开始升级」→「下载与安装中（下发 → 下载 XX% → 校验重启）」→「升级成功」/「升级失败（含排查与一键重试）」；
+    ③ 设备离线：展示「离线态」+ 禁用升级 +「刷新设备状态」。
+  </div>
+
+  <div class="note">
+    <b>设计取舍说明：</b>① <b>为何将 OTA 从 17 页弹框迁入 33 独立页？</b>原 17 页内嵌「确认弹框 + 进度弹框」只能在有更新时被动弹出，无法展示版本详情、无法手动「检查更新」、也无空间展示完整更新日志与失败排查建议；收敛到 33 页后，17 页「固件版本」行与琥珀条均作为清晰入口，职责单一。② <b>为何保留「开始升级」二次确认？</b>婴儿监护场景中，升级重启会导致 ~1 分钟监护中断，点击「下载并安装」后用品牌确认框明示「短暂离线 + 勿断电」可有效防止家长误触。③ 本文件为纯矢量设计稿与规范文档，不含业务代码改动。
+  </div>
+</section>
+
+</body>
+</html>

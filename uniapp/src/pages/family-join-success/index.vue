@@ -9,6 +9,7 @@ import { fetchBabyStatus } from '@/api/baby';
 import { CACHE_KEY } from '@/constants/cache';
 import { colors } from '@/constants/colors';
 import { getIcon } from '@/utils/icons';
+import { navigateToMainTab } from '@/utils/mainTab';
 import { storage } from '@/utils/storage';
 
 const deviceName = ref('宝宝监护器');
@@ -27,7 +28,7 @@ onShow(() => {
 });
 
 function goHome() {
-  uni.switchTab({ url: '/pages/home/index' });
+  navigateToMainTab('home');
 }
 </script>
 

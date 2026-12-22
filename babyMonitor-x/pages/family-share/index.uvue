@@ -1,0 +1,883 @@
+<script setup lang="ts">
+/**
+ * 分享给家人（设计板 19 系列 / 设计定义补全 P-08、S-07 / uni-app x 蒸汽模式 UCSS 版）
+ *
+ * owner 形态：成员列表（所有者/只读徽章、待确认可撤销）+ 扫码加入二维码
+ * （5 分钟有效，免确认，带可见倒计时与手动刷新）+「分享二维码」+「邀请」入口（需对方确认，24h）。
+ * member 形态：只读列表 + 底部「退出家庭共享」。
+ *
+ * 蒸汽模式改造要点：
+ * - 废弃 `uqrcodejs` + `uni.createCanvasContext` + `uni.canvasToTempFilePath`，改用纯 TS
+ *   `encodeQrPngDataUri` 直出 1-bit PNG Data URI 渲染 `<image>`，相册保存经文件系统落盘 PNG；
+ * - 固定顶栏 + `<scroll-view>` 替代 `.sticky-top`；显式 `<view class="list-divider" />` 替代兄弟分割线；
+ * - App 端条件编译使用 `#ifdef APP`；`uni.setClipboardData` 与相册保存均包裹 try/catch 安全降级。
+ */
+import type { FamilyInviteData, FamilyMemberData, FamilyOverviewData, JoinCodeData } from '@/api/family';
+import { computed, onBeforeUnmount, ref } from 'vue';
+import { fetchBabyStatus } from '@/api/baby';
+import {
+  createFamilyInvite,
+  fetchFamilyOverview,
+  fetchJoinCode,
+  removeFamilyMember,
+  revokeFamilyInvite,
+} from '@/api/family';
+import { resolveAppModal, showAppModal, showAppModalInput } from '@/utils/appModal';
+import { resolveAppSheet, showAppSheet } from '@/utils/appSheet';
+import {
+  avatarInitial,
+  buildJoinQrPayload,
+  clearFamilyIdentity,
+  familyErrorMessage,
+  formatJoinedAt,
+  getFamilyMember,
+  getFamilyRole,
+} from '@/utils/family';
+import { bytesToBase64, encodeQrPngBytes, encodeQrPngDataUri } from '@/utils/qrcode';
+import { resolveServerUrl } from '@/utils/server';
+import { clearPairingRecords, hasLocalPairing } from '@/utils/storage';
+
+/* ------------------------------------------------------------------ */
+/*  状态                                                                */
+/* ------------------------------------------------------------------ */
+
+const role = ref<'owner' | 'member' | 'none'>('none');
+const overview = ref<FamilyOverviewData | null>(null);
+const joinCode = ref<JoinCodeData | null>(null);
+const ownerConnected = ref(true);
+const serverUrl = ref('');
+
+/** 待移除成员（自定义确认弹框，板⑤） */
+const removeTarget = ref<FamilyMemberData | null>(null);
+/** 新建邀请（弹框展示邀请码 + 邀请二维码，带外交付） */
+const invite = ref<FamilyInviteData | null>(null);
+
+let codeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 倒计时驱动（设计板 19 v1.1.29：二维码下方可见倒计时 + 手动刷新） */
+const nowTick = ref(Date.now());
+let countdownTimer: ReturnType<typeof setInterval> | null = null;
+
+const pendingCount = computed(() => overview.value?.invites?.length ?? 0);
+
+/** 扫码加入二维码内容 */
+const joinQrPayload = computed(() => {
+  if (!joinCode.value || !serverUrl.value)
+    return '';
+  return buildJoinQrPayload({ kind: 'join', server: serverUrl.value, code: joinCode.value.code });
+});
+
+/** 扫码加入二维码 Data URI（<image> 原生直显，零 Canvas 时序依赖） */
+const joinQrSrc = computed(() => {
+  if (!joinQrPayload.value)
+    return '';
+  try {
+    return encodeQrPngDataUri(joinQrPayload.value, { modulePx: 6, quietModules: 2 });
+  }
+  catch (e) {
+    console.warn('[FamilyQR] encode join qr failed', e);
+    return '';
+  }
+});
+
+/** 邀请弹框二维码 Data URI */
+const inviteQrSrc = computed(() => {
+  if (!invite.value || !serverUrl.value)
+    return '';
+  try {
+    const content = buildJoinQrPayload({
+      kind: 'invite',
+      server: serverUrl.value,
+      code: invite.value.code,
+      name: invite.value.name,
+    });
+    return encodeQrPngDataUri(content, { modulePx: 5, quietModules: 2 });
+  }
+  catch (e) {
+    console.warn('[FamilyQR] encode invite qr failed', e);
+    return '';
+  }
+});
+
+/** 加入码剩余秒数（0 = 已过期，等待 scheduleCodeRefresh 自动换新） */
+const joinCodeRemainSec = computed(() => {
+  if (!joinCode.value)
+    return 0;
+  return Math.max(0, Math.ceil((joinCode.value.expiresAt - nowTick.value) / 1000));
+});
+
+/** 「剩余 4:32」格式 */
+const joinCodeRemainText = computed(() => {
+  const s = joinCodeRemainSec.value;
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return `${mm}:${ss.toString().padStart(2, '0')}`;
+});
+
+function startCountdown() {
+  if (countdownTimer)
+    return;
+  nowTick.value = Date.now();
+  countdownTimer = setInterval(() => {
+    nowTick.value = Date.now();
+  }, 1000);
+}
+
+function stopCountdown() {
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+}
+
+function toast(title: string) {
+  uni.showToast({ title, icon: 'none' });
+}
+
+function safeCopyText(data: string, successTip = '已复制') {
+  try {
+    uni.setClipboardData({
+      data,
+      success: () => toast(successTip),
+      fail: () => toast('复制失败，请手动记录加入码'),
+    });
+  }
+  catch {
+    toast('当前调试基座暂未编入剪贴板模块，请先手动记录加入码');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  进入与离开                                                           */
+/* ------------------------------------------------------------------ */
+
+onShow(() => {
+  serverUrl.value = resolveServerUrl();
+  if (!hasLocalPairing()) {
+    toast('请先配对设备');
+    setTimeout(() => uni.navigateBack(), 600);
+    return;
+  }
+  role.value = getFamilyRole();
+  if (role.value === 'none') {
+    uni.reLaunch({ url: '/pages/home/index' });
+    return;
+  }
+  refreshAll();
+  if (role.value === 'owner')
+    startCountdown();
+});
+
+onHide(() => {
+  stopCountdown();
+  resolveAppModal(false);
+  resolveAppSheet(-1);
+});
+
+onBeforeUnmount(() => {
+  stopCountdown();
+  if (codeRefreshTimer) {
+    clearTimeout(codeRefreshTimer);
+    codeRefreshTimer = null;
+  }
+});
+
+function refreshAll() {
+  fetchFamilyOverview().then((data) => {
+    overview.value = data;
+  }).catch(e => toast(familyErrorMessage(e)));
+
+  fetchBabyStatus().then((s) => {
+    ownerConnected.value = s.isOnline;
+  }).catch(() => {});
+
+  if (role.value === 'owner') {
+    refreshJoinCode();
+  }
+}
+
+function refreshJoinCode() {
+  fetchJoinCode().then((data) => {
+    joinCode.value = data;
+    scheduleCodeRefresh(data);
+  }).catch(e => toast(familyErrorMessage(e)));
+}
+
+/** 有效期结束后静默换新码（页面停留时二维码始终可用） */
+function scheduleCodeRefresh(data: JoinCodeData) {
+  if (codeRefreshTimer)
+    clearTimeout(codeRefreshTimer);
+  const remain = data.expiresAt - Date.now();
+  if (remain <= 0) {
+    refreshJoinCode();
+    return;
+  }
+  codeRefreshTimer = setTimeout(refreshJoinCode, remain + 500);
+}
+
+/* ------------------------------------------------------------------ */
+/*  邀请（需对方确认）                                                   */
+/* ------------------------------------------------------------------ */
+
+async function onInviteTap() {
+  const res = await showAppModalInput({
+    title: '邀请家人',
+    placeholderText: '怎么称呼 TA（如：爸爸）',
+  });
+  if (!res.ok)
+    return;
+  const name = res.content.trim();
+  if (!name) {
+    toast('请输入称呼');
+    return;
+  }
+  createFamilyInvite(name).then((data) => {
+    invite.value = data;
+    refreshAll();
+  }).catch((e) => {
+    toast(familyErrorMessage(e));
+  });
+}
+
+function closeInviteModal() {
+  invite.value = null;
+}
+
+function inviteText(): string {
+  if (!invite.value)
+    return '';
+  return `【宝宝监护】邀请你查看宝宝状态
+邀请码：${invite.value.code}（24 小时内有效）
+打开宝宝监护器 App，点「手动输入加入码」即可加入`;
+}
+
+function copyInviteText() {
+  safeCopyText(inviteText(), '已复制邀请内容');
+}
+
+/* ------------------------------------------------------------------ */
+/*  成员操作                                                            */
+/* ------------------------------------------------------------------ */
+
+function onMemberTap(member: FamilyMemberData) {
+  if (role.value !== 'owner')
+    return;
+  removeTarget.value = member;
+}
+
+function closeRemoveModal() {
+  removeTarget.value = null;
+}
+
+function confirmRemove() {
+  const target = removeTarget.value;
+  if (!target)
+    return;
+  removeFamilyMember(target.id).then(() => {
+    toast(`已移除 ${target.name}`);
+    closeRemoveModal();
+    refreshAll();
+  }).catch((e) => {
+    toast(familyErrorMessage(e));
+    closeRemoveModal();
+  });
+}
+
+async function onPendingTap(inv: FamilyInviteData) {
+  const ok = await showAppModal({
+    title: '撤销邀请',
+    content: `撤销发给「${inv.name}」的待确认邀请？`,
+    confirmText: '撤销',
+    danger: true,
+  });
+  if (!ok)
+    return;
+  revokeFamilyInvite(inv.id).then(() => {
+    toast('已撤销邀请');
+    refreshAll();
+  }).catch((e) => {
+    toast(familyErrorMessage(e));
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  分享二维码 CTA                                                      */
+/* ------------------------------------------------------------------ */
+
+async function onShareQrTap() {
+  if (!joinCode.value)
+    return;
+  const items = ['复制邀请内容'];
+  // #ifdef APP
+  items.unshift('保存二维码到相册');
+  // #endif
+  const tapIndex = await showAppSheet({ items });
+  if (tapIndex < 0)
+    return;
+  const label = items[tapIndex];
+  if (label === '复制邀请内容') {
+    copyShareText();
+  }
+  else {
+    saveQrToAlbum();
+  }
+}
+
+function copyShareText() {
+  const text = `【宝宝监护】邀请你查看宝宝状态
+加入码：${joinCode.value?.code ?? ''}（5 分钟内有效）
+打开宝宝监护器 App，点「手动输入加入码」即可加入（只读查看）`;
+  safeCopyText(text, '已复制邀请内容');
+}
+
+/** 将纯 TS 生成的 1-bit PNG 落盘后写入系统相册（替代旧 uni.canvasToTempFilePath） */
+function saveQrToAlbum() {
+  if (!joinQrPayload.value) {
+    toast('二维码尚未就绪');
+    return;
+  }
+  try {
+    const fs = (uni as unknown as {
+      getFileSystemManager?: () => {
+        writeFile: (opts: {
+          filePath: string;
+          data: string;
+          encoding: 'base64';
+          success?: () => void;
+          fail?: () => void;
+        }) => void;
+      };
+      env?: { USER_DATA_PATH?: string };
+    }).getFileSystemManager?.();
+    const userDir = (uni as unknown as { env?: { USER_DATA_PATH?: string } }).env?.USER_DATA_PATH ?? '';
+    if (!fs || !userDir) {
+      toast('当前环境暂不支持直接保存，可截图或复制邀请内容');
+      return;
+    }
+    const pngBytes = encodeQrPngBytes(joinQrPayload.value, { modulePx: 8, quietModules: 4 });
+    const filePath = `${userDir}/family_join_qr.png`;
+    fs.writeFile({
+      filePath,
+      data: bytesToBase64(pngBytes),
+      encoding: 'base64',
+      success: () => {
+        try {
+          uni.saveImageToPhotosAlbum({
+            filePath,
+            success: () => toast('已保存到相册'),
+            fail: () => toast('保存失败，可截图后分享'),
+          });
+        }
+        catch {
+          toast('当前调试基座暂未编入相册模块，可截图或复制邀请内容');
+        }
+      },
+      fail: () => toast('生成图片失败，可复制邀请内容'),
+    });
+  }
+  catch {
+    toast('当前环境暂不支持保存相册，可截图或复制邀请内容');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  member 形态：退出共享（E-13 自助退出路径）                            */
+/* ------------------------------------------------------------------ */
+
+async function onExitTap() {
+  const me = getFamilyMember();
+  if (!me)
+    return;
+  const ok = await showAppModal({
+    title: '退出家庭共享',
+    content: '退出后将立即失去查看与接收提醒的权限，历史数据不会删除；如需再查看，请让家人重新邀请。',
+    confirmText: '退出',
+    danger: true,
+  });
+  if (!ok)
+    return;
+  removeFamilyMember(me.id).then(() => {
+    clearFamilyIdentity();
+    clearPairingRecords();
+    toast('已退出家庭共享');
+    setTimeout(() => uni.reLaunch({ url: '/pages/home/index' }), 600);
+  }).catch((e) => {
+    toast(familyErrorMessage(e));
+  });
+}
+
+function goBack() {
+  uni.navigateBack();
+}
+</script>
+
+<template>
+  <view class="page">
+    <!-- 顶部固定导航（板19）：返回 + 标题 + 邀请 -->
+    <view class="navbar">
+      <view class="navbar__back" @click="goBack">
+        <AppIcon name="chevron-left" :size="22" color="ink" />
+      </view>
+      <text class="navbar__title font-semibold">分享给家人</text>
+      <text v-if="role === 'owner'" class="navbar__action font-medium" @click="onInviteTap">邀请</text>
+    </view>
+
+    <scroll-view class="page-scroll">
+      <view class="page-body">
+        <text class="subtitle text-secondary">最多 6 位家人可查看，成员仅可只读查看</text>
+
+        <!-- ========= 家庭成员（板19：所有者 + 成员 + 待确认） ========= -->
+        <view class="section mt-4">
+          <text class="section__title text-main font-bold">
+            家庭成员 · {{ overview?.quota.used ?? 0 }}/{{ overview?.quota.max ?? 6 }}{{ pendingCount > 0 ? `（${pendingCount} 位待确认）` : '' }}
+          </text>
+          <view v-if="overview !== null" class="group bg-card rounded-lg">
+            <!-- 所有者行 -->
+            <view class="row">
+              <view class="avatar avatar--owner rounded-full flex items-center justify-center shrink-0">
+                <text class="avatar__letter avatar__letter--owner">{{ avatarInitial(overview.ownerName || '我') }}</text>
+              </view>
+              <view class="row-body flex-1 ml-3 min-w-0">
+                <text class="row-title text-main">{{ overview.ownerName || '我' }}</text>
+                <text class="row-desc text-secondary">所有者 · {{ ownerConnected ? '已连接' : '离线' }}</text>
+              </view>
+              <view class="badge badge--owner rounded-pill shrink-0">
+                <text class="badge__text badge__text--owner">所有者</text>
+              </view>
+            </view>
+
+            <!-- 成员行（owner 可点移除；member 只读） -->
+            <template v-for="member in overview.members" :key="member.id">
+              <view class="list-divider" />
+              <view
+                class="row"
+                :hover-class="role === 'owner' ? 'row--hover' : 'none'"
+                @click="onMemberTap(member)"
+              >
+                <view class="avatar rounded-full flex items-center justify-center shrink-0">
+                  <text class="avatar__letter">{{ avatarInitial(member.name) }}</text>
+                </view>
+                <view class="row-body flex-1 ml-3 min-w-0">
+                  <text class="row-title text-main">{{ member.name }}</text>
+                  <text class="row-desc text-secondary">只读 · {{ formatJoinedAt(member.joinedAt) }}</text>
+                </view>
+                <view v-if="role === 'owner'" class="shrink-0 ml-2">
+                  <AppIcon name="chevron-right" :size="16" color="muted" />
+                </view>
+              </view>
+            </template>
+
+            <!-- 待确认行（owner）：点击撤销 -->
+            <template v-for="inv in (overview.invites ?? [])" :key="inv.id">
+              <view class="list-divider" />
+              <view
+                class="row"
+                hover-class="row--hover"
+                @click="onPendingTap(inv)"
+              >
+                <view class="avatar avatar--pending rounded-full flex items-center justify-center shrink-0">
+                  <text class="avatar__letter avatar__letter--pending">{{ avatarInitial(inv.name) }}</text>
+                </view>
+                <view class="row-body flex-1 ml-3 min-w-0">
+                  <text class="row-title text-main">{{ inv.name }}</text>
+                  <text class="row-desc text-secondary">已发出邀请 · 等待确认</text>
+                </view>
+                <view class="badge badge--pending rounded-pill shrink-0">
+                  <text class="badge__text badge__text--pending">待确认</text>
+                </view>
+              </view>
+            </template>
+          </view>
+        </view>
+
+        <!-- ========= 扫码加入（板19，仅 owner） ========= -->
+        <view v-if="role === 'owner' && serverUrl.length > 0" class="section mt-4">
+          <text class="section__title text-main font-bold">扫码加入</text>
+          <view class="qr-card bg-card rounded-lg flex flex-col items-center">
+            <view class="qr-card__qr rounded-md flex items-center justify-center">
+              <image v-if="joinQrSrc.length > 0" class="qr-card__img" :src="joinQrSrc" mode="aspectFit" />
+              <text v-else class="qr-card__loading text-muted">生成二维码中…</text>
+            </view>
+            <text class="qr-card__title text-main font-semibold">扫码加入，无需确认</text>
+            <!-- 可见倒计时 + 手动刷新（设计板 19 v1.1.29） -->
+            <view class="qr-card__expire flex items-center justify-center">
+              <text class="qr-card__desc text-secondary">5 分钟内有效 · 剩余 {{ joinCodeRemainText }}</text>
+              <text class="qr-card__refresh ml-2" @click="refreshJoinCode">刷新</text>
+            </view>
+            <text v-if="joinCode !== null" class="qr-card__code text-muted">手动输入加入码 {{ joinCode.code }}</text>
+          </view>
+          <view class="qr-cta">
+            <AppButton size="cta" text="分享二维码" @click="onShareQrTap" />
+          </view>
+        </view>
+
+        <view class="footer flex flex-col mt-4">
+          <text class="footnote text-secondary">成员仅可查看实时状态、历史与统计</text>
+          <text class="footnote footnote--gap text-secondary">无法修改设备设置或管理其他成员</text>
+          <text v-if="role === 'owner' && pendingCount > 0" class="footnote footnote--gap text-muted">待确认邀请可点击成员行撤销</text>
+        </view>
+
+        <!-- member 形态：退出共享 -->
+        <view v-if="role === 'member'" class="exit flex flex-col items-center mt-6">
+          <AppButton variant="danger-outline" text="退出家庭共享" @click="onExitTap" />
+        </view>
+      </view>
+    </scroll-view>
+
+    <!-- ========= 移除成员确认（板⑤ 自定义弹框） ========= -->
+    <view v-if="removeTarget !== null" class="mask" @click="closeRemoveModal">
+      <view class="dialog" @click.stop>
+        <text class="dialog__title text-main">移除 {{ removeTarget.name }}？</text>
+        <text class="dialog__body text-secondary">移除后该成员将立即失去查看与接收提醒的权限，历史数据不会删除</text>
+        <view class="dialog__btn">
+          <AppButton variant="danger" text="移除" @click="confirmRemove" />
+        </view>
+        <view class="dialog__btn dialog__btn--second">
+          <AppButton variant="secondary" text="取消" @click="closeRemoveModal" />
+        </view>
+      </view>
+    </view>
+
+    <!-- ========= 邀请弹框（邀请码 + 邀请二维码，带外交付） ========= -->
+    <view v-if="invite !== null" class="mask" @click="closeInviteModal">
+      <view class="dialog dialog--invite" @click.stop>
+        <text class="dialog__title text-main">邀请「{{ invite.name }}」</text>
+        <text class="dialog__body text-secondary">对方确认后即成为家庭成员，邀请 24 小时内有效</text>
+        <view class="dialog__qr rounded-md flex items-center justify-center">
+          <image v-if="inviteQrSrc.length > 0" class="dialog__img" :src="inviteQrSrc" mode="aspectFit" />
+        </view>
+        <text class="dialog__code text-main font-bold">邀请码 {{ invite.code }}</text>
+        <view class="dialog__btn">
+          <AppButton size="cta" text="复制邀请内容" @click="copyInviteText" />
+        </view>
+        <text class="dialog__later text-muted" @click="closeInviteModal">关闭</text>
+      </view>
+    </view>
+
+    <AppModal />
+    <AppSheet />
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+/* ------------------------------------------------------------------ */
+/*  顶部固定导航（板19：右侧绿字「邀请」）                                */
+/* ------------------------------------------------------------------ */
+
+.navbar {
+  @include nav-back-row($title-size: 17px);
+  padding-left: 20px;
+  padding-right: 20px;
+
+  &__action {
+    margin-left: auto;
+    padding: 6px 0;
+    font-family: $font-family-base;
+    font-size: 15px;
+    line-height: 21px;
+    color: $color-primary-deep;
+  }
+}
+
+.page-scroll {
+  flex: 1;
+}
+
+.page-body {
+  display: flex;
+  flex-direction: column;
+  padding-top: 4px;
+  padding-left: 20px;
+  padding-right: 20px;
+  @include pb-safe(24px);
+}
+
+.subtitle {
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 18px;
+  color: $color-text-secondary;
+}
+
+/* ------------------------------------------------------------------ */
+/*  成员列表（板19：首字母头像 + 徽章）                                  */
+/* ------------------------------------------------------------------ */
+
+.section {
+  display: flex;
+  flex-direction: column;
+
+  &__title {
+    margin-bottom: 8px;
+    font-family: $font-family-base;
+    font-size: 15px;
+    line-height: 21px;
+    color: $color-text-primary;
+  }
+}
+
+.group {
+  box-shadow: $shadow-card;
+}
+
+.row {
+  @include list-row;
+
+  &--hover {
+    background-color: $color-card-soft;
+  }
+}
+
+.list-divider {
+  @include list-divider;
+}
+
+.avatar {
+  width: 40px;
+  height: 40px;
+  background-color: $color-card-soft;
+
+  &--owner {
+    background-color: $color-primary-soft;
+  }
+
+  &--pending {
+    background-color: $color-amber-soft;
+  }
+
+  &__letter {
+    font-family: $font-family-base;
+    font-size: 16px;
+    line-height: 22px;
+    font-weight: 600;
+    color: $color-text-secondary;
+
+    &--owner {
+      color: $color-primary-deep;
+    }
+
+    &--pending {
+      color: $color-amber-ink;
+    }
+  }
+}
+
+.row-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.row-title {
+  font-family: $font-family-base;
+  font-size: 15px;
+  line-height: 21px;
+  color: $color-text-primary;
+}
+
+.row-desc {
+  margin-top: 2px;
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 17px;
+  color: $color-text-secondary;
+}
+
+.badge {
+  padding: 2px 10px;
+
+  &--owner {
+    background-color: $color-primary-soft;
+  }
+
+  &--pending {
+    background-color: $color-amber-soft;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 600;
+
+    &--owner {
+      color: $color-primary-deep;
+    }
+
+    &--pending {
+      color: $color-amber-ink;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  扫码加入卡（板19：二维码 + 两行说明 + 手动加入码）                    */
+/* ------------------------------------------------------------------ */
+
+.qr-card {
+  padding: 20px 16px 18px;
+  box-shadow: $shadow-card;
+
+  &__qr {
+    width: 224px;
+    height: 224px;
+    padding: 12px;
+    background-color: $color-white;
+  }
+
+  &__img {
+    width: 200px;
+    height: 200px;
+  }
+
+  &__loading {
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 18px;
+    color: $color-text-muted;
+  }
+
+  &__title {
+    margin-top: 12px;
+    font-family: $font-family-base;
+    font-size: 15px;
+    line-height: 21px;
+    color: $color-text-primary;
+  }
+
+  &__expire {
+    margin-top: 4px;
+  }
+
+  &__desc {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    color: $color-text-secondary;
+  }
+
+  &__refresh {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    font-weight: 500;
+    color: $color-primary-deep;
+  }
+
+  &__code {
+    margin-top: 6px;
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 16px;
+    color: $color-text-muted;
+  }
+}
+
+.qr-cta {
+  margin-top: 12px;
+  width: 100%;
+}
+
+/* ------------------------------------------------------------------ */
+/*  页脚权限说明                                                        */
+/* ------------------------------------------------------------------ */
+
+.footer {
+  margin-top: 12px;
+}
+
+.footnote {
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 18px;
+  color: $color-text-secondary;
+  text-align: center;
+
+  &--gap {
+    margin-top: 4px;
+  }
+}
+
+.exit {
+  width: 100%;
+}
+
+/* ------------------------------------------------------------------ */
+/*  弹框（板⑤移除确认 + 邀请交付）                                       */
+/* ------------------------------------------------------------------ */
+
+.mask {
+  @include mask-overlay;
+}
+
+.dialog {
+  @include dialog-card(307px, 24px 20px 16px, 16px, $border: false);
+
+  &--invite {
+    padding-top: 20px;
+  }
+
+  &__title {
+    font-family: $font-family-base;
+    font-size: 17px;
+    line-height: 23px;
+    font-weight: 600;
+    color: $color-text-primary;
+  }
+
+  &__body {
+    margin-top: 8px;
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 21px;
+    color: $color-text-secondary;
+    text-align: center;
+  }
+
+  &__qr {
+    margin-top: 14px;
+    width: 180px;
+    height: 180px;
+    padding: 10px;
+    background-color: $color-white;
+  }
+
+  &__img {
+    width: 160px;
+    height: 160px;
+  }
+
+  &__code {
+    margin-top: 10px;
+    font-family: $font-family-base;
+    font-size: 17px;
+    line-height: 23px;
+    letter-spacing: 2px;
+    color: $color-text-primary;
+  }
+
+  &__btn {
+    width: 100%;
+    margin-top: 14px;
+
+    &--second {
+      margin-top: 10px;
+    }
+  }
+
+  &__later {
+    margin-top: 12px;
+    padding: 4px 12px;
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 18px;
+    color: $color-text-muted;
+  }
+}
+</style>

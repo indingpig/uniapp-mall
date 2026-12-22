@@ -14,6 +14,7 @@ ruleID = "generic-api-key"
 # 路径用后缀子串匹配（不加 ^ 锚点）：git 模式报相对路径、--no-git 模式报绝对路径，后缀匹配两者都覆盖
 paths = [
   '''uniapp/src/constants/ble\.ts$''',
+  '''babyMonitor-x/constants/ble\.ts$''',
   '''arduino/baby_cry_detector/ble_provision\.h$''',
   '''arduino/baby_cry_detector/audio_app/''',
   '''arduino/baby_cry_detector/audio_app_uni/''',

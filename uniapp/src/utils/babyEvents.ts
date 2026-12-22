@@ -1,66 +1,44 @@
 /**
- * 历史记录 → 状态事件推导（历史页 / 统计页共用）
+ * 历史记录 → 展示层映射（历史页 / 统计页共用）
  *
- * 后端 /api/history 返回的是采样记录（约 500ms 一条，倒序），
- * 相邻记录 status 变化即为一次状态切换事件；
- * 连续同状态区间的时长可用于"安睡时长/哭闹持续"等派生指标。
+ * 2026-12-11 口径重构：历史与统计的时长/次数**全部由后端状态段算出**
+ * （`/api/history`、`/api/stats/range` 直接返回真实状态事件段与概要），
+ * 前端不再从 500ms 原始采样推导任何时长。
+ *
+ * 为什么改：原 `deriveTimeline()` 拿「最后一条采样 → rangeEnd」补最后一段时长，
+ * 而 pagesize=1000 的采样切片只覆盖 8.3 分钟，于是设备离线/被截断后的几小时
+ * 甚至几天都被算成「持续安睡」。现在时长只来自段的 endTime - startTime，
+ * 结构上不可能再出现这类虚增。
  */
-import type { HistoryRecord } from '@/api/baby';
+import type { StatusSegment } from '@/api/baby';
 
+/** 时间线一行所需的事件视图（由后端状态段直接映射，不做任何推导） */
 export interface StatusEvent {
   time: number;
   from: string;
   to: string;
-  /** 本次状态持续时长 ms（到下一条记录或区间末端） */
+  /** 该状态的真实持续时长 ms（后端 endTime - startTime） */
   durationMs: number;
-}
-
-export interface DerivedTimeline {
-  events: StatusEvent[];
-  /** 区间内累计安睡时长 ms */
-  sleepMs: number;
-  /** 区间内哭闹事件次数（进入 crying 的切换） */
-  cryCount: number;
-  /** 按天安睡时长（key = YYYY-MM-DD），统计页点选某天时用 */
-  sleepMsByDay: Record<string, number>;
+  /** 是否在查询区间内新发生（false = 从区间之前延续进来） */
+  startedInRange: boolean;
 }
 
 /**
- * @param records 倒序采样记录（新→旧），需覆盖完整区间
- * @param rangeEndMs 区间末端时间戳（用于最后一段时长封口）
+ * 状态段 → 时间线事件（纯映射，不含任何时长计算）。
+ * @param segments 后端已裁剪到查询区间的状态段
  */
-export function deriveTimeline(records: HistoryRecord[], rangeEndMs: number): DerivedTimeline {
-  // 转为旧→新便于顺序推导
-  const asc = [...records].reverse();
-  const events: StatusEvent[] = [];
-  let sleepMs = 0;
-  let cryCount = 0;
-  const sleepMsByDay: Record<string, number> = {};
-
-  let activeEvent: StatusEvent | null = null;
-  for (let i = 0; i < asc.length; i++) {
-    const cur = asc[i];
-    const next = asc[i + 1];
-    const end = next ? next.time : rangeEndMs;
-    const durationMs = Math.max(0, end - cur.time);
-    if (cur.status === 'sleeping') {
-      sleepMs += durationMs;
-      const dayKey = fmtDateKey(cur.time);
-      sleepMsByDay[dayKey] = (sleepMsByDay[dayKey] ?? 0) + durationMs;
-    }
-    const prev = asc[i - 1];
-    if (!prev || prev.status !== cur.status) {
-      if (cur.status === 'crying')
-        cryCount++;
-      activeEvent = { time: cur.time, from: prev?.status ?? '', to: cur.status, durationMs: 0 };
-      events.push(activeEvent);
-    }
-    // 该段时长归属当前所处状态的事件（此前错误地全部累加到最后一个事件）
-    if (activeEvent)
-      activeEvent.durationMs += durationMs;
-  }
-
-  return { events, sleepMs, cryCount, sleepMsByDay };
+export function segmentsToEvents(segments: StatusSegment[] | undefined): StatusEvent[] {
+  if (!segments?.length)
+    return [];
+  return [...segments]
+    .sort((a, b) => a.startTime - b.startTime)
+    .map((s, i, arr) => ({
+      time: s.startTime,
+      from: arr[i - 1]?.status ?? '',
+      to: s.status,
+      durationMs: s.durationMs,
+      startedInRange: s.startedInRange,
+    }));
 }
 
 /** 时间戳 → 本地日期键 YYYY-MM-DD（勿用 toISOString：UTC 会在跨午夜后偏移一天） */
@@ -80,14 +58,4 @@ export function fmtDuration(ms: number): string {
   if (m > 0)
     return `${m}m ${s}s`;
   return `${s}s`;
-}
-
-/** 采样记录 → 状态占比（按条数近似时长，附录说明见统计页脚注） */
-export function statusDistribution(records: HistoryRecord[]): { status: string; ratio: number }[] {
-  const count: Record<string, number> = {};
-  for (const r of records) count[r.status] = (count[r.status] ?? 0) + 1;
-  const total = records.length || 1;
-  return Object.entries(count)
-    .map(([status, n]) => ({ status, ratio: n / total }))
-    .sort((a, b) => b.ratio - a.ratio);
 }

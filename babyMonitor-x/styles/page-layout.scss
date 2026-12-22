@@ -1,0 +1,27 @@
+/**
+ * 页面骨架布局 Mixin（UCSS 版）
+ *
+ * uni-app x 页面默认为定高 flex 列容器（pages.json 配 disableScroll: true），
+ * 顶部固定栏 + 下方 flex: 1 的 <scroll-view> / <list-view> 承载内容滚动，
+ * 不再在 .page 上写 overflow-y: auto 或 position: sticky。
+ *
+ * 使用方式：
+ *   .page { @include page-layout; }
+ *   .main { @include main-layout; }
+ */
+
+@use './uni.scss' as *;
+
+@mixin page-layout {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+  padding-top: var(--status-bar-height);
+}
+
+@mixin main-layout {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}

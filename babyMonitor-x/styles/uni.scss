@@ -1,0 +1,97 @@
+/**
+ * 全局 SCSS 设计 Token（uni-app x 蒸汽模式 UCSS 版）
+ *
+ * 色值与 constants/colors.ts 同源（设计规范 v1.1 画布真值），改动需两边同步。
+ * 经根目录 uni.scss @forward 自动注入每个 <style lang="scss">，页面与组件可直接使用。
+ *
+ * UCSS 单位约定：
+ * - 统一使用 px / %（设计稿 390px 逻辑宽），彻底移除 rpx 与 rpx() 函数
+ * - App 端 font-family 仅支持单字体名，不支持逗号回退列表
+ */
+
+/* 主色（green 系） */
+$color-primary: #7BA05B;            // 主绿（主按钮、激活 Tab、在线、音量填充）
+$color-primary-soft: #E9F0E1;       // 浅绿容器（green-bg）
+$color-primary-deep: #55823F;       // green-ink（状态文字、绿胶囊文字）
+
+/* 全局字体（App 端 UCSS 仅支持单字体名） */
+$font-family-base: sans-serif;
+
+/* 状态语义色（设计规范 06 图例：绿=平稳 琥珀=留意 红=立即提醒） */
+$color-amber: #D99A3D;              // 琥珀（留意态、扫描中雷达）
+$color-amber-soft: #F7EBD4;         // 浅琥珀底
+$color-amber-ink: #B07A28;          // 琥珀胶囊文字
+$color-danger: #D96A5B;             // 红（哭闹/立即推送/退出登录/未读红点）
+$color-danger-soft: #F8E3DE;        // 浅红底
+$color-coral: #D96A5B;              // 红色别名（历史命名，值已对齐规范红）
+$color-coral-soft: #F8E3DE;         // 浅红底别名
+$color-warm-gray: #8C8578;          // 暖灰（有动静、离线，ink-2）
+
+/* 品牌表情色（首页大表情双轨制：大脸固定品牌橙，小图标随状态语义色） */
+$color-orange: #E8825A;             // 品牌橙（首页宝宝脸、清醒活跃表情）
+$color-gold: #F2C14E;               // 月亮 / 星星
+$color-tear: #8FB8D8;               // 哭闹泪滴
+
+/* 背景与卡片 */
+$color-bg: #F4EDE1;                 // 页面暖奶油底
+$color-card: #FFFFFF;               // 卡片 / 输入框
+$color-card-soft: #EDE6D8;          // 中性图标底（neutral-bg：有动静/添加设备/未激活步骤圆）
+$color-input-disabled: #F5EFE6;     // 输入块禁用底（登录/注册提交中，规范 5.6 设计板 22）
+$color-white: #FFFFFF;              // 纯白（主按钮/激活 Tab 的前景文字与图标，不随卡片语义变化）
+
+/* 文字（暖墨色系） */
+$color-text-primary: #3B362E;       // 主文字（ink）
+$color-text-secondary: #8C8578;     // 说明 / 时间戳（ink-2）
+$color-text-muted: #B3AB9D;         // chevron / 弱元素 / 占位（ink-3）
+$color-ink-group: #6E675B;          // 卡片组标题（对比度达标）
+
+/* 描边与分割线 */
+$color-divider: #F2EDE2;            // 卡内分割线
+$color-border: #EBE3D4;             // 卡片描边
+$color-border-tab: #E8E1D3;         // TabBar 描边
+$color-border-btn: #E5DECF;         // 次按钮（白底描边）描边
+
+/* 中性/禁用补充（规范 12.1 禁用变体 + TabBar 未激活态 + 小程序码占位） */
+$color-disabled: #A39B8C;           // 禁用变体的图标与文字、TabBar 未激活项
+$color-switch-off: #D5CFC2;         // 开关关闭态轨道（规范第 4 节开关 / 5.5 监测设置卡）
+$color-scan-placeholder: #E4E8EF;   // 小程序码占位块底（规范画布 .qr）
+$color-scan-placeholder-ink: #8C93A3; // 小程序码占位块文字（规范画布 .qr）
+
+/* 开发者工具终端配色（采集页/蓝牙调试页日志窗：刻意脱离奶油主题，保证等宽日志可读） */
+$color-dev-terminal-bg: #1E1E1E;
+$color-dev-terminal-ink: #7EC87E;
+
+/* 遮罩与阴影（弹框统一口径：遮罩压暗吸顶顶栏，卡片投影极轻） */
+$color-mask: rgba(0, 0, 0, 0.35);
+$shadow-card: 0 2px 12px rgba(60, 50, 30, 0.04);
+$shadow-tabbar: 0 6px 16px rgba(60, 50, 30, 0.08);
+
+/* 音量条三分区（正常 0-60% / 偏高 60-80% / 哭声区 80-100%），与 babyStatus.ts VOLUME_ZONES 同步 */
+$volume-zone-1: #DDE9D3;
+$volume-zone-2: #F2E3C8;
+$volume-zone-3: #F5D9D3;
+
+/* 圆角（设计基准 390×844，直接写逻辑 px） */
+$radius-sm: 6px;
+$radius-md: 10px;
+$radius-lg: 14px;
+$radius-pill: 999px;
+$radius-card: 16px;                 // 常规卡片/图例卡
+$radius-card-lg: 20px;              // 状态卡
+$radius-input: 12px;                // 输入框
+
+/* 间距 */
+$space-xs: 4px;
+$space-sm: 6px;
+$space-md: 10px;
+$space-lg: 16px;
+$space-xl: 24px;
+
+/* 字号 */
+$font-size-xs: 11px;
+$font-size-sm: 13px;
+$font-size-base: 15px;
+$font-size-md: 16px;
+$font-size-lg: 18px;
+$font-size-xl: 22px;
+$font-size-xxl: 28px;

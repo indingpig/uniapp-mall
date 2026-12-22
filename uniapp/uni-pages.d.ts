@@ -12,12 +12,10 @@ type _LocationUrl =
   "/pages/device-detail/index" |
   "/pages/family-join-success/index" |
   "/pages/family-share/index" |
-  "/pages/history/index" |
+  "/pages/firmware/index" |
   "/pages/login/index" |
   "/pages/pairing/index" |
-  "/pages/register/index" |
-  "/pages/settings/index" |
-  "/pages/stats/index";
+  "/pages/register/index";
 
 interface NavigateToOptions {
   url: _LocationUrl;
@@ -25,7 +23,7 @@ interface NavigateToOptions {
 interface RedirectToOptions extends NavigateToOptions {}
 
 interface SwitchTabOptions {
-  url: "/pages/home/index" | "/pages/history/index" | "/pages/stats/index" | "/pages/settings/index"
+  
 }
 
 type ReLaunchOptions = NavigateToOptions | SwitchTabOptions;
