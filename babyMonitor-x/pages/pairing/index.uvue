@@ -1,0 +1,1757 @@
+<script setup lang="ts">
+import type { BLEDevice, WifiAp } from '@/hooks/useBLE';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { CACHE_KEY } from '@/constants/cache';
+import { colors } from '@/constants/colors';
+import { useBLE } from '@/hooks/useBLE';
+import { useCapsuleGap } from '@/hooks/useCapsuleGap';
+import { resolveAppModal, showAppModal } from '@/utils/appModal';
+import { navigateToMainTab } from '@/utils/mainTab';
+import { isValidServerUrl, resolveServerUrl } from '@/utils/server';
+import { getConnectedSsid, scanWifiQr } from '@/utils/wifi';
+
+/**
+ * 蓝牙配网页（设计规范 v1.1 §5.4 / uni-app x 蒸汽模式 UCSS 版）
+ *
+ * 页面状态机：unsupported / permission-denied / idle / scanning / timeout / wifi / pairing / done
+ * 支持首次配网、更换 Wi-Fi（mode=change-wifi）、设备详情远程开窗自动扫（autoScan=1）、
+ * 沿用当前 WiFi 仅更新服务器/令牌、扫码填 WiFi、分级失败提示（行内/toast/状态条）。
+ */
+
+const {
+  scanning,
+  devices,
+  connectedDevice,
+  wifiList,
+  wifiScanning,
+  startScan,
+  stopScan,
+  connectDevice,
+  readDeviceInfo,
+  startWifiScan,
+  pair,
+} = useBLE();
+
+const bleNotSupported = ref(false);
+/** 蓝牙权限被拒（设计稿 21）：App 端蓝牙授权为 denied 时的引导态 */
+const bleBlocked = ref<'' | 'denied'>('');
+
+/** 更换 Wi-Fi 模式（场景 C 在线一键换网）：连上设备后强制进选网/输密码态 */
+const isChangeWifiMode = ref(false);
+/** 「前往扫描」待触发标记：onLoad 记录，onShow 中扫描态就绪后自动开扫一次 */
+let autoScanPending = false;
+
+onLoad((query) => {
+  isChangeWifiMode.value = query?.mode === 'change-wifi';
+  autoScanPending = query?.autoScan === '1';
+});
+
+function checkBlePermission() {
+  // #ifdef APP
+  try {
+    const setting = uni.getAppAuthorizeSetting();
+    bleBlocked.value = setting.bluetoothAuthorized === 'denied' ? 'denied' : '';
+  }
+  catch {
+    bleBlocked.value = '';
+  }
+  // #endif
+}
+// #ifdef WEB
+// Web 端恒走适配器（模拟器），允许完整走通配对流程
+bleNotSupported.value = false;
+// #endif
+
+const { capsuleTopGap } = useCapsuleGap();
+const inputPlaceholderStyle = `color: ${colors.muted}`;
+
+const currentStep = ref<'scan' | 'wifi' | 'pairing' | 'done'>('scan');
+const wifiSSID = ref('');
+const wifiPass = ref('');
+const showPassword = ref(false);
+// 服务器地址优先级：上次配对成功写入的值 > 构建期环境变量 > 空（手填）
+const serverUrl = ref(resolveServerUrl());
+// 设备令牌：与家人 token 分开的设备凭证，配网时写入板子 NVS 并存本机复用
+const deviceToken = ref((uni.getStorageSync(CACHE_KEY.DEVICE_TOKEN) as string) || '');
+const scanAttempted = ref(false);
+/** 设备 NVS 里是否已存 WiFi（连接后读 DeviceInfo.has_wifi 判定） */
+const deviceHasWifi = ref(false);
+/** 沿用当前 WiFi 模式开关（仅 deviceHasWifi 为真时可开启） */
+const reuseWifi = ref(false);
+
+/* ---------- WiFi 配网页状态 ---------- */
+
+const showAdvanced = ref(false);
+const showAllNetworks = ref(false);
+const passwordError = ref(false);
+const modalDismissed = ref(false);
+const pairedAtText = ref('');
+const pageToast = ref('');
+let pageToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(wifiPass, () => {
+  if (passwordError.value)
+    passwordError.value = false;
+});
+
+/** 深色 toast：显示 2.5s 自动消失（规范 5.4 失败分级 ②） */
+function showToast(msg: string) {
+  pageToast.value = msg;
+  if (pageToastTimer)
+    clearTimeout(pageToastTimer);
+  pageToastTimer = setTimeout(() => {
+    pageToast.value = '';
+  }, 2500);
+}
+
+/** 服务器地址展示：剥掉 ws(s):// 前缀 */
+const serverHost = computed(() => serverUrl.value.replace(/^wss?:\/\//, ''));
+
+/** 列表默认露 3 条，完整列表进「其他网络」弹框 */
+const visibleAps = computed(() => wifiList.value.slice(0, 3));
+
+/* ---------- 周边 WiFi 列表 ---------- */
+
+const selectedApSsid = ref('');
+
+async function onFetchWifiList() {
+  if (wifiScanning.value)
+    return;
+  selectedApSsid.value = '';
+  showAllNetworks.value = false;
+  try {
+    await startWifiScan();
+  }
+  catch (e) {
+    showToast((e as Error).message);
+  }
+}
+
+function onPickAp(ap: WifiAp) {
+  if (ap.auth === 0) {
+    showToast('该 WiFi 未加密，暂不支持开放网络');
+    return;
+  }
+  wifiSSID.value = ap.ssid;
+  selectedApSsid.value = ap.ssid;
+}
+
+function onPickApInModal(ap: WifiAp) {
+  onPickAp(ap);
+  showAllNetworks.value = false;
+}
+
+/** 预选手机当前连接的 WiFi，取不到则用上次配对成功的 SSID 兜底 */
+async function preselectCurrentWifi() {
+  const ssid = await getConnectedSsid();
+  if (ssid) {
+    wifiSSID.value = ssid;
+    selectedApSsid.value = ssid;
+    return;
+  }
+  const lastPaired = String(uni.getStorageSync(CACHE_KEY.PAIRED_WIFI_SSID) || '');
+  if (lastPaired && !wifiSSID.value) {
+    wifiSSID.value = lastPaired;
+    selectedApSsid.value = lastPaired;
+  }
+}
+
+function toggleReuseWifi() {
+  if (!deviceHasWifi.value)
+    return;
+  reuseWifi.value = !reuseWifi.value;
+  if (!reuseWifi.value)
+    void preselectCurrentWifi();
+}
+
+async function onScanWifiQr() {
+  const res = await scanWifiQr();
+  if (res.status === 'cancel')
+    return;
+  if (res.status === 'invalid') {
+    showToast('未识别到 WiFi 二维码');
+    return;
+  }
+  if (!res.data.password) {
+    showToast('该 WiFi 未设置密码，暂不支持开放网络');
+    return;
+  }
+  wifiSSID.value = res.data.ssid;
+  selectedApSsid.value = res.data.ssid;
+  wifiPass.value = res.data.password;
+  showToast('已填入 WiFi 信息');
+}
+
+const shownDevices = computed<BLEDevice[]>(() => devices.value);
+
+/* ------------------------------------------------------------------ */
+/*  页面状态机                                                          */
+/* ------------------------------------------------------------------ */
+
+type PairingPhase = 'unsupported' | 'permission-denied' | 'idle' | 'scanning' | 'timeout' | 'wifi' | 'pairing' | 'done';
+
+const phase = computed<PairingPhase>(() => {
+  if (bleBlocked.value === 'denied')
+    return 'permission-denied';
+  if (bleNotSupported.value)
+    return 'unsupported';
+  if (currentStep.value === 'pairing')
+    return 'pairing';
+  if (currentStep.value === 'done')
+    return 'done';
+  if (currentStep.value === 'wifi')
+    return 'wifi';
+  if (scanning.value)
+    return 'scanning';
+  if (scanAttempted.value && !scanning.value && devices.value.length === 0)
+    return 'timeout';
+  return 'idle';
+});
+
+const deviceLost = computed(() => phase.value !== 'unsupported' && !connectedDevice.value && currentStep.value !== 'scan');
+
+const ctaText = computed(() => {
+  if (phase.value === 'pairing')
+    return reuseWifi.value ? '正在更新配置…' : '正在配网…';
+  return reuseWifi.value ? '保存配置并重连设备' : '连接设备，完成配对';
+});
+
+/* ---------- 步骤条 ---------- */
+type StepState = 'done' | 'active' | 'pending';
+const STEP_LABELS = ['开机检查', '扫描设备', 'WiFi 配网'];
+
+const stepStates = computed<StepState[]>(() => {
+  if (phase.value === 'unsupported')
+    return ['active', 'pending', 'pending'];
+  if (phase.value === 'idle' || phase.value === 'timeout')
+    return phase.value === 'timeout' ? ['done', 'done', 'pending'] : ['active', 'pending', 'pending'];
+  if (phase.value === 'scanning')
+    return ['done', 'active', 'pending'];
+  if (phase.value === 'done')
+    return ['done', 'done', 'done'];
+  return ['done', 'done', 'pending'];
+});
+
+const stepLines = computed<boolean[]>(() => {
+  if (phase.value === 'wifi' || phase.value === 'pairing' || phase.value === 'done')
+    return [true, true, true];
+  if (phase.value === 'timeout')
+    return [false, true, false];
+  return [false, false, false];
+});
+
+function signalLevel(rssi: number): number {
+  if (rssi >= -60)
+    return 4;
+  if (rssi >= -70)
+    return 3;
+  if (rssi >= -80)
+    return 2;
+  return 1;
+}
+
+/* ---------- 雷达三帧（小程序用 src 轮换，App/Web 用 CSS 关键帧） ---------- */
+// #ifdef MP-WEIXIN
+const RADAR_FRAMES = [
+  '/static/icons/ic-radar-f1.png',
+  '/static/icons/ic-radar.png',
+  '/static/icons/ic-radar-f3.png',
+];
+const RADAR_DURATIONS = [120, 160, 200];
+const radarFrameIndex = ref(0);
+let radarTimer: ReturnType<typeof setTimeout> | null = null;
+function radarLoop() {
+  radarTimer = setTimeout(() => {
+    radarFrameIndex.value = (radarFrameIndex.value + 1) % RADAR_FRAMES.length;
+    radarLoop();
+  }, RADAR_DURATIONS[radarFrameIndex.value]);
+}
+// #endif
+
+/* ------------------------------------------------------------------ */
+/*  动作                                                                */
+/* ------------------------------------------------------------------ */
+
+function goBack() {
+  if (getCurrentPages().length > 1)
+    uni.navigateBack();
+  else
+    navigateToMainTab('home');
+}
+
+async function startScanFlow() {
+  scanAttempted.value = true;
+  // #ifdef MP-WEIXIN
+  radarLoop();
+  // #endif
+  await startScan();
+  if (!scanning.value)
+    checkBlePermission();
+}
+
+function stopScanFlow() {
+  scanAttempted.value = true;
+  // #ifdef MP-WEIXIN
+  if (radarTimer) {
+    clearTimeout(radarTimer);
+    radarTimer = null;
+  }
+  // #endif
+  stopScan();
+}
+
+const connectingId = ref('');
+let deviceInfoTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function onSelectDevice(device: BLEDevice) {
+  if (connectingId.value)
+    return;
+  connectingId.value = device.deviceId;
+  try {
+    await connectDevice(device);
+    currentStep.value = 'wifi';
+    // 延迟 500ms 再非致命读 DeviceInfo，避开 Android CCCD 写在途冲突
+    if (deviceInfoTimer) {
+      clearTimeout(deviceInfoTimer);
+      deviceInfoTimer = null;
+    }
+    deviceInfoTimer = setTimeout(() => {
+      deviceInfoTimer = null;
+      void (async () => {
+        try {
+          const info = await readDeviceInfo();
+          deviceHasWifi.value = info.has_wifi === true;
+        }
+        catch {
+          deviceHasWifi.value = Boolean(uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE));
+        }
+        if (isChangeWifiMode.value) {
+          reuseWifi.value = false;
+          showAdvanced.value = false;
+          void preselectCurrentWifi();
+        }
+        else if (deviceHasWifi.value) {
+          reuseWifi.value = true;
+          showAdvanced.value = true;
+        }
+        else {
+          reuseWifi.value = false;
+          void preselectCurrentWifi();
+        }
+      })();
+    }, 500);
+  }
+  catch {
+    // connectDevice 已更新 statusText
+  }
+  finally {
+    connectingId.value = '';
+  }
+}
+
+async function onStartPair() {
+  if (phase.value !== 'wifi')
+    return;
+  if (!serverUrl.value) {
+    showAdvanced.value = true;
+    showToast('请填写服务器地址');
+    return;
+  }
+  if (!isValidServerUrl(serverUrl.value)) {
+    showAdvanced.value = true;
+    showToast('服务器地址需以 wss:// 或 ws:// 开头，如 wss://域名/ws 或 ws://IP:3001/ws');
+    return;
+  }
+  if (!reuseWifi.value) {
+    if (!wifiSSID.value) {
+      showToast('请输入 WiFi 名称');
+      return;
+    }
+    if (!wifiPass.value) {
+      showToast('请输入 WiFi 密码（暂不支持开放网络）');
+      return;
+    }
+  }
+  passwordError.value = false;
+  modalDismissed.value = false;
+  currentStep.value = 'pairing';
+  if (deviceToken.value)
+    uni.setStorageSync(CACHE_KEY.DEVICE_TOKEN, deviceToken.value);
+  const result = await pair(
+    wifiSSID.value,
+    wifiPass.value,
+    serverUrl.value,
+    deviceToken.value,
+    { reuseWifi: reuseWifi.value },
+  );
+  if (result.success) {
+    const now = new Date();
+    pairedAtText.value = `今天 ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
+    currentStep.value = 'done';
+  }
+  else if (result.message === 'wifi_password') {
+    passwordError.value = true;
+    currentStep.value = 'wifi';
+  }
+  else {
+    currentStep.value = 'wifi';
+    if (result.message === 'server_unreachable') {
+      showToast('WiFi 已连通，但服务器不可达：请启动后台服务或检查服务器地址');
+    }
+    else if (result.message === 'server_auth') {
+      showToast('设备令牌被服务器拒绝：请核对高级设置里的 DEVICE_TOKEN 后重新配对');
+    }
+    else if (result.message === 'device_token') {
+      showToast('设备令牌格式无效：请检查长度与字符（仅限字母数字 -_.）');
+    }
+    else if (result.message === 'server_url') {
+      showAdvanced.value = true;
+      showToast('服务器地址无效：请检查格式（wss:// 或 ws:// 开头）');
+    }
+    else if (result.message === 'provisioning_closed') {
+      showToast('设备配网窗口已关闭：请按住设备 BOOT 键 3 秒重新开启');
+    }
+    else if (result.message === 'auth_required') {
+      showAdvanced.value = true;
+      showToast('自动配网需核验设备令牌：请在高级设置填写 DEVICE_TOKEN，或按住设备 BOOT 键 3 秒重开配网');
+    }
+    else if (result.message === 'ssid') {
+      reuseWifi.value = false;
+      showToast('设备未保存 WiFi：请输入 WiFi 名称和密码');
+    }
+    else if (result.message === 'wifi_failed') {
+      showToast('WiFi 连接失败，请检查密码和信号');
+    }
+    else {
+      showToast(result.message === 'timeout' ? '配对超时，请重试' : `配对失败：${result.message}`);
+    }
+  }
+}
+
+function enterHome() {
+  navigateToMainTab('home');
+}
+
+function onHelp() {
+  uni.showToast({ title: '帮助中心开发中', icon: 'none' });
+}
+
+function onWeChatGuide() {
+  uni.showToast({ title: '小程序码待设计提供', icon: 'none' });
+}
+
+function onAppGuide() {
+  uni.showToast({ title: '应用商店搜索「宝宝守护」', icon: 'none' });
+}
+
+function onOpenAppSettings() {
+  try {
+    uni.openAppAuthorizeSetting({});
+  }
+  catch {
+    uni.showToast({ title: '请在系统设置中开启蓝牙权限', icon: 'none' });
+  }
+}
+
+async function onPermissionExplain() {
+  await showAppModal({
+    title: '为什么需要蓝牙权限',
+    content: '蓝牙与附近设备权限仅用于扫描并连接监护器，不用于定位或收集位置信息。',
+    showCancel: false,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  生命周期                                                            */
+/* ------------------------------------------------------------------ */
+
+onShow(() => {
+  // #ifdef MP-WEIXIN
+  if (scanning.value && !radarTimer)
+    radarLoop();
+  // #endif
+  if (bleBlocked.value === 'denied')
+    checkBlePermission();
+  if (autoScanPending) {
+    checkBlePermission();
+    if (currentStep.value === 'scan' && !scanning.value && bleBlocked.value !== 'denied') {
+      autoScanPending = false;
+      void startScanFlow();
+    }
+  }
+});
+
+onHide(() => {
+  resolveAppModal(false);
+});
+
+onBeforeUnmount(() => {
+  if (pageToastTimer) {
+    clearTimeout(pageToastTimer);
+    pageToastTimer = null;
+  }
+  if (deviceInfoTimer) {
+    clearTimeout(deviceInfoTimer);
+    deviceInfoTimer = null;
+  }
+  // #ifdef MP-WEIXIN
+  if (radarTimer) {
+    clearTimeout(radarTimer);
+    radarTimer = null;
+  }
+  // #endif
+});
+</script>
+
+<template>
+  <view class="page">
+    <!-- ========= 顶部固定导航栏 ========= -->
+    <view class="navbar" :style="capsuleTopGap ? { paddingTop: `${capsuleTopGap}px` } : {}">
+      <view class="navbar__back" @click="goBack">
+        <AppIcon name="chevron-left" :size="22" color="ink" />
+      </view>
+      <text class="navbar__title font-semibold">{{ isChangeWifiMode ? '更换 Wi-Fi' : '设备配对' }}</text>
+    </view>
+
+    <!-- ========= 滚动内容区 ========= -->
+    <scroll-view class="page-scroll">
+      <view class="page-body">
+        <!-- 三步条（引导态/权限被拒态隐藏） -->
+        <view v-if="phase !== 'unsupported' && phase !== 'permission-denied'" class="steps flex items-center">
+          <template v-for="(label, i) in STEP_LABELS" :key="label">
+            <view v-if="i > 0" class="steps__line" :class="{ 'steps__line--done': stepLines[i] }" />
+            <view class="steps__dot rounded-full flex items-center justify-center" :class="`steps__dot--${stepStates[i]}`">
+              <AppIcon v-if="stepStates[i] === 'done'" name="check" :size="11" color="white" />
+              <text v-else class="steps__num" :class="stepStates[i] === 'pending' ? 'steps__num--pending' : 'steps__num--light'">
+                {{ i + 1 }}
+              </text>
+            </view>
+            <text class="steps__label" :class="`steps__label--${stepStates[i]}`">{{ label }}</text>
+          </template>
+        </view>
+
+        <!-- ========= 蓝牙权限被拒引导态 ========= -->
+        <template v-if="phase === 'permission-denied'">
+          <view class="guide-hero flex flex-col items-center">
+            <view class="guide-hero__circle rounded-full bg-amber-soft flex items-center justify-center">
+              <AppIcon name="bluetooth" :size="40" color="amber" />
+            </view>
+            <text class="guide-hero__title text-main font-bold">需要开启蓝牙权限</text>
+            <text class="guide-hero__desc text-secondary text-center">请允许 App 使用蓝牙，否则无法搜索并连接监护器</text>
+          </view>
+
+          <view class="group bg-card rounded-card mt-4">
+            <view class="row" @click="onOpenAppSettings">
+              <view class="row-chip rounded-full bg-primary-soft flex items-center justify-center shrink-0">
+                <AppIcon name="gear" :size="16" color="primary" />
+              </view>
+              <view class="row-body flex-1">
+                <text class="row-title text-main">前往系统设置开启</text>
+                <text class="row-desc text-secondary">设置 › 应用 › 权限</text>
+              </view>
+              <AppIcon name="chevron-right" :size="14" color="muted" />
+            </view>
+            <view class="row-divider" />
+            <view class="row" @click="onPermissionExplain">
+              <view class="row-chip rounded-full bg-amber-soft flex items-center justify-center shrink-0">
+                <AppIcon name="eye" :size="16" color="amberInk" />
+              </view>
+              <view class="row-body flex-1">
+                <text class="row-title text-main">查看权限说明</text>
+                <text class="row-desc text-secondary">为什么需要蓝牙与附近设备权限</text>
+              </view>
+              <AppIcon name="chevron-right" :size="14" color="muted" />
+            </view>
+          </view>
+
+          <text class="perm-foot text-muted text-center">已配对设备不受影响，仍可查看历史与统计</text>
+
+          <view class="mt-8">
+            <AppButton size="quick" variant="secondary" text="返回" @click="goBack" />
+          </view>
+        </template>
+
+        <!-- ========= 不支持蓝牙引导态 ========= -->
+        <template v-else-if="phase === 'unsupported'">
+          <view class="guide-hero flex flex-col items-center">
+            <view class="guide-hero__circle rounded-full bg-amber-soft flex items-center justify-center">
+              <AppIcon name="bluetooth-off" :size="40" color="amber" />
+            </view>
+            <text class="guide-hero__title text-main font-bold">当前设备不支持蓝牙</text>
+            <text class="guide-hero__desc text-secondary text-center">请在手机 App 或微信小程序中完成配对</text>
+          </view>
+
+          <view class="group bg-card rounded-card mt-4">
+            <view class="row" @click="onWeChatGuide">
+              <view class="row-chip rounded-full bg-primary-soft flex items-center justify-center shrink-0">
+                <AppIcon name="bluetooth" :size="16" color="primary" />
+              </view>
+              <view class="row-body flex-1">
+                <text class="row-title text-main">使用微信小程序配对</text>
+                <text class="row-desc text-secondary">扫码即可，无需下载</text>
+              </view>
+              <AppIcon name="chevron-right" :size="14" color="muted" />
+            </view>
+            <view class="row-divider" />
+            <view class="row" @click="onAppGuide">
+              <view class="row-chip rounded-full bg-amber-soft flex items-center justify-center shrink-0">
+                <AppIcon name="download" :size="16" color="amberInk" />
+              </view>
+              <view class="row-body flex-1">
+                <text class="row-title text-main">下载 Android / iOS App</text>
+                <text class="row-desc text-secondary">应用商店搜索「宝宝守护」</text>
+              </view>
+              <AppIcon name="chevron-right" :size="14" color="muted" />
+            </view>
+          </view>
+
+          <view class="qr-wrap flex flex-col items-center mt-6">
+            <view class="qr-placeholder rounded-md flex items-center justify-center">
+              <text class="qr-placeholder__text">小程序码</text>
+            </view>
+            <text class="qr-hint text-secondary text-center">微信扫码打开小程序</text>
+          </view>
+
+          <view class="mt-8">
+            <AppButton size="quick" variant="secondary" text="返回" @click="goBack" />
+          </view>
+        </template>
+
+        <!-- ========= 蓝牙可用流程 ========= -->
+        <template v-else>
+          <!-- 扫描卡：待机 -->
+          <view v-if="phase === 'idle'" class="card bg-card rounded-card">
+            <view class="scan-card flex flex-col items-center">
+              <view class="scan-card__icon rounded-full bg-primary-soft flex items-center justify-center">
+                <AppIcon name="search" :size="28" color="primary" />
+              </view>
+              <text class="scan-card__title text-main font-semibold">扫描查找设备</text>
+              <text class="scan-card__desc text-secondary text-center">确保设备已通电并靠近手机</text>
+              <view class="btn-scan rounded-pill bg-primary flex items-center justify-center" @click="startScanFlow">
+                <text class="btn-scan__text btn-scan__text--light font-medium">开始扫描</text>
+              </view>
+            </view>
+          </view>
+
+          <!-- 扫描卡：扫描中（雷达三帧动画） -->
+          <view v-if="phase === 'scanning'" class="card bg-card rounded-card">
+            <view class="scan-card flex flex-col items-center">
+              <view class="scan-card__icon rounded-full bg-amber-soft relative">
+                <!-- #ifdef WEB || APP -->
+                <image class="radar-frame radar-frame--f1" src="/static/icons/ic-radar-f1.png" mode="aspectFit" />
+                <image class="radar-frame radar-frame--f2" src="/static/icons/ic-radar.png" mode="aspectFit" />
+                <image class="radar-frame radar-frame--f3" src="/static/icons/ic-radar-f3.png" mode="aspectFit" />
+                <!-- #endif -->
+                <!-- #ifdef MP-WEIXIN -->
+                <image class="radar-frame" :src="RADAR_FRAMES[radarFrameIndex]" mode="aspectFit" />
+                <!-- #endif -->
+              </view>
+              <text class="scan-card__title text-main font-semibold">正在扫描附近设备…</text>
+              <text class="scan-card__desc text-secondary text-center">请保持设备通电并靠近手机</text>
+              <view class="btn-scan btn-scan--ghost rounded-pill bg-card flex items-center justify-center" @click="stopScanFlow">
+                <text class="btn-scan__text btn-scan__text--dark font-medium">停止扫描</text>
+              </view>
+            </view>
+          </view>
+
+          <!-- 扫描卡：超时未找到 -->
+          <view v-if="phase === 'timeout'" class="card bg-card rounded-card">
+            <view class="scan-card flex flex-col items-center">
+              <view class="scan-card__icon scan-card__icon--lg rounded-full bg-amber-soft flex items-center justify-center relative">
+                <AppIcon name="radar" :size="32" color="amber" />
+                <view class="timeout-slash" />
+              </view>
+              <text class="scan-card__title text-main font-bold">未找到附近设备</text>
+              <text class="scan-card__desc scan-card__desc--wide text-secondary text-center">
+                已扫描 30 秒 · 请确认设备已通电、未被其他手机连接，并靠近手机 1 米内
+              </text>
+            </view>
+          </view>
+
+          <!-- 超时态操作区 -->
+          <template v-if="phase === 'timeout'">
+            <view class="mt-4">
+              <AppButton size="cta" icon="spinner" text="重新扫描" @click="startScanFlow" />
+            </view>
+            <view class="mt-3">
+              <AppButton size="quick" variant="secondary" text="配对失败？查看帮助" @click="onHelp" />
+            </view>
+            <text class="footnote text-muted text-center">
+              提示：已配网设备换网无需重置——新环境通电 ~15 秒自动开窗，或按住 BOOT 键 3 秒（黄灯快闪）松手
+            </text>
+          </template>
+
+          <!-- 已发现的设备 -->
+          <view v-if="phase === 'idle' || phase === 'scanning'" class="section mt-4">
+            <view class="section__head flex items-center">
+              <text class="section__title">已发现的设备</text>
+              <text v-if="phase === 'scanning'" class="section__count text-secondary">· {{ shownDevices.length }}</text>
+            </view>
+            <view v-if="shownDevices.length > 0" class="group bg-card rounded-card">
+              <template v-for="(dev, idx) in shownDevices" :key="dev.deviceId">
+                <view v-if="idx > 0" class="list-divider" />
+                <view class="dev-row" @click="onSelectDevice(dev)">
+                  <view class="dev-row__logo shrink-0 flex items-center justify-center">
+                    <AppIcon name="bluetooth" :size="20" color="ink" />
+                  </view>
+                  <text class="dev-row__name text-main flex-1">{{ dev.name }}</text>
+                  <view class="signal-bars flex items-end">
+                    <view
+                      v-for="b in 4"
+                      :key="b"
+                      class="signal-bars__bar rounded-sm"
+                      :class="{ 'signal-bars__bar--lit': b <= signalLevel(dev.RSSI), 'signal-bars__bar--gap': b > 1 }"
+                      :style="{ height: `${4 + b * 3}px` }"
+                    />
+                  </view>
+                  <view
+                    class="pill-connect rounded-pill flex items-center justify-center"
+                    :class="{ 'pill-connect--busy': connectingId === dev.deviceId }"
+                    @click.stop="onSelectDevice(dev)"
+                  >
+                    <text class="pill-connect__text">{{ connectingId === dev.deviceId ? '连接中…' : '连接' }}</text>
+                  </view>
+                </view>
+              </template>
+              <view v-if="phase === 'scanning'" class="searching-row flex items-center justify-center">
+                <view class="searching-row__spinner" />
+                <text class="searching-row__text text-secondary">正在搜索更多设备…</text>
+              </view>
+            </view>
+          </view>
+
+          <!-- 配对需 2.4GHz WiFi -->
+          <text v-if="phase === 'scanning'" class="band-hint text-muted text-center">
+            配对需 2.4GHz WiFi，请确认手机已连接家庭网络
+          </text>
+
+          <!-- WiFi 配网（连接设备后显示） -->
+          <template v-if="phase === 'wifi' || phase === 'pairing' || phase === 'done'">
+            <!-- 设备状态紧凑条 -->
+            <view class="dev-bar bg-card rounded-card flex items-center" :class="{ 'dev-bar--lost': deviceLost }">
+              <view class="dev-bar__dot rounded-full shrink-0" :class="deviceLost ? 'dev-bar__dot--gray' : 'bg-primary'" />
+              <text class="dev-bar__name text-main flex-1">{{ connectedDevice?.name ?? '设备已断开' }}</text>
+              <view class="dev-bar__badge rounded-pill" :class="{ 'dev-bar__badge--gray': deviceLost }">
+                <text class="dev-bar__badge-text" :class="{ 'dev-bar__badge-text--gray': deviceLost }">
+                  {{ deviceLost ? '已断开' : '已连接' }}
+                </text>
+              </view>
+            </view>
+
+            <!-- WiFi 选择单卡 -->
+            <view class="wifi-card bg-card rounded-card mt-3">
+              <!-- 沿用/手动切换行 -->
+              <template v-if="deviceHasWifi">
+                <view class="wifi-reuse flex items-center">
+                  <text class="wifi-reuse__label text-main flex-1">
+                    {{ reuseWifi ? '已保存 WiFi · 沿用当前网络' : '手动选择 WiFi 网络' }}
+                  </text>
+                  <text class="wifi-reuse__action" @click="toggleReuseWifi">
+                    {{ reuseWifi ? '更换 WiFi' : '改回沿用当前 WiFi' }}
+                  </text>
+                </view>
+                <view class="wifi-card__divider" />
+              </template>
+
+              <!-- 手动模式：SSID / 周边列表 / 密码 / 高级设置 -->
+              <template v-if="!reuseWifi">
+                <!-- SSID 行 + 扫码入口 -->
+                <view class="wifi-ssid flex items-center">
+                  <view class="wifi-ssid__body flex-1">
+                    <text class="wifi-ssid__label text-secondary">WiFi 名称 (SSID)</text>
+                    <input
+                      v-model="wifiSSID"
+                      class="wifi-ssid__input"
+                      placeholder="选择或输入 WiFi 名称"
+                      :placeholder-style="inputPlaceholderStyle"
+                    />
+                  </view>
+                  <view class="wifi-scan-btn rounded-md flex items-center justify-center shrink-0" @click="onScanWifiQr">
+                    <AppIcon name="scan" :size="18" color="primary" />
+                  </view>
+                </view>
+
+                <view class="wifi-card__divider" />
+
+                <!-- 周边列表头 -->
+                <view class="wifi-head flex items-center">
+                  <text class="wifi-head__label text-secondary flex-1">周边 WiFi</text>
+                  <text
+                    class="wifi-head__refresh"
+                    :class="{ 'wifi-head__refresh--disabled': wifiScanning }"
+                    @click="onFetchWifiList"
+                  >
+                    {{ wifiScanning ? '刷新中…' : '刷新列表' }}
+                  </text>
+                </view>
+
+                <!-- 列表：默认露 3 条，其余收进「其他网络」弹框 -->
+                <template v-if="wifiList.length > 0">
+                  <view
+                    v-for="ap in visibleAps"
+                    :key="ap.ssid"
+                    class="wifi-row flex items-center"
+                    @click="onPickAp(ap)"
+                  >
+                    <text class="wifi-row__ssid flex-1" :class="{ 'wifi-row__ssid--selected': selectedApSsid === ap.ssid }">
+                      {{ ap.ssid }}
+                    </text>
+                    <text v-if="ap.auth > 0" class="wifi-row__tag rounded-pill text-secondary">加密</text>
+                    <text class="wifi-row__rssi text-secondary">{{ ap.rssi }} dBm</text>
+                  </view>
+                  <view
+                    v-if="!showAllNetworks && wifiList.length > 3"
+                    class="wifi-more flex items-center justify-center"
+                    @click="showAllNetworks = true"
+                  >
+                    <text class="wifi-more__text text-secondary">
+                      其他网络（{{ wifiList[3].ssid }} 等 {{ wifiList.length - 3 }} 个）
+                    </text>
+                    <view class="wifi-more__arrow">
+                      <AppIcon name="chevron-down" :size="14" color="muted" />
+                    </view>
+                  </view>
+                </template>
+                <text v-else-if="!wifiScanning" class="wifi-empty text-secondary">
+                  点「刷新列表」，首次会弹系统配对框，确认后开始扫描
+                </text>
+
+                <view class="wifi-card__divider" />
+
+                <!-- 密码行 -->
+                <view class="wifi-pass" :class="{ 'wifi-pass--error': passwordError }">
+                  <text class="wifi-pass__label text-secondary">WiFi 密码</text>
+                  <view class="wifi-pass__row flex items-center">
+                    <input
+                      v-model="wifiPass"
+                      class="wifi-pass__input flex-1"
+                      :class="{ 'wifi-pass__input--error': passwordError }"
+                      :password="!showPassword"
+                      placeholder="请输入 WiFi 密码"
+                      :placeholder-style="inputPlaceholderStyle"
+                    />
+                    <view class="wifi-pass__eye shrink-0 flex items-center justify-center" @click="showPassword = !showPassword">
+                      <AppIcon name="eye" :size="18" :color="showPassword ? 'primary' : 'muted'" />
+                    </view>
+                  </view>
+                  <view v-if="passwordError" class="wifi-pass__error flex items-center">
+                    <AppIcon name="error" :size="15" color="danger" />
+                    <text class="wifi-pass__error-text">WiFi 密码错误，请重新输入</text>
+                  </view>
+                </view>
+
+                <view class="wifi-card__divider" />
+
+                <!-- 高级设置折叠行 -->
+                <view class="wifi-adv flex items-center" @click="showAdvanced = !showAdvanced">
+                  <text class="wifi-adv__label text-main flex-1">高级设置 · 服务器地址</text>
+                  <text class="wifi-adv__value text-secondary">{{ serverHost || '默认' }}</text>
+                  <view class="wifi-adv__arrow" :class="{ 'wifi-adv__arrow--open': showAdvanced }">
+                    <AppIcon name="chevron-down" :size="14" color="muted" />
+                  </view>
+                </view>
+                <view v-if="showAdvanced" class="wifi-adv__body">
+                  <input
+                    v-model="serverUrl"
+                    class="wifi-adv__input"
+                    placeholder="wss://域名/ws 或 ws://IP:3001/ws"
+                    :placeholder-style="inputPlaceholderStyle"
+                  />
+                  <input
+                    v-model="deviceToken"
+                    class="wifi-adv__input wifi-adv__input--spaced"
+                    placeholder="设备令牌（server 开启鉴权时必填）"
+                    :placeholder-style="inputPlaceholderStyle"
+                  />
+                </view>
+              </template>
+
+              <!-- 沿用模式：服务器地址与设备令牌直接展开 -->
+              <template v-else>
+                <view class="wifi-adv__body wifi-adv__body--flat">
+                  <input
+                    v-model="serverUrl"
+                    class="wifi-adv__input"
+                    placeholder="wss://域名/ws 或 ws://IP:3001/ws"
+                    :placeholder-style="inputPlaceholderStyle"
+                  />
+                  <input
+                    v-model="deviceToken"
+                    class="wifi-adv__input wifi-adv__input--spaced"
+                    placeholder="设备令牌（server 开启鉴权时必填）"
+                    :placeholder-style="inputPlaceholderStyle"
+                  />
+                </view>
+              </template>
+            </view>
+          </template>
+        </template>
+      </view>
+    </scroll-view>
+
+    <!-- 吸底主 CTA（wifi / pairing 态） -->
+    <view v-if="phase === 'wifi' || phase === 'pairing'" class="cta-bar">
+      <AppButton size="cta" :disabled="phase === 'pairing'" :text="ctaText" @click="onStartPair" />
+    </view>
+
+    <!-- 深色 toast（失败分级 ②，CTA 上方居中） -->
+    <view v-if="pageToast.length > 0 && phase !== 'idle' && phase !== 'scanning' && phase !== 'timeout'" class="page-toast-wrap">
+      <view class="page-toast rounded-pill">
+        <text class="page-toast__text">{{ pageToast }}</text>
+      </view>
+    </view>
+
+    <!-- 配对成功弹框 -->
+    <view v-if="phase === 'done' && !modalDismissed" class="success-mask" @click="modalDismissed = true">
+      <view class="success-modal" @click.stop>
+        <view class="success-modal__check rounded-full flex items-center justify-center">
+          <AppIcon name="check" :size="30" color="primary" />
+        </view>
+        <text class="success-modal__title">配对成功</text>
+        <text class="success-modal__desc text-secondary">设备已联网，开始使用吧</text>
+        <view class="success-modal__info rounded-md">
+          <view class="success-modal__row flex items-center">
+            <text class="success-modal__row-label">网络</text>
+            <view class="flex-1" />
+            <text class="success-modal__row-value">{{ reuseWifi ? '沿用设备当前 WiFi' : wifiSSID }}</text>
+          </view>
+          <view class="success-modal__divider" />
+          <view class="success-modal__row flex items-center">
+            <text class="success-modal__row-label">服务器</text>
+            <view class="flex-1" />
+            <text class="success-modal__row-value">{{ serverHost }}</text>
+          </view>
+          <view class="success-modal__divider" />
+          <view class="success-modal__row flex items-center">
+            <text class="success-modal__row-label">配对时间</text>
+            <view class="flex-1" />
+            <text class="success-modal__row-value">{{ pairedAtText }}</text>
+          </view>
+        </view>
+        <view class="success-modal__cta">
+          <AppButton size="cta" text="进入首页" @click="enterHome" />
+        </view>
+        <text class="success-modal__later" @click="modalDismissed = true">稍后再说，留在当前页</text>
+      </view>
+    </view>
+
+    <!-- 「其他网络」弹框 -->
+    <view v-if="showAllNetworks" class="net-mask" @click="showAllNetworks = false">
+      <view class="net-modal" @click.stop>
+        <text class="net-modal__title text-main font-semibold">其他网络</text>
+        <text class="net-modal__sub text-secondary">共 {{ wifiList.length }} 个网络 · 点选自动填入</text>
+        <scroll-view class="net-modal__list">
+          <template v-for="(ap, idx) in wifiList" :key="ap.ssid">
+            <view v-if="idx > 0" class="net-modal__divider" />
+            <view class="net-modal__row flex items-center" @click="onPickApInModal(ap)">
+              <text class="net-modal__ssid flex-1" :class="{ 'net-modal__ssid--selected': selectedApSsid === ap.ssid }">
+                {{ ap.ssid }}
+              </text>
+              <text v-if="ap.auth > 0" class="net-modal__tag rounded-pill text-secondary">加密</text>
+              <text class="net-modal__rssi text-secondary">{{ ap.rssi }} dBm</text>
+            </view>
+          </template>
+        </scroll-view>
+        <text class="net-modal__close text-secondary" @click="showAllNetworks = false">收起</text>
+      </view>
+    </view>
+
+    <AppModal />
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+.navbar {
+  @include nav-back-row(16px, 10px, 17px, 10px);
+  padding-left: 20px;
+  padding-right: 20px;
+}
+
+.page-scroll {
+  flex: 1;
+}
+
+.page-body {
+  display: flex;
+  flex-direction: column;
+  padding-left: 20px;
+  padding-right: 20px;
+  padding-bottom: 28px;
+}
+
+/* ---------- 步骤条 ---------- */
+.steps {
+  padding-top: 4px;
+  padding-bottom: 14px;
+}
+
+.steps__dot {
+  width: 20px;
+  height: 20px;
+}
+
+.steps__dot--done {
+  background-color: $color-primary;
+}
+
+.steps__dot--active {
+  background-color: $color-primary;
+}
+
+.steps__dot--pending {
+  background-color: $color-card-soft;
+}
+
+.steps__num {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.steps__num--light {
+  color: $color-white;
+}
+
+.steps__num--pending {
+  color: $color-text-secondary;
+}
+
+.steps__label {
+  margin-left: 6px;
+  white-space: nowrap;
+  font-size: 14px;
+  color: $color-text-muted;
+}
+
+.steps__label--active {
+  color: $color-text-primary;
+  font-weight: 500;
+}
+
+.steps__label--done {
+  color: $color-text-primary;
+}
+
+.steps__line {
+  width: 14px;
+  height: 2px;
+  margin-left: 6px;
+  margin-right: 6px;
+  border-radius: 1px;
+  background-color: $color-card-soft;
+}
+
+.steps__line--done {
+  background-color: $color-primary;
+}
+
+/* ---------- 卡片与扫描卡 ---------- */
+.card {
+  @include card-base($shadow: false);
+}
+
+.scan-card__icon {
+  width: 56px;
+  height: 56px;
+}
+
+.scan-card__icon--lg {
+  width: 96px;
+  height: 96px;
+}
+
+.scan-card__title {
+  margin-top: 12px;
+  font-size: 17px;
+}
+
+.scan-card__desc {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 21px;
+}
+
+.scan-card__desc--wide {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.btn-scan {
+  width: 104px;
+  height: 34px;
+  margin-top: 14px;
+}
+
+.btn-scan--ghost {
+  border: 1px solid $color-border-btn;
+}
+
+.btn-scan__text {
+  font-size: 14px;
+}
+
+.btn-scan__text--light {
+  color: $color-white;
+}
+
+.btn-scan__text--dark {
+  color: $color-text-primary;
+}
+
+.timeout-slash {
+  position: absolute;
+  left: 46px;
+  top: 20px;
+  width: 3px;
+  height: 56px;
+  background-color: $color-danger;
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+
+.footnote {
+  margin-top: 12px;
+  font-size: 11px;
+  line-height: 17px;
+}
+
+/* ---------- 设备列表 ---------- */
+.section__head {
+  margin-bottom: 8px;
+}
+
+.section__title {
+  @include section-title;
+  color: $color-ink-group;
+  padding-left: 2px;
+}
+
+.section__count {
+  margin-left: 6px;
+  font-size: 13px;
+}
+
+.group {
+  border: 1px solid $color-border;
+}
+
+.list-divider {
+  @include list-divider(16px);
+}
+
+.dev-row {
+  @include list-row(12px, 16px);
+}
+
+.dev-row__logo {
+  width: 22px;
+  height: 22px;
+  margin-right: 8px;
+}
+
+.dev-row__name {
+  font-size: 14px;
+  font-weight: 500;
+  @include ellipsis-line;
+}
+
+.signal-bars {
+  margin-left: 8px;
+  margin-right: 10px;
+}
+
+.signal-bars__bar {
+  width: 3px;
+  background-color: $color-text-muted;
+}
+
+.signal-bars__bar--gap {
+  margin-left: 2px;
+}
+
+.signal-bars__bar--lit {
+  background-color: $color-primary;
+}
+
+.pill-connect {
+  min-width: 52px;
+  height: 28px;
+  padding-left: 10px;
+  padding-right: 10px;
+  background-color: $color-primary-soft;
+}
+
+.pill-connect--busy {
+  opacity: 0.6;
+}
+
+.pill-connect__text {
+  font-size: 13px;
+  font-weight: 500;
+  color: $color-primary-deep;
+  white-space: nowrap;
+}
+
+.searching-row {
+  border-top: 1px solid $color-divider;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.searching-row__spinner {
+  @include spinner-ring(15px, $color-text-secondary, rgba(140, 133, 120, 0.25));
+  margin-right: 8px;
+}
+
+.searching-row__text {
+  font-size: 13px;
+}
+
+/* ---------- 设备状态紧凑条 ---------- */
+.dev-bar {
+  padding: 10px 12px;
+  border: 1px solid $color-border;
+}
+
+.dev-bar__dot {
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+}
+
+.dev-bar__dot--gray {
+  background-color: $color-text-muted;
+}
+
+.dev-bar__name {
+  font-size: 14px;
+  font-weight: 500;
+  @include ellipsis-line;
+}
+
+.dev-bar__badge {
+  margin-left: 8px;
+  padding: 2px 10px;
+  background-color: $color-primary-soft;
+}
+
+.dev-bar__badge--gray {
+  background-color: $color-card-soft;
+}
+
+.dev-bar__badge-text {
+  font-size: 11px;
+  font-weight: 500;
+  color: $color-primary-deep;
+}
+
+.dev-bar__badge-text--gray {
+  color: $color-text-secondary;
+}
+
+/* ---------- WiFi 选择单卡 ---------- */
+.wifi-card__divider {
+  height: 1px;
+  margin-left: 12px;
+  margin-right: 12px;
+  background-color: $color-divider;
+}
+
+.wifi-reuse {
+  padding: 10px 12px 8px;
+}
+
+.wifi-reuse__label {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.wifi-reuse__action {
+  margin-left: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: $color-primary-deep;
+}
+
+.wifi-ssid {
+  padding: 12px;
+}
+
+.wifi-ssid__body {
+  min-width: 0;
+  margin-right: 8px;
+}
+
+.wifi-ssid__label {
+  font-size: 11px;
+}
+
+.wifi-ssid__input {
+  margin-top: 3px;
+  height: 26px;
+  font-size: 15px;
+  color: $color-text-primary;
+}
+
+.wifi-scan-btn {
+  width: 36px;
+  height: 36px;
+  background-color: $color-primary-soft;
+}
+
+.wifi-head {
+  padding: 10px 12px 4px;
+}
+
+.wifi-head__label {
+  font-size: 13px;
+}
+
+.wifi-head__refresh {
+  font-size: 13px;
+  color: $color-primary;
+}
+
+.wifi-head__refresh--disabled {
+  opacity: 0.6;
+}
+
+.wifi-row {
+  padding-left: 12px;
+  padding-right: 12px;
+  height: 38px;
+}
+
+.wifi-row__ssid {
+  font-size: 14px;
+  color: $color-text-primary;
+  @include ellipsis-line;
+}
+
+.wifi-row__ssid--selected {
+  color: $color-primary-deep;
+  font-weight: 600;
+}
+
+.wifi-row__tag {
+  margin-left: 8px;
+  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid $color-border;
+}
+
+.wifi-row__rssi {
+  margin-left: 8px;
+  font-size: 11px;
+  min-width: 48px;
+  text-align: right;
+}
+
+.wifi-more {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.wifi-more__text {
+  font-size: 13px;
+}
+
+.wifi-more__arrow {
+  margin-left: 4px;
+}
+
+.wifi-empty {
+  padding: 6px 12px 10px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.wifi-pass {
+  padding: 12px;
+}
+
+.wifi-pass--error {
+  background-color: $color-danger-soft;
+}
+
+.wifi-pass__label {
+  font-size: 11px;
+}
+
+.wifi-pass__row {
+  margin-top: 3px;
+}
+
+.wifi-pass__input {
+  height: 26px;
+  font-size: 15px;
+  color: $color-text-primary;
+}
+
+.wifi-pass__input--error {
+  color: $color-danger;
+}
+
+.wifi-pass__eye {
+  width: 28px;
+  height: 28px;
+  margin-left: 6px;
+}
+
+.wifi-pass__error {
+  margin-top: 4px;
+}
+
+.wifi-pass__error-text {
+  margin-left: 4px;
+  font-size: 12px;
+  color: $color-danger;
+}
+
+.wifi-adv {
+  padding: 12px;
+}
+
+.wifi-adv__label {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.wifi-adv__value {
+  max-width: 150px;
+  margin-left: 8px;
+  @include ellipsis-line;
+  font-size: 12px;
+}
+
+.wifi-adv__arrow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 4px;
+  transition-property: transform;
+  transition-duration: 150ms;
+}
+
+.wifi-adv__arrow--open {
+  transform: rotate(180deg);
+}
+
+.wifi-adv__body {
+  padding: 0 12px 12px;
+}
+
+.wifi-adv__body--flat {
+  padding-top: 10px;
+}
+
+.wifi-adv__input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 38px;
+  padding-left: 10px;
+  padding-right: 10px;
+  font-size: 13px;
+  color: $color-text-primary;
+  border: 1px solid $color-border;
+  border-radius: 6px;
+}
+
+.wifi-adv__input--spaced {
+  margin-top: 8px;
+}
+
+/* ---------- 吸底主 CTA ---------- */
+.cta-bar {
+  flex-shrink: 0;
+  padding-top: 10px;
+  padding-left: 20px;
+  padding-right: 20px;
+  @include pb-safe(12px);
+  background-color: $color-bg;
+}
+
+/* ---------- 深色 toast ---------- */
+.page-toast-wrap {
+  position: fixed;
+  left: 20px;
+  right: 20px;
+  bottom: 92px;
+  z-index: 30;
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+}
+
+.page-toast {
+  padding: 8px 18px;
+  background-color: rgba(59, 54, 46, 0.92);
+}
+
+.page-toast__text {
+  font-size: 13px;
+  color: $color-white;
+  text-align: center;
+}
+
+/* ---------- 引导态 ---------- */
+.guide-hero {
+  padding-top: 12px;
+  padding-bottom: 4px;
+}
+
+.guide-hero__circle {
+  width: 96px;
+  height: 96px;
+}
+
+.guide-hero__title {
+  margin-top: 16px;
+  font-size: 22px;
+}
+
+.guide-hero__desc {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  min-height: 56px;
+  padding: 12px 16px;
+}
+
+.row-divider {
+  @include list-divider(16px);
+}
+
+.row-chip {
+  width: 32px;
+  height: 32px;
+  margin-right: 10px;
+}
+
+.row-body {
+  min-width: 0;
+  margin-right: 8px;
+}
+
+.row-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.row-desc {
+  margin-top: 2px;
+  font-size: 12px;
+}
+
+.qr-placeholder {
+  width: 110px;
+  height: 110px;
+  background-color: $color-scan-placeholder;
+}
+
+.qr-placeholder__text {
+  font-size: 12px;
+  color: $color-scan-placeholder-ink;
+}
+
+.qr-hint {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.band-hint {
+  margin-top: 14px;
+  font-size: 12px;
+}
+
+.perm-foot {
+  margin-top: 16px;
+  font-size: 12px;
+}
+
+/* ---------- 雷达三帧动画 ---------- */
+.radar-frame {
+  width: 28px;
+  height: 28px;
+  position: absolute;
+  left: 14px;
+  top: 14px;
+}
+
+.radar-frame--f1 {
+  animation: radar-kf-f1 720ms linear infinite;
+}
+
+.radar-frame--f2 {
+  animation: radar-kf-f2 720ms linear infinite;
+}
+
+.radar-frame--f3 {
+  animation: radar-kf-f3 720ms linear infinite;
+}
+
+@keyframes radar-kf-f1 {
+  0%, 24.9% { opacity: 1; }
+  25%, 100% { opacity: 0; }
+}
+
+@keyframes radar-kf-f2 {
+  0%, 24.9% { opacity: 0; }
+  25%, 58.2% { opacity: 1; }
+  58.3%, 100% { opacity: 0; }
+}
+
+@keyframes radar-kf-f3 {
+  0%, 58.2% { opacity: 0; }
+  58.3%, 100% { opacity: 1; }
+}
+
+/* ---------- 配对成功弹框 ---------- */
+.success-mask {
+  @include mask-overlay;
+}
+
+.success-modal {
+  @include dialog-card(307px, 24px 20px 16px, 16px, $border: false);
+}
+
+.success-modal__check {
+  width: 64px;
+  height: 64px;
+  background-color: $color-primary-soft;
+}
+
+.success-modal__title {
+  margin-top: 12px;
+  font-size: 24px;
+  font-weight: 700;
+  color: $color-primary-deep;
+}
+
+.success-modal__desc {
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+.success-modal__info {
+  width: 100%;
+  margin-top: 16px;
+  padding: 4px 12px;
+  background-color: $color-bg;
+}
+
+.success-modal__row {
+  min-height: 38px;
+}
+
+.success-modal__divider {
+  height: 1px;
+  background-color: $color-divider;
+}
+
+.success-modal__row-label {
+  font-size: 13px;
+  color: $color-text-secondary;
+}
+
+.success-modal__row-value {
+  max-width: 185px;
+  @include ellipsis-line;
+  font-size: 13px;
+  font-weight: 500;
+  color: $color-text-primary;
+}
+
+.success-modal__cta {
+  width: 100%;
+  margin-top: 20px;
+}
+
+.success-modal__later {
+  margin-top: 10px;
+  font-size: 12px;
+  color: $color-text-muted;
+}
+
+/* ---------- 「其他网络」弹框 ---------- */
+.net-mask {
+  @include mask-overlay;
+}
+
+.net-modal {
+  @include dialog-card(307px, 20px 16px 12px, 16px, $border: false, $align-center: false);
+}
+
+.net-modal__title {
+  font-size: 17px;
+}
+
+.net-modal__sub {
+  margin-top: 3px;
+  font-size: 11px;
+}
+
+.net-modal__list {
+  height: 300px;
+  margin-top: 10px;
+}
+
+.net-modal__divider {
+  height: 1px;
+  background-color: $color-divider;
+}
+
+.net-modal__row {
+  height: 42px;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.net-modal__ssid {
+  @include ellipsis-line;
+  font-size: 14px;
+  color: $color-text-primary;
+}
+
+.net-modal__ssid--selected {
+  color: $color-primary-deep;
+  font-weight: 600;
+}
+
+.net-modal__tag {
+  margin-left: 8px;
+  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid $color-border;
+}
+
+.net-modal__rssi {
+  margin-left: 8px;
+  font-size: 11px;
+  min-width: 48px;
+  text-align: right;
+}
+
+.net-modal__close {
+  margin-top: 8px;
+  padding-top: 8px;
+  padding-bottom: 4px;
+  text-align: center;
+  font-size: 12px;
+}
+</style>

@@ -1,0 +1,960 @@
+<script setup lang="ts">
+import type { BLEDevice } from '@/hooks/useBLE';
+import type { WavRecResult } from '@/utils/nativeWavRec';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { CACHE_KEY } from '@/constants/cache';
+import { colors } from '@/constants/colors';
+import { useBLE } from '@/hooks/useBLE';
+import { resolveAppModal, showAppModal } from '@/utils/appModal';
+import { resolveAppSheet, showAppSheet } from '@/utils/appSheet';
+import {
+  agcWindowize,
+  buildWav,
+  calcRms,
+  SAMPLE_RATE,
+} from '@/utils/audioData';
+import { AUTO_BLE_ON_MOUNT } from '@/utils/bleEnv';
+import { navigateToMainTab } from '@/utils/mainTab';
+import {
+  nativeClose,
+  nativeConnectWS,
+  nativeGetResult,
+  nativeGetState,
+  nativeIsConnected,
+  nativeProgress,
+  nativeStart,
+  nativeStop,
+  nativeWavRecAvailable,
+} from '@/utils/nativeWavRec';
+import { saveWavFile } from '@/utils/saveWav';
+import { storage } from '@/utils/storage';
+
+/**
+ * 哭声数据采集页（开发者工具 / uni-app x 蒸汽模式 UCSS 版）
+ *
+ * 直连开发板 WebSocket（ws://babycry.local/ws 或 IP），板端推高通滤波后的
+ * PCM（16kHz/16bit/单声道），手机端分窗 AGC + 封 WAV 存本地，用于 Edge Impulse 重训。
+ *
+ * 录制通道：
+ * - Android App 优先走 uts-wavrec 原生直录（Kotlin 层收流落盘，音频字节不过 JS 桥）；
+ * - 其余环境或原生建连失败时回退 JS uni.connectSocket 内存累积 + agcWindowize + saveWavFile。
+ * 平台差异封装在 utils/bleEnv.ts、utils/nativeWavRec.ts、utils/saveWav.ts，本页无平台条件编译。
+ */
+
+interface CollectCategory {
+  key: string;
+}
+
+const DEFAULT_CATEGORIES: CollectCategory[] = [
+  { key: 'cry' },
+  { key: 'babble' },
+  { key: 'speech' },
+  { key: 'background' },
+];
+
+const inputPlaceholderStyle = `color: ${colors.muted}`;
+
+const log = ref<string[]>([]);
+const baseUrl = ref<string>(storage.get<string>(CACHE_KEY.COLLECT_BASE_URL) || 'http://babycry.local');
+const connected = ref(false);
+const statusText = ref('未连接');
+const statusOk = ref(false);
+const categories = ref<CollectCategory[]>(
+  storage.get<CollectCategory[]>(CACHE_KEY.COLLECT_CATEGORIES) || DEFAULT_CATEGORIES,
+);
+const selectedCat = ref('cry');
+const newCat = ref('');
+const recording = ref(false);
+const recSecs = ref(0);
+const barWidth = ref(0);
+const rmsText = ref('—');
+const counters = ref<Record<string, number>>(
+  storage.get<Record<string, number>>(CACHE_KEY.COLLECT_COUNTERS) || {},
+);
+
+type WsSocketTask = ReturnType<typeof uni.connectSocket>;
+let socketTask: WsSocketTask | null = null;
+let recChunks: Int16Array[] = [];
+let recTotal = 0;
+let recTimer: ReturnType<typeof setInterval> | null = null;
+let meterTimer: ReturnType<typeof setInterval> | null = null;
+let statePollTimer: ReturnType<typeof setInterval> | null = null;
+let resultPollTimer: ReturnType<typeof setInterval> | null = null;
+let streamName = '';
+let startingRec = false;
+/** 原生直录模式（uts-wavrec）：true 时 WS 收流与落盘均在 Kotlin 层完成 */
+let usingNative = false;
+/** done 回执兜底：stop 后 done 不来超时按本地缓冲收尾 */
+const DONE_GUARD_MS = 8000;
+const stopPending = ref(false);
+let stopGuardTimer: ReturnType<typeof setTimeout> | null = null;
+
+function addLog(msg: string) {
+  log.value.push(`[${new Date().toTimeString().slice(0, 8)}] ${msg}`);
+  if (log.value.length > 100)
+    log.value.shift();
+}
+
+function persistCounters() {
+  storage.set(CACHE_KEY.COLLECT_COUNTERS, counters.value);
+}
+
+function clearNativePollTimers() {
+  if (statePollTimer) {
+    clearInterval(statePollTimer);
+    statePollTimer = null;
+  }
+  if (resultPollTimer) {
+    clearInterval(resultPollTimer);
+    resultPollTimer = null;
+  }
+}
+
+/* ==================== 连接 ==================== */
+
+function wsUrl(): string {
+  let u = baseUrl.value.trim().replace(/\/+$/, '');
+  if (!/^https?:/i.test(u))
+    u = `http://${u}`;
+  return `${u.replace(/^http/i, 'ws')}/ws`;
+}
+
+function setupSocket(task: WsSocketTask, onSettled?: (ok: boolean) => void) {
+  socketTask = task;
+  task.onOpen(() => {
+    connected.value = true;
+    statusText.value = '已连接开发板';
+    statusOk.value = true;
+    addLog(`已连接 ${wsUrl()}`);
+    startMeter();
+    onSettled?.(true);
+  });
+  task.onMessage((res: { data: string | ArrayBuffer }) => {
+    const data = res.data;
+    if (typeof data === 'string') {
+      handleCmdText(data);
+      return;
+    }
+    // 音频块恒为 2048B 整块，文本命令几十 B；按帧长判别避开首字节 0x7b 误判
+    if (data.byteLength >= 1024) {
+      if (recording.value) {
+        const view = new Int16Array(data);
+        recTotal += view.length;
+        recChunks.push(view);
+      }
+      return;
+    }
+    let txt = '';
+    const bytes = new Uint8Array(data);
+    for (let i = 0; i < bytes.length; i++) txt += String.fromCharCode(bytes[i]);
+    handleCmdText(txt);
+  });
+  task.onClose(() => {
+    connected.value = false;
+    if (stopPending.value)
+      finalizeFromBuffer('连接断开');
+    else
+      stopRecordingLocal();
+    statusText.value = '连接已断开';
+    statusOk.value = false;
+    stopMeter();
+    addLog('连接断开');
+  });
+  task.onError((e: { errMsg?: string }) => {
+    connected.value = false;
+    if (stopPending.value)
+      finalizeFromBuffer('连接错误');
+    statusText.value = `连接错误: ${e.errMsg || 'unknown'}`;
+    statusOk.value = false;
+    onSettled?.(false);
+  });
+}
+
+function handleCmdText(text: string) {
+  try {
+    const j = JSON.parse(text) as { cmd?: string; message?: string; samples?: number; lost?: boolean };
+    if (j.cmd === 'done') {
+      if (stopGuardTimer) {
+        clearTimeout(stopGuardTimer);
+        stopGuardTimer = null;
+      }
+      const late = !stopPending.value;
+      stopPending.value = false;
+      stopRecordingLocal();
+      if (j.lost)
+        addLog('有数据丢失，建议重录');
+      if (late)
+        addLog('done 迟到（已按本地缓冲收过尾），忽略固件回执');
+      else
+        finalizeRec(j.samples || recTotal);
+    }
+    else if (j.cmd === 'error') {
+      stopRecordingLocal();
+      statusText.value = '设备内存不足，采集被拒绝';
+      statusOk.value = false;
+      uni.showToast({ title: '设备拒绝采集（内存不足），请稍后重试', icon: 'none' });
+      addLog(`固件错误: ${j.message || 'unknown'}`);
+    }
+  }
+  catch {
+    addLog(`无法解析文本: ${text.slice(0, 40)}`);
+  }
+}
+
+function doConnect(onSettled?: (ok: boolean) => void) {
+  if (connected.value) {
+    clearNativePollTimers();
+    if (usingNative) {
+      nativeClose();
+      connected.value = false;
+      statusText.value = '连接已断开';
+      statusOk.value = false;
+      stopMeter();
+    }
+    else {
+      socketTask?.close({});
+    }
+    usingNative = false;
+    return;
+  }
+  statusText.value = '连接中...';
+  statusOk.value = false;
+  const url = wsUrl();
+
+  if (nativeWavRecAvailable) {
+    clearNativePollTimers();
+    nativeConnectWS(url);
+    const startAt = Date.now();
+    statePollTimer = setInterval(() => {
+      const st = nativeGetState();
+      if (st === 2) {
+        if (statePollTimer) {
+          clearInterval(statePollTimer);
+          statePollTimer = null;
+        }
+        usingNative = true;
+        connected.value = true;
+        statusText.value = '已连接开发板（原生直录）';
+        statusOk.value = true;
+        addLog(`已连接 ${url}（uts 原生 socket）`);
+        startMeter();
+        onSettled?.(true);
+      }
+      else if (st === 0 || Date.now() - startAt > 8000) {
+        if (statePollTimer) {
+          clearInterval(statePollTimer);
+          statePollTimer = null;
+        }
+        usingNative = false;
+        addLog('原生连接失败，回退 JS socket');
+        connectViaJsSocket(url, onSettled);
+      }
+    }, 250);
+    return;
+  }
+  connectViaJsSocket(url, onSettled);
+}
+
+function connectViaJsSocket(url: string, onSettled?: (ok: boolean) => void) {
+  let task: WsSocketTask | null = null;
+  try {
+    task = uni.connectSocket({ url, complete: () => {} });
+  }
+  catch (e) {
+    statusText.value = `连接失败: ${String(e)}`;
+    onSettled?.(false);
+    return;
+  }
+
+  if (task && typeof task.onOpen === 'function') {
+    setupSocket(task, onSettled);
+    return;
+  }
+
+  if (task && typeof (task as unknown as Promise<WsSocketTask>).then === 'function') {
+    (task as unknown as Promise<WsSocketTask>).then((t2) => {
+      if (t2 && typeof t2.onOpen === 'function') {
+        setupSocket(t2, onSettled);
+      }
+      else {
+        statusText.value = '连接失败: SocketTask 解析失败';
+        onSettled?.(false);
+      }
+    });
+    return;
+  }
+
+  statusText.value = '连接失败: 未获取到 SocketTask';
+  onSettled?.(false);
+}
+
+function persistBaseUrl() {
+  storage.set(CACHE_KEY.COLLECT_BASE_URL, baseUrl.value.trim());
+}
+
+/* ==================== BLE 自动寻址 (扫描板子读 IP) ==================== */
+
+const ble = useBLE();
+const scanningBoard = ref(false);
+
+function probeConnect(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      clearNativePollTimers();
+      if (usingNative) {
+        nativeClose();
+      }
+      else {
+        socketTask?.close({});
+      }
+      resolve(false);
+    }, 8000);
+    doConnect((ok) => {
+      clearTimeout(timer);
+      resolve(ok);
+    });
+  });
+}
+
+async function pickDevice(devices: BLEDevice[]): Promise<BLEDevice> {
+  const tapIndex = await showAppSheet({ items: devices.slice(0, 6).map(d => d.name) });
+  if (tapIndex < 0)
+    throw new Error('已取消选择设备');
+  return devices[tapIndex];
+}
+
+async function scanBoardIp(): Promise<boolean> {
+  if (scanningBoard.value) {
+    return false;
+  }
+  scanningBoard.value = true;
+  statusText.value = '正在扫描板子...';
+  statusOk.value = false;
+  addLog('BLE 扫描开始 (扫不到时按住板子 BOOT 3 秒使其可被发现)');
+  try {
+    await ble.startScan();
+    const deadline = Date.now() + 12_000;
+    while (ble.devices.value.length === 0 && ble.scanning.value && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 400));
+    }
+    ble.stopScan();
+    const found = ble.devices.value;
+    if (found.length === 0) {
+      statusText.value = '未发现板子：按住板子 BOOT 3 秒使其可被发现, 再点「扫描」重试';
+      addLog(`扫描无结果 (蓝牙: ${ble.statusText.value})`);
+      return false;
+    }
+    const target = found.length === 1 ? found[0] : await pickDevice(found);
+    addLog(`发现 ${target.name}, 连接读取设备信息...`);
+    await ble.connectDevice(target, { skipNotify: true });
+    let info: Record<string, unknown> | null = null;
+    for (let attempt = 1; attempt <= 3 && !info; attempt++) {
+      try {
+        info = await ble.readDeviceInfo();
+      }
+      catch (e) {
+        if (attempt === 3)
+          throw e;
+        addLog(`读取设备信息失败, 重试 (${attempt}/2)...`);
+        await new Promise(r => setTimeout(r, 400));
+      }
+    }
+    const ip = typeof info?.ip === 'string' ? info.ip : '';
+    if (!ip || ip === '0.0.0.0') {
+      statusText.value = '板子尚未连上 WiFi, 无法获取 IP';
+      addLog(`DeviceInfo 无有效 IP: ${JSON.stringify(info)}`);
+      return false;
+    }
+    baseUrl.value = `http://${ip}`;
+    persistBaseUrl();
+    addLog(`已获取板子 IP: ${ip}, 直连...`);
+    doConnect();
+    return true;
+  }
+  catch (e) {
+    statusText.value = `自动寻址失败: ${(e as Error).message}`;
+    addLog(`自动寻址失败: ${(e as Error).message}`);
+    return false;
+  }
+  finally {
+    ble.close();
+    scanningBoard.value = false;
+  }
+}
+
+/* ==================== 进页自动寻址 ==================== */
+
+onMounted(async () => {
+  const stored = storage.get<string>(CACHE_KEY.COLLECT_BASE_URL);
+  if (stored) {
+    addLog(`尝试已存地址: ${stored}`);
+    if (await probeConnect())
+      return;
+    addLog('已存地址连不上, 转 BLE 自动寻址');
+  }
+  if (AUTO_BLE_ON_MOUNT) {
+    await scanBoardIp();
+    return;
+  }
+  statusText.value = stored ? '已存地址连不上, 点「扫描」重试' : '点「扫描」自动获取板子地址';
+});
+
+/* ==================== 实时电平 (/rms 轮询) ==================== */
+
+function startMeter() {
+  if (meterTimer)
+    return;
+  meterTimer = setInterval(() => {
+    if (usingNative && !recording.value && connected.value && !nativeIsConnected()) {
+      connected.value = false;
+      statusText.value = '连接已断开';
+      statusOk.value = false;
+      addLog('连接断开');
+      stopMeter();
+      return;
+    }
+    if (!connected.value || recording.value)
+      return;
+    const base = baseUrl.value.trim().replace(/\/+$/, '');
+    uni.request({
+      url: `${base}/rms`,
+      timeout: 3000,
+      success: (res) => {
+        try {
+          const raw = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+          const rms = (raw as { rms?: number })?.rms || 0;
+          barWidth.value = Math.min(100, (rms / 160) * 100);
+          rmsText.value = String(Math.round(rms));
+        }
+        catch { /* 忽略解析失败 */ }
+      },
+    });
+  }, 500);
+}
+
+function stopMeter() {
+  if (meterTimer) {
+    clearInterval(meterTimer);
+    meterTimer = null;
+  }
+  barWidth.value = 0;
+  rmsText.value = '—';
+}
+
+/* ==================== 录音 ==================== */
+
+async function startRec() {
+  if (!connected.value || recording.value || startingRec)
+    return;
+  startingRec = true;
+  try {
+    recChunks = [];
+    recTotal = 0;
+    recSecs.value = 0;
+    const count = counters.value[selectedCat.value] || 0;
+    streamName = `${selectedCat.value}_${String(count + 1).padStart(3, '0')}.wav`;
+    let mode = '';
+    if (usingNative) {
+      if (!nativeStart(streamName)) {
+        statusText.value = '启动失败（原生）';
+        statusOk.value = false;
+        addLog('⚠ nativeStart 失败');
+        return;
+      }
+      mode = '（原生直录）';
+    }
+    recording.value = true;
+    if (!usingNative) {
+      socketTask?.send({ data: JSON.stringify({ cmd: 'start' }), fail: () => addLog('发送 start 失败') });
+    }
+    statusText.value = '录音中...';
+    statusOk.value = false;
+    addLog(`开始录音 [${selectedCat.value}]${mode}`);
+    recTimer = setInterval(() => {
+      const samples = usingNative ? nativeProgress() : recTotal;
+      recSecs.value = Math.round(samples / SAMPLE_RATE);
+    }, 200);
+  }
+  finally {
+    startingRec = false;
+  }
+}
+
+function stopRec() {
+  if (!recording.value || stopPending.value)
+    return;
+  statusText.value = '正在结束录音...';
+  stopPending.value = true;
+  if (usingNative) {
+    const ok = nativeStop();
+    if (!ok) {
+      stopPending.value = false;
+      addLog('停止失败：连接已断开');
+      return;
+    }
+    const pollStart = Date.now();
+    if (resultPollTimer)
+      clearInterval(resultPollTimer);
+    resultPollTimer = setInterval(() => {
+      const res = nativeGetResult();
+      if (res != null) {
+        if (resultPollTimer) {
+          clearInterval(resultPollTimer);
+          resultPollTimer = null;
+        }
+        onNativeResult(res);
+      }
+      else if (Date.now() - pollStart > 10000) {
+        if (resultPollTimer) {
+          clearInterval(resultPollTimer);
+          resultPollTimer = null;
+        }
+        stopPending.value = false;
+        stopRecordingLocal();
+        statusText.value = '结束超时，未收到保存结果';
+        statusOk.value = false;
+        addLog('⚠ 结束超时：原生层未生成结果');
+      }
+    }, 300);
+    return;
+  }
+  socketTask?.send({ data: JSON.stringify({ cmd: 'stop' }), fail: () => addLog('发送 stop 失败') });
+  if (stopGuardTimer)
+    clearTimeout(stopGuardTimer);
+  stopGuardTimer = setTimeout(() => finalizeFromBuffer('done 超时'), DONE_GUARD_MS);
+}
+
+function onNativeResult(res: WavRecResult) {
+  stopPending.value = false;
+  stopRecordingLocal();
+  const name = streamName;
+  streamName = '';
+  if (res.lost)
+    addLog('板端报有数据丢失，建议重录');
+  if (!res.ok) {
+    statusText.value = `保存未完成 (${res.reason})`;
+    statusOk.value = false;
+    addLog(`⚠ 保存未完成: ${res.reason}`);
+    return;
+  }
+  const count = counters.value[selectedCat.value] || 0;
+  counters.value[selectedCat.value] = count + 1;
+  persistCounters();
+  const secs = (res.samples / SAMPLE_RATE).toFixed(1);
+  const reasonTag = res.reason === 'done' ? '' : `, ${res.reason}`;
+  addLog(`保存 ${name} (原始RMS=${Math.round(res.rms)}, ${secs}s, ${res.bytes}B${reasonTag})`);
+  statusText.value = `已保存 ${name} (RMS ${Math.round(res.rms)}, ${secs}s)`;
+  statusOk.value = true;
+  addLog(`${name} → ${res.path}`);
+}
+
+function finalizeFromBuffer(reason: string) {
+  if (!stopPending.value)
+    return;
+  stopPending.value = false;
+  if (stopGuardTimer) {
+    clearTimeout(stopGuardTimer);
+    stopGuardTimer = null;
+  }
+  addLog(`⚠ ${reason}，按本地缓冲收尾`);
+  stopRecordingLocal();
+  finalizeRec(recTotal);
+}
+
+function stopRecordingLocal() {
+  recording.value = false;
+  if (recTimer) {
+    clearInterval(recTimer);
+    recTimer = null;
+  }
+}
+
+function finalizeRec(samples: number) {
+  addLog(`完成: 本地缓冲=${recTotal} 样本, 固件=${samples} 样本`);
+  if (recTotal < SAMPLE_RATE * 0.5) {
+    statusText.value = `录音太短 (只收到 ${(recTotal / SAMPLE_RATE).toFixed(1)}s)`;
+    addLog('录音太短，已丢弃');
+    recChunks = [];
+    return;
+  }
+  try {
+    const all = new Int16Array(recTotal);
+    let off = 0;
+    for (const c of recChunks) {
+      all.set(c, off);
+      off += c.length;
+    }
+    const rawRms = calcRms(all);
+    const normed = agcWindowize(all);
+    const wav = buildWav(normed);
+    const count = counters.value[selectedCat.value] || 0;
+    const name = `${selectedCat.value}_${String(count + 1).padStart(3, '0')}.wav`;
+    counters.value[selectedCat.value] = count + 1;
+    persistCounters();
+    addLog(`保存 ${name} (原始RMS=${Math.round(rawRms)}, ${(recTotal / SAMPLE_RATE).toFixed(1)}s)`);
+    saveFile(wav, name, rawRms);
+  }
+  catch (e) {
+    statusText.value = `保存异常: ${(e as Error).message}`;
+    addLog(`保存异常: ${(e as Error).message}`);
+  }
+  finally {
+    recChunks = [];
+  }
+}
+
+function afterSave(name: string, rms: number, where: string) {
+  statusText.value = `已保存 ${name} (RMS ${Math.round(rms)}, ${(recTotal / SAMPLE_RATE).toFixed(1)}s)`;
+  statusOk.value = true;
+  addLog(`${name} → ${where}`);
+}
+
+function saveFile(wav: ArrayBuffer, name: string, rms: number) {
+  saveWavFile(wav, name, {
+    onSaved: where => afterSave(name, rms, where),
+    onError: (msg) => {
+      statusText.value = msg;
+      addLog(msg);
+    },
+  });
+}
+
+/* ==================== 分类管理 ==================== */
+
+function selectCat(key: string) {
+  selectedCat.value = key;
+}
+
+function addCategory() {
+  const key = newCat.value.trim().replace(/\s+/g, '-').toLowerCase();
+  if (!key)
+    return;
+  if (categories.value.some(c => c.key === key)) {
+    selectedCat.value = key;
+    newCat.value = '';
+    return;
+  }
+  categories.value.push({ key });
+  selectedCat.value = key;
+  newCat.value = '';
+  storage.set(CACHE_KEY.COLLECT_CATEGORIES, categories.value);
+  addLog(`新增分类: ${key}`);
+}
+
+async function removeCategory(key: string) {
+  if (categories.value.length <= 1)
+    return;
+  const ok = await showAppModal({
+    title: '删除分类',
+    content: `删除 "${key}"？（已保存的 WAV 文件不受影响）`,
+  });
+  if (!ok)
+    return;
+  categories.value = categories.value.filter(c => c.key !== key);
+  if (selectedCat.value === key)
+    selectedCat.value = categories.value[0].key;
+  storage.set(CACHE_KEY.COLLECT_CATEGORIES, categories.value);
+}
+
+/* ==================== 其他 ==================== */
+
+function copyLog() {
+  try {
+    uni.setClipboardData({
+      data: log.value.join('\n'),
+      success: () => addLog('日志已复制'),
+      fail: () => uni.showToast({ title: '复制失败', icon: 'none' }),
+    });
+  }
+  catch {
+    uni.showToast({ title: '当前基座暂不支持复制，请重新打包基座', icon: 'none' });
+  }
+}
+
+function goBack() {
+  if (getCurrentPages().length > 1)
+    uni.navigateBack();
+  else
+    navigateToMainTab('home');
+}
+
+onHide(() => {
+  resolveAppModal(false);
+  resolveAppSheet(-1);
+});
+
+onBeforeUnmount(() => {
+  clearNativePollTimers();
+  if (stopGuardTimer) {
+    clearTimeout(stopGuardTimer);
+    stopGuardTimer = null;
+  }
+  stopRecordingLocal();
+  stopMeter();
+  if (usingNative) {
+    nativeClose();
+    usingNative = false;
+  }
+  socketTask?.close({});
+  socketTask = null;
+});
+</script>
+
+<template>
+  <view class="page">
+    <!-- 顶部固定导航行 -->
+    <view class="nav-row">
+      <view class="nav-row__back" @click="goBack">
+        <AppIcon name="chevron-left" :size="22" color="ink" />
+      </view>
+      <text class="nav-row__title font-bold">哭声数据采集</text>
+    </view>
+
+    <!-- 连接控制 -->
+    <view class="card bg-card rounded-md p-3">
+      <view class="input-row flex items-center">
+        <input
+          v-model="baseUrl"
+          class="input flex-1 rounded-md bg-page text-main"
+          placeholder="http://babycry.local 或 IP"
+          :placeholder-style="inputPlaceholderStyle"
+          @blur="persistBaseUrl"
+        />
+        <view class="input-row__btn shrink-0">
+          <AppButton variant="secondary" size="inline" :disabled="scanningBoard" :text="scanningBoard ? '扫描中' : '扫描'" @click="scanBoardIp()" />
+        </view>
+        <view class="input-row__btn shrink-0">
+          <AppButton size="inline" :variant="connected ? 'secondary' : 'primary'" :text="connected ? '断开' : '连接'" @click="doConnect()" />
+        </view>
+      </view>
+      <view class="flex items-center mt-2">
+        <text class="status-text flex-1" :class="statusOk ? 'text-primary' : 'text-secondary'">
+          {{ statusText }}
+        </text>
+      </view>
+    </view>
+
+    <!-- 实时电平 -->
+    <view class="card bg-card rounded-md p-3 mt-3">
+      <view class="bar-track rounded-pill overflow-hidden">
+        <view class="bar-fill rounded-pill" :style="{ width: `${barWidth}%` }" />
+      </view>
+      <text class="rms-text mt-2 text-secondary">实时电平 RMS: {{ rmsText }}</text>
+    </view>
+
+    <!-- 分类选择 -->
+    <view class="card bg-card rounded-md p-3 mt-3">
+      <text class="label text-secondary">分类（需与 EI 工程标签名一致，长按删除）</text>
+      <view class="cats flex flex-wrap mt-2">
+        <view
+          v-for="c in categories"
+          :key="c.key"
+          class="cat rounded-md flex items-center justify-center"
+          :class="{ 'cat--active': selectedCat === c.key }"
+          @click="selectCat(c.key)"
+          @longpress="removeCategory(c.key)"
+        >
+          <text class="cat__text" :class="{ 'cat__text--active': selectedCat === c.key }">{{ c.key }}</text>
+        </view>
+      </view>
+      <view class="input-row flex items-center mt-1">
+        <input
+          v-model="newCat"
+          class="input flex-1 rounded-md bg-page text-main"
+          placeholder="新增分类 key（如 babycry）"
+          :placeholder-style="inputPlaceholderStyle"
+          confirm-type="done"
+          @confirm="addCategory"
+        />
+        <view class="input-row__btn shrink-0">
+          <AppButton variant="secondary" size="inline" text="添加" @click="addCategory" />
+        </view>
+      </view>
+    </view>
+
+    <!-- 录音控制 -->
+    <view class="card bg-card rounded-md p-3 mt-3">
+      <view class="rec-btns flex items-center">
+        <view
+          class="btn btn--rec-start flex-1 flex items-center justify-center"
+          :class="{ 'btn--disabled': recording || !connected }"
+          @click="startRec"
+        >
+          <text class="btn__text">● 开始录音</text>
+        </view>
+        <view
+          class="btn btn--rec-stop btn--spaced flex-1 flex items-center justify-center"
+          :class="{ 'btn--disabled': !recording }"
+          @click="stopRec"
+        >
+          <text class="btn__text">■ 停止并保存</text>
+        </view>
+      </view>
+      <text v-if="recording" class="hint mt-2 text-secondary">
+        录音中… {{ recSecs }}s（按「停止并保存」结束）
+      </text>
+      <text v-else class="hint mt-2 text-muted">
+        文件名: {{ selectedCat }}_NNN.wav；保存路径以保存后状态行为准（写入后回读校验，EMUI 映射到应用目录属正常）
+      </text>
+    </view>
+
+    <!-- 日志（list-view 虚拟列表） -->
+    <view class="card card--log bg-card rounded-md p-3 mt-3 flex-1 flex flex-col">
+      <view class="flex items-center mb-2">
+        <text class="label text-secondary flex-1">日志</text>
+        <view class="copy-btn flex items-center" @click="copyLog">
+          <text class="copy-btn__text text-secondary">复制</text>
+          <view class="copy-btn__icon">
+            <AppIcon name="chevron-right" :size="14" color="secondary" />
+          </view>
+        </view>
+      </view>
+      <list-view class="log-box flex-1 rounded-sm">
+        <list-item v-for="(item, i) in log" :key="i" class="log-item">
+          <text class="log-line">{{ item }}</text>
+        </list-item>
+      </list-view>
+    </view>
+
+    <AppModal />
+    <AppSheet />
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+  padding-left: 16px;
+  padding-right: 16px;
+  @include pb-safe(14px);
+}
+
+.nav-row {
+  @include nav-back-row(8px, 10px, 17px, 10px);
+}
+
+.card--log {
+  min-height: 180px;
+  min-width: 0;
+}
+
+.label {
+  font-size: 12px;
+}
+
+.status-text {
+  font-size: 13px;
+}
+
+.input-row__btn {
+  margin-left: 6px;
+}
+
+.input {
+  height: 36px;
+  padding-left: 10px;
+  padding-right: 10px;
+  font-size: 13px;
+}
+
+.btn {
+  height: 36px;
+  padding-left: 14px;
+  padding-right: 14px;
+  border-radius: 18px;
+}
+
+.btn--rec-start {
+  background-color: $color-coral;
+}
+
+.btn--rec-stop {
+  background-color: $color-primary;
+}
+
+.btn--spaced {
+  margin-left: 12px;
+}
+
+.btn--disabled {
+  opacity: 0.45;
+}
+
+.btn__text {
+  font-size: 13px;
+  font-weight: 600;
+  color: $color-white;
+}
+
+.bar-track {
+  height: 8px;
+  background-color: $color-card-soft;
+}
+
+.bar-fill {
+  height: 8px;
+  background-image: linear-gradient(to right, $color-primary, $color-amber, $color-danger);
+}
+
+.rms-text {
+  font-size: 11px;
+}
+
+.cat {
+  padding: 8px 14px;
+  margin-right: 8px;
+  margin-bottom: 8px;
+  background-color: $color-card-soft;
+}
+
+.cat--active {
+  background-color: $color-primary;
+}
+
+.cat__text {
+  font-size: 13px;
+  color: $color-text-secondary;
+}
+
+.cat__text--active {
+  color: $color-white;
+  font-weight: 600;
+}
+
+.hint {
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.copy-btn__text {
+  font-size: 12px;
+}
+
+.copy-btn__icon {
+  margin-left: 2px;
+}
+
+.log-box {
+  min-height: 140px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  background-color: $color-dev-terminal-bg;
+  padding: 10px;
+}
+
+.log-item {
+  width: 100%;
+}
+
+.log-line {
+  font-family: monospace;
+  font-size: 11px;
+  color: $color-dev-terminal-ink;
+  line-height: 20px;
+  white-space: pre-wrap;
+}
+</style>

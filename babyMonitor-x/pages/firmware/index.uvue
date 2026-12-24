@@ -1,0 +1,1443 @@
+<script setup lang="ts">
+import type { DeviceData, OtaStateData } from '@/api/baby';
+import type { PushProgress } from '@/utils/firmwarePush';
+import { computed, onBeforeUnmount, ref } from 'vue';
+import { fetchDevice, triggerFirmwareOta } from '@/api/baby';
+import { CACHE_KEY } from '@/constants/cache';
+import { familyErrorMessage, getFamilyRole } from '@/utils/family';
+import {
+  abortLocalPush,
+  downloadFirmwareLocal,
+  ensureDeviceToken,
+  fetchFirmwareManifest,
+  probeDevice,
+  pushFirmwareToDevice,
+  waitForVersion,
+} from '@/utils/firmwarePush';
+
+/**
+ * 固件版本详情（设计板 33 / 规范 v1.1.41 §5.10 / uni-app x 蒸汽模式 UCSS 版）
+ *
+ * 七大状态：latest → checking → available → running → success | failed (+ offline)。
+ * 优先走局域网直推 OTA（下载到手机 → 32KB 分片直推设备 → 等待新版本回连），
+ * 不可用时静默回退公网通道（1.5s 轮询 /device 对齐服务端 otaStore 状态机）。
+ */
+
+type PageState = 'latest' | 'checking' | 'available' | 'running' | 'success' | 'failed' | 'offline';
+
+const device = ref<DeviceData>({ name: '婴儿监护器', connectionText: '', signalStrength: 0, isOnline: false });
+const pageState = ref<PageState>('latest');
+let pendingState: PageState = 'latest';
+
+const isMember = ref(false);
+const nickname = ref('');
+const pairedName = ref('');
+const deviceName = computed(() => nickname.value || pairedName.value || device.value.name);
+const lastFwVersion = ref('');
+const fwDisplay = computed(() => device.value.fwVersion || lastFwVersion.value || '');
+const isLegacy = computed(() => device.value.isOnline && !device.value.fwVersion);
+const firmwareUpdate = computed(() => device.value.firmwareUpdate ?? null);
+
+/* ------------------------------------------------------------------ */
+/*  OTA 运行态与快照                                                    */
+/* ------------------------------------------------------------------ */
+
+const ota = ref({ state: 'idle' as OtaStateData['state'], percent: 0, error: null as string | null });
+const snapshot = ref({ fromVersion: '', targetVersion: '', notes: '', publishedAt: 0 });
+const sawRunning = ref(false);
+
+const OTA_ERROR_TEXT: Record<string, string> = {
+  device_no_response: '设备未响应升级指令',
+  reboot_timeout: '设备重启后未回连，请检查设备电源与网络',
+  download_aborted: '固件下载中断',
+  sha256_mismatch: '固件校验失败，设备已拒绝刷写并恢复监护',
+  content_length_mismatch: '固件下载校验失败',
+  device_reported_failure: '设备报告升级失败',
+  sha256_selftest: '设备哈希模块自检失败',
+};
+
+const failReason = ref('');
+const errorCode = ref('');
+
+const FAIL_TIPS = [
+  '确认设备供电稳定，升级过程中请勿拔掉电源',
+  '确认设备与路由器距离适中、Wi-Fi 信号良好',
+  '稍候片刻后点「重新尝试升级」，多数问题可自动恢复',
+];
+
+const STEP_LABELS = ['下发指令', '下载传输', '校验重启'];
+
+const runningStep = computed(() => (ota.value.state === 'triggered' ? 1 : ota.value.state === 'downloading' ? 2 : 3));
+
+const runningTitle = computed(() => {
+  switch (ota.value.state) {
+    case 'triggered':
+      return '正在下发升级指令…';
+    case 'downloading':
+      return '正在下载固件…';
+    case 'rebooting':
+      return '校验通过，设备重启中…';
+    default:
+      return '准备中…';
+  }
+});
+
+const runningPercent = computed(() => (ota.value.state === 'rebooting' ? 100 : ota.value.percent));
+const runningCtaText = computed(() => (ota.value.state === 'rebooting' ? '升级进行中（重启中）' : `升级进行中（${runningPercent.value}%）`));
+
+/* ------------------------------------------------------------------ */
+/*  局域网直推状态                                                      */
+/* ------------------------------------------------------------------ */
+
+const localPush = ref({
+  active: false,
+  phase: 'download' as 'download' | 'push' | 'verify',
+  done: 0,
+  total: 0,
+  speed: 0,
+});
+
+let unmounted = false;
+const isCancelled = () => unmounted;
+
+function formatSize(bytes?: number): string {
+  if (!bytes || bytes <= 0)
+    return '';
+  if (bytes < 1024 * 1024)
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const localSpeedText = computed(() => {
+  const bps = localPush.value.speed;
+  if (!bps || bps <= 0)
+    return '';
+  if (bps < 1024 * 1024)
+    return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
+  return `${(bps / 1024 / 1024).toFixed(1)} MB/s`;
+});
+
+const localPhaseText = computed(() => {
+  switch (localPush.value.phase) {
+    case 'download':
+      return '正在下载固件到手机…';
+    case 'push':
+      return '正在推送到设备…';
+    default:
+      return '校验通过，设备重启中…';
+  }
+});
+
+const localStatusText = computed(() => {
+  if (!localPush.value.active)
+    return '';
+  const { done, total } = localPush.value;
+  const size = `${formatSize(done)} / ${formatSize(total)}`;
+  return localSpeedText.value ? `${size} · ${localSpeedText.value}` : size;
+});
+
+const progressLabel = computed(() => {
+  if (!localPush.value.active)
+    return '下载进度';
+  return localPush.value.phase === 'push' ? '推送进度' : '下载进度';
+});
+
+/* ------------------------------------------------------------------ */
+/*  展示辅助                                                            */
+/* ------------------------------------------------------------------ */
+
+const snapshotRange = computed(() => (snapshot.value.fromVersion && snapshot.value.targetVersion
+  ? `v${snapshot.value.fromVersion} → v${snapshot.value.targetVersion}`
+  : ''));
+
+const successCurrent = computed(() => device.value.fwVersion || snapshot.value.targetVersion);
+
+function splitNotes(notes?: string): string[] {
+  const lines = (notes ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+  return lines.length > 0 ? lines : ['常规稳定性与性能优化'];
+}
+
+const availableNotes = computed(() => splitNotes(firmwareUpdate.value?.notes));
+const runningNotes = computed(() => splitNotes(snapshot.value.notes || firmwareUpdate.value?.notes));
+const snapshotNotes = computed(() => splitNotes(snapshot.value.notes));
+
+const sizeText = computed(() => formatSize(firmwareUpdate.value?.size));
+const downloadCta = computed(() => (sizeText.value ? `下载并安装（${sizeText.value}）` : '下载并安装'));
+const availableMeta = computed(() => [sizeText.value, device.value.isOnline ? '设备在线' : ''].filter(Boolean).join(' · '));
+
+const publishedDate = computed(() => {
+  const ts = firmwareUpdate.value?.publishedAt ?? 0;
+  if (!ts)
+    return '';
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+});
+
+const confirmSubtitle = computed(() => {
+  const u = firmwareUpdate.value;
+  if (!u)
+    return '';
+  const size = sizeText.value;
+  return `v${fwDisplay.value || '--'} → v${u.version}${size ? `（${size}）` : ''}`;
+});
+
+/* ------------------------------------------------------------------ */
+/*  数据加载与状态解析                                                  */
+/* ------------------------------------------------------------------ */
+
+function isBusy(s: OtaStateData['state']) {
+  return s === 'triggered' || s === 'downloading' || s === 'rebooting';
+}
+
+function loadDevice() {
+  return fetchDevice().then((d) => {
+    device.value = d;
+    if (d.isOnline && d.fwVersion) {
+      lastFwVersion.value = d.fwVersion;
+      uni.setStorageSync(CACHE_KEY.LAST_FW_VERSION, d.fwVersion);
+    }
+    resolveState(d);
+  });
+}
+
+function resolveState(d: DeviceData) {
+  if (localPush.value.active)
+    return;
+  const s = d.otaState;
+  if (s && isBusy(s.state)) {
+    enterRunning(s, d);
+    return;
+  }
+  if (s && (s.state === 'done' || s.state === 'failed') && sawRunning.value) {
+    applySettled(s);
+    return;
+  }
+  pendingState = !d.isOnline ? 'offline' : (d.firmwareUpdate ? 'available' : 'latest');
+  if (pageState.value !== 'checking')
+    pageState.value = pendingState;
+}
+
+function enterRunning(s: OtaStateData, d?: DeviceData, opts?: { poll?: boolean }) {
+  sawRunning.value = true;
+  ota.value = { state: s.state, percent: s.percent, error: s.error };
+  const src = d ?? device.value;
+  if (s.targetVersion)
+    snapshot.value.targetVersion = s.targetVersion;
+  if (!snapshot.value.fromVersion)
+    snapshot.value.fromVersion = src.fwVersion || lastFwVersion.value || '';
+  if (!snapshot.value.notes && src.firmwareUpdate)
+    snapshot.value.notes = src.firmwareUpdate.notes ?? '';
+  pageState.value = 'running';
+  if (opts?.poll === false)
+    stopOtaPoll();
+  else
+    startOtaPoll();
+}
+
+function applySettled(s: OtaStateData) {
+  stopOtaPoll();
+  ota.value = { state: s.state, percent: s.percent, error: s.error };
+  if (s.state === 'done') {
+    if (s.targetVersion)
+      snapshot.value.targetVersion = s.targetVersion;
+    pageState.value = 'success';
+  }
+  else {
+    errorCode.value = s.error ?? '';
+    failReason.value = OTA_ERROR_TEXT[s.error ?? ''] ?? `升级失败（${s.error ?? '未知原因'}）`;
+    pageState.value = 'failed';
+  }
+}
+
+/* ---------------- 1.5s 轮询 ---------------- */
+
+let otaPollTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopOtaPoll() {
+  if (otaPollTimer) {
+    clearInterval(otaPollTimer);
+    otaPollTimer = null;
+  }
+}
+
+function startOtaPoll() {
+  stopOtaPoll();
+  otaPollTimer = setInterval(() => {
+    if (localPush.value.active)
+      return;
+    fetchDevice().then((d) => {
+      if (localPush.value.active)
+        return;
+      device.value = d;
+      const s = d.otaState;
+      if (!s)
+        return;
+      if (isBusy(s.state)) {
+        ota.value = { state: s.state, percent: s.percent, error: s.error };
+        return;
+      }
+      if (s.state === 'idle') {
+        stopOtaPoll();
+        resolveState(device.value);
+        return;
+      }
+      applySettled(s);
+    }).catch(() => {});
+  }, 1500);
+}
+
+/* ------------------------------------------------------------------ */
+/*  操作：检查更新 / 触发升级 / 刷新状态                                */
+/* ------------------------------------------------------------------ */
+
+function onCheckUpdate() {
+  if (pageState.value === 'checking' || isLegacy.value || !device.value.isOnline || isMember.value)
+    return;
+  const prev = pageState.value;
+  pageState.value = 'checking';
+  const minShow = new Promise<void>(resolve => setTimeout(resolve, 400));
+  Promise.all([loadDevice(), minShow]).then(() => {
+    if (pageState.value !== 'checking')
+      return;
+    pageState.value = pendingState;
+    if (pendingState === 'latest')
+      uni.showToast({ title: '当前已是最新版本', icon: 'none' });
+  }).catch(() => {
+    if (pageState.value === 'checking') {
+      pageState.value = prev;
+      uni.showToast({ title: '检查更新失败，请稍后重试', icon: 'none' });
+    }
+  });
+}
+
+const confirmVisible = ref(false);
+const triggering = ref(false);
+
+function onDownloadTap() {
+  if (!firmwareUpdate.value || triggering.value || isMember.value)
+    return;
+  confirmVisible.value = true;
+}
+
+function closeConfirm() {
+  if (triggering.value)
+    return;
+  confirmVisible.value = false;
+}
+
+function doTrigger() {
+  const update = firmwareUpdate.value;
+  if (triggering.value || isMember.value)
+    return;
+  if (!update && pageState.value !== 'failed')
+    return;
+  triggering.value = true;
+  if (update) {
+    snapshot.value = {
+      fromVersion: fwDisplay.value || '',
+      targetVersion: update.version,
+      notes: update.notes ?? '',
+      publishedAt: update.publishedAt ?? 0,
+    };
+  }
+  void startUpgrade(update);
+}
+
+function canTryLocalPush(): boolean {
+  return Boolean(device.value.isOnline && device.value.ip);
+}
+
+async function startUpgrade(update: DeviceData['firmwareUpdate']) {
+  try {
+    if (canTryLocalPush() && await tryLocalPush(update))
+      return;
+  }
+  catch (e) {
+    console.warn('[OTA] 局域网直推失败，回退公网通道:', e);
+  }
+  triggerFirmwareOta().then(() => {
+    triggering.value = false;
+    confirmVisible.value = false;
+    enterRunning({
+      state: 'triggered',
+      targetVersion: update?.version || snapshot.value.targetVersion || null,
+      percent: 0,
+      error: null,
+      updatedAt: Date.now(),
+    });
+  }).catch((e) => {
+    triggering.value = false;
+    uni.showToast({ title: familyErrorMessage(e), icon: 'none' });
+  });
+}
+
+async function tryLocalPush(update: DeviceData['firmwareUpdate']): Promise<boolean> {
+  const ip = device.value.ip ?? '';
+  const targetVersion = update?.version || snapshot.value.targetVersion;
+  const skip = (why: string) => {
+    console.warn('[OTA] 直推跳过（静默回退公网）:', why);
+    return false;
+  };
+  if (!ip || !targetVersion)
+    return skip(`无IP/版本 ip=${ip} v=${targetVersion}`);
+
+  const manifest = await fetchFirmwareManifest();
+  if (!manifest || manifest.version !== targetVersion)
+    return skip(`manifest异常 ${manifest?.version ?? 'null'} vs ${targetVersion}`);
+
+  const token = await ensureDeviceToken();
+  if (!token)
+    return skip('无设备令牌（服务端未配置或非 owner）');
+  let probe = await probeDevice(ip, token);
+  if (probe === 'unauthorized') {
+    console.warn('[OTA] 设备令牌被拒(401)，强制刷新后重试');
+    const fresh = await ensureDeviceToken(true);
+    if (fresh)
+      probe = await probeDevice(ip, fresh);
+  }
+  if (probe === 'unreachable')
+    return skip(`设备不可达 ${ip}`);
+  if (probe === 'unauthorized')
+    return skip('设备令牌无效（刷新后仍被拒）');
+  if (probe === 'no_endpoint')
+    return skip('当前固件无直推端点（需 ≥1.0.6）');
+  console.warn('[OTA] 局域网直推接管:', ip, 'target', targetVersion);
+
+  confirmVisible.value = false;
+  localPush.value = { active: true, phase: 'download', done: 0, total: manifest.size, speed: 0 };
+  enterRunning({
+    state: 'downloading',
+    targetVersion,
+    percent: 0,
+    error: null,
+    updatedAt: Date.now(),
+  }, undefined, { poll: false });
+
+  const onProgress = (p: PushProgress) => {
+    if (unmounted)
+      return;
+    localPush.value = { active: true, phase: p.phase, done: p.done, total: p.total, speed: p.bytesPerSec };
+    const stagePct = p.total > 0 ? Math.min(1, p.done / p.total) : 0;
+    const overall = p.phase === 'download'
+      ? stagePct * 50
+      : p.phase === 'push' ? 50 + stagePct * 50 : 100;
+    ota.value.percent = Math.min(100, Math.floor(overall));
+    ota.value.state = p.phase === 'verify' ? 'rebooting' : 'downloading';
+  };
+
+  const stopped = (): boolean => {
+    if (!unmounted)
+      return false;
+    localPush.value.active = false;
+    triggering.value = false;
+    return true;
+  };
+
+  try {
+    let image: ArrayBuffer;
+    try {
+      image = await downloadFirmwareLocal(manifest, onProgress, isCancelled);
+    }
+    catch (e) {
+      if (stopped())
+        return true;
+      const msg = (e as Error).message || String(e);
+      localPush.value.active = false;
+      triggering.value = false;
+      console.warn('[OTA] 固件下载到手机失败:', msg);
+      applyLocalFailure(`download:${msg}`.slice(0, 48));
+      return true;
+    }
+
+    if (stopped())
+      return true;
+
+    const pushed = await pushFirmwareToDevice(ip, manifest, image, onProgress, isCancelled);
+    if (!pushed.ok) {
+      if (stopped() || pushed.error === 'cancelled')
+        return true;
+      localPush.value.active = false;
+      triggering.value = false;
+      applyLocalFailure(pushed.error || 'push_failed');
+      return true;
+    }
+    if (stopped())
+      return true;
+
+    const ok = await waitForVersion(targetVersion, async () => {
+      const d = await fetchDevice();
+      const fw = d.fwVersion || '';
+      if (fw !== targetVersion)
+        console.warn('[OTA] 等待版本:', fw || '(空)', '期望', targetVersion, 'online', d.isOnline);
+      return fw;
+    }, 180_000, isCancelled);
+    if (stopped())
+      return true;
+    localPush.value.active = false;
+    triggering.value = false;
+    if (ok) {
+      snapshot.value.targetVersion = targetVersion;
+      ota.value = { state: 'done', percent: 100, error: null };
+      pageState.value = 'success';
+      void refreshDeviceSilently();
+    }
+    else {
+      applyLocalFailure('reboot_timeout');
+    }
+    return true;
+  }
+  catch (e) {
+    if (stopped())
+      return true;
+    const msg = (e as Error).message || String(e);
+    localPush.value.active = false;
+    triggering.value = false;
+    console.warn('[OTA] 直推中断:', msg);
+    applyLocalFailure(`local:${msg}`.slice(0, 48));
+    return true;
+  }
+}
+
+function applyLocalFailure(code: string) {
+  errorCode.value = code;
+  failReason.value = OTA_ERROR_TEXT[code] ?? `升级失败（${code}）`;
+  pageState.value = 'failed';
+}
+
+async function refreshDeviceSilently() {
+  try {
+    const d = await fetchDevice();
+    device.value = d;
+    if (d.isOnline && d.fwVersion) {
+      lastFwVersion.value = d.fwVersion;
+      uni.setStorageSync(CACHE_KEY.LAST_FW_VERSION, d.fwVersion);
+    }
+  }
+  catch { /* 设备重启中接口偶发不可达：保留当前快照即可 */ }
+}
+
+function onRefreshStatus() {
+  loadDevice().catch(() => {});
+}
+
+function goBack() {
+  uni.navigateBack();
+}
+
+onShow(() => {
+  isMember.value = getFamilyRole() === 'member';
+  nickname.value = (uni.getStorageSync(CACHE_KEY.DEVICE_NAME_OVERRIDE) as string) || '';
+  const paired = uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE);
+  pairedName.value = paired && typeof paired === 'object' && paired.name ? paired.name : '';
+  lastFwVersion.value = (uni.getStorageSync(CACHE_KEY.LAST_FW_VERSION) as string) || '';
+  loadDevice().catch(() => {
+    if (!device.value.isOnline && (pageState.value === 'latest' || pageState.value === 'available'))
+      pageState.value = 'offline';
+  });
+});
+
+onHide(() => {
+  stopOtaPoll();
+});
+
+onBeforeUnmount(() => {
+  stopOtaPoll();
+  unmounted = true;
+  if (localPush.value.phase === 'push') {
+    const ip = device.value.ip ?? '';
+    console.warn('[OTA] 页面卸载时正在推送, 通知板子中止');
+    void abortLocalPush(ip);
+  }
+  localPush.value.active = false;
+});
+</script>
+
+<template>
+  <view class="page">
+    <!-- 顶部固定导航行 -->
+    <view class="navbar">
+      <view class="navbar__back" @click="goBack">
+        <AppIcon name="chevron-left" :size="22" color="ink" />
+      </view>
+      <text class="navbar__title font-semibold">固件版本</text>
+    </view>
+
+    <scroll-view class="page-scroll">
+      <view class="page-body">
+        <!-- 设备离线提示条 -->
+        <view v-if="pageState === 'offline'" class="amber-strip flex items-center mb-3">
+          <view class="shrink-0">
+            <AppIcon name="wifi-off" :size="16" color="amberInk" />
+          </view>
+          <text class="amber-strip__text ml-2 flex-1">设备当前离线，上线后才能检查与升级固件</text>
+        </view>
+
+        <!-- ========= 顶部主卡：已是最新 / 正在检查 ========= -->
+        <view v-if="pageState === 'latest' || pageState === 'checking'" class="card card--hero flex flex-col items-center">
+          <view class="hero__icon-wrap">
+            <view class="hero__circle hero__circle--green flex items-center justify-center">
+              <view :class="{ 'hero__icon-spin': pageState === 'checking' }">
+                <AppIcon :name="pageState === 'checking' ? 'spinner' : 'device'" :size="38" color="primary" />
+              </view>
+            </view>
+            <view v-if="pageState === 'latest' && !isLegacy" class="hero__badge flex items-center justify-center">
+              <AppIcon name="check" :size="12" color="white" />
+            </view>
+          </view>
+          <text class="hero__title text-main font-bold">
+            {{ pageState === 'checking' ? '正在检查更新…' : (fwDisplay ? `v${fwDisplay}` : '--') }}
+          </text>
+          <template v-if="pageState === 'checking'">
+            <text class="hero__meta text-secondary">当前版本 {{ fwDisplay ? `v${fwDisplay}` : '--' }}</text>
+            <text class="hero__meta hero__meta--tight text-secondary">正在向服务器核对最新可用固件</text>
+          </template>
+          <template v-else-if="!isLegacy">
+            <view class="pill pill--green">
+              <text class="pill__text">已是最新版本</text>
+            </view>
+            <text class="hero__meta text-secondary">设备运行正常 · 刚刚检查</text>
+          </template>
+          <text v-else class="hero__meta hero__meta--legacy text-secondary">当前旧版固件暂不支持远程升级，请通过串口烧录更新</text>
+        </view>
+
+        <!-- ========= 发现新版本 ========= -->
+        <view v-else-if="pageState === 'available'" class="card card--hero flex flex-col items-center">
+          <view class="hero__icon-wrap">
+            <view class="hero__circle hero__circle--amber flex items-center justify-center">
+              <AppIcon name="download" :size="36" color="amberInk" />
+            </view>
+          </view>
+          <text class="hero__title text-main font-bold">发现新版本 v{{ firmwareUpdate?.version }}</text>
+          <text class="hero__meta hero__meta--tight text-secondary">当前 v{{ fwDisplay || '--' }} → v{{ firmwareUpdate?.version }}</text>
+          <view class="pill pill--amber">
+            <text class="pill__text pill__text--amber">建议更新</text>
+          </view>
+          <text class="hero__meta text-secondary">{{ availableMeta }}</text>
+        </view>
+
+        <!-- ========= 下载与安装中（OTA 进行态） ========= -->
+        <template v-else-if="pageState === 'running'">
+          <view class="card card--hero flex flex-col items-center">
+            <view class="hero__icon-wrap">
+              <view class="hero__circle hero__circle--green flex items-center justify-center">
+                <view class="hero__spin-ring" />
+                <AppIcon name="download" :size="34" color="primary" />
+              </view>
+            </view>
+            <text class="hero__title text-main font-bold">{{ localPush.active ? localPhaseText : runningTitle }}</text>
+            <view class="progress-head flex items-center">
+              <text class="progress-head__label text-secondary">{{ progressLabel }}</text>
+              <view class="flex-1" />
+              <text class="progress-head__value">{{ runningPercent }}%</text>
+            </view>
+            <view class="progress">
+              <view class="progress__fill" :style="{ width: `${runningPercent}%` }" />
+            </view>
+            <text v-if="localPush.active && localStatusText.length > 0" class="progress-hint text-secondary">{{ localStatusText }}</text>
+            <view class="steps flex items-center justify-center">
+              <template v-for="(label, i) in STEP_LABELS" :key="label">
+                <view v-if="i > 0" class="steps__line" :class="{ 'steps__line--done': runningStep >= i + 1 }" />
+                <view class="steps__item flex flex-col items-center">
+                  <view
+                    class="steps__dot rounded-full flex items-center justify-center"
+                    :class="runningStep > i + 1 ? 'steps__dot--done' : (runningStep === i + 1 ? 'steps__dot--active' : 'steps__dot--todo')"
+                  >
+                    <AppIcon v-if="runningStep > i + 1" name="check" :size="12" color="white" />
+                    <text
+                      v-else
+                      class="steps__num"
+                      :class="runningStep === i + 1 ? 'steps__num--active' : 'steps__num--todo'"
+                    >
+                      {{ i + 1 }}
+                    </text>
+                  </view>
+                  <text class="steps__label" :class="runningStep >= i + 1 ? 'text-main' : 'text-muted'">
+                    {{ label }}
+                  </text>
+                </view>
+              </template>
+            </view>
+          </view>
+
+          <view class="amber-strip flex items-center mt-3">
+            <view class="amber-strip__exclaim rounded-full flex flex-col items-center justify-center shrink-0">
+              <view class="amber-strip__exclaim-bar" />
+              <view class="amber-strip__exclaim-dot" />
+            </view>
+            <text class="amber-strip__text ml-2 flex-1">请确保供电稳定，升级过程中切勿断电</text>
+          </view>
+
+          <view class="card mt-3">
+            <text class="card__title text-main font-bold">更新内容</text>
+            <view v-for="line in runningNotes" :key="line" class="note-item flex items-start">
+              <view class="note-item__dot rounded-full shrink-0" />
+              <text class="note-item__text text-main ml-2 flex-1">{{ line }}</text>
+            </view>
+          </view>
+        </template>
+
+        <!-- ========= 升级成功 ========= -->
+        <view v-else-if="pageState === 'success'" class="card card--hero flex flex-col items-center">
+          <view class="hero__halo flex items-center justify-center">
+            <view class="hero__circle hero__circle--green flex items-center justify-center">
+              <AppIcon name="check" :size="38" color="primaryDeep" />
+            </view>
+          </view>
+          <text class="hero__title text-main font-bold">升级成功</text>
+          <text class="hero__meta hero__meta--tight text-secondary">设备已重启并恢复正常监护</text>
+          <view v-if="snapshotRange.length > 0" class="pill pill--green">
+            <text class="pill__text">{{ snapshotRange }}</text>
+          </view>
+        </view>
+
+        <!-- ========= 升级失败 ========= -->
+        <view v-else-if="pageState === 'failed'" class="card card--hero flex flex-col items-center">
+          <view class="hero__icon-wrap">
+            <view class="hero__circle hero__circle--red flex items-center justify-center">
+              <AppIcon name="error" :size="36" color="danger" />
+            </view>
+          </view>
+          <text class="hero__title hero__title--fail">升级未能完成</text>
+          <text class="hero__meta hero__meta--tight text-secondary">{{ failReason }}</text>
+          <text v-if="errorCode.length > 0" class="hero__code text-secondary">错误码 {{ errorCode }}</text>
+          <view v-if="fwDisplay.length > 0" class="pill pill--gray">
+            <text class="pill__text pill__text--gray">当前仍运行 v{{ fwDisplay }}</text>
+          </view>
+        </view>
+
+        <!-- ========= 设备离线 ========= -->
+        <view v-else-if="pageState === 'offline'" class="card card--hero flex flex-col items-center">
+          <view class="hero__icon-wrap">
+            <view class="hero__circle hero__circle--gray flex items-center justify-center">
+              <AppIcon name="device" :size="38" color="disabled" />
+            </view>
+          </view>
+          <text class="hero__title text-main font-bold">{{ fwDisplay ? `v${fwDisplay}` : '--' }}</text>
+          <view class="pill pill--gray">
+            <text class="pill__text pill__text--gray">设备离线</text>
+          </view>
+          <text v-if="lastFwVersion.length > 0 && fwDisplay.length > 0" class="hero__meta text-secondary">
+            上次在线版本 v{{ lastFwVersion }}
+          </text>
+        </view>
+
+        <!-- ========= 固件信息卡 ========= -->
+        <view v-if="pageState === 'latest' || pageState === 'checking' || pageState === 'offline'" class="card mt-3">
+          <text class="card__title text-main font-bold">固件信息</text>
+          <view class="info-row">
+            <text class="info-row__label text-secondary">所属设备</text>
+            <view class="flex-1" />
+            <text class="info-row__value text-main">{{ deviceName }}</text>
+          </view>
+          <view class="info-divider" />
+          <view class="info-row">
+            <text class="info-row__label text-secondary">当前版本</text>
+            <view class="flex-1" />
+            <text class="info-row__value text-main">{{ fwDisplay ? `v${fwDisplay}` : '--' }}</text>
+          </view>
+          <view class="info-divider" />
+          <view class="info-row">
+            <text class="info-row__label text-secondary">设备状态</text>
+            <view class="flex-1" />
+            <text class="info-row__value" :class="device.isOnline ? 'text-primary-deep' : 'text-secondary'">
+              {{ device.isOnline ? '在线 · 运行正常' : '离线' }}
+            </text>
+          </view>
+          <view class="info-divider" />
+          <view class="info-row">
+            <text class="info-row__label text-secondary">升级方式</text>
+            <view class="flex-1" />
+            <text class="info-row__value text-main">{{ isLegacy ? '串口烧录' : '远程升级（OTA）' }}</text>
+          </view>
+        </view>
+
+        <!-- ========= 更新内容卡 ========= -->
+        <view v-else-if="pageState === 'available'" class="card mt-3">
+          <view class="flex items-start">
+            <text class="card__title text-main font-bold">更新内容</text>
+            <view class="flex-1" />
+            <text v-if="publishedDate.length > 0" class="card__aside text-secondary">{{ publishedDate }}</text>
+          </view>
+          <view v-for="line in availableNotes" :key="line" class="note-item flex items-start">
+            <view class="note-item__dot rounded-full shrink-0" />
+            <text class="note-item__text text-main ml-2 flex-1">{{ line }}</text>
+          </view>
+          <view class="info-divider mt-1" />
+          <view class="info-row">
+            <text class="info-row__label text-secondary">安装包大小</text>
+            <view class="flex-1" />
+            <text class="info-row__value text-main">{{ sizeText || '--' }}</text>
+          </view>
+          <view class="info-divider" />
+          <view class="info-row">
+            <text class="info-row__label text-secondary">完整性保护</text>
+            <view class="flex-1" />
+            <text class="info-row__value text-main">SHA-256 自动校验</text>
+          </view>
+        </view>
+
+        <!-- ========= 升级须知（发现新版本） ========= -->
+        <view v-if="pageState === 'available'" class="notice mt-3">
+          <text class="notice__line">升级约需 1 分钟，期间设备会重启并短暂离线</text>
+          <text class="notice__line notice__line--gap">升级由服务器统一下发，完成后设备自动恢复监护</text>
+        </view>
+
+        <!-- ========= 本次已更新内容（升级成功） ========= -->
+        <view v-else-if="pageState === 'success'" class="card mt-3">
+          <text class="card__title text-main font-bold">本次已更新内容</text>
+          <view v-for="line in snapshotNotes" :key="line" class="note-item flex items-start">
+            <view class="note-item__dot rounded-full shrink-0" />
+            <text class="note-item__text text-main ml-2 flex-1">{{ line }}</text>
+          </view>
+          <view class="info-divider mt-1" />
+          <view class="info-row">
+            <text class="info-row__label text-secondary">当前运行版本</text>
+            <view class="flex-1" />
+            <text class="info-row__value text-main">v{{ successCurrent }} · 已是最新</text>
+          </view>
+        </view>
+
+        <!-- ========= 建议排查（升级失败） ========= -->
+        <view v-else-if="pageState === 'failed'" class="card mt-3">
+          <text class="card__title text-main font-bold">建议排查</text>
+          <view v-for="(tip, i) in FAIL_TIPS" :key="tip" class="tip-item flex items-start">
+            <view class="tip-item__num rounded-full flex items-center justify-center shrink-0">
+              <text class="tip-item__num-text">{{ i + 1 }}</text>
+            </view>
+            <text class="tip-item__text text-main ml-2 flex-1">{{ tip }}</text>
+          </view>
+        </view>
+
+        <!-- ========= Wi-Fi OTA 说明卡 ========= -->
+        <view v-if="pageState === 'latest' || pageState === 'checking'" class="notice mt-3">
+          <text class="notice__line">固件由设备通过 Wi-Fi 自动下载并完成校验，手机无需保持蓝牙连接</text>
+          <text class="notice__line notice__line--gap">升级过程约 1 分钟，期间设备将短暂离线并自动重启恢复监护</text>
+        </view>
+
+        <!-- ========= 底部操作区 ========= -->
+        <view v-if="!isMember" class="cta flex flex-col items-center mt-6">
+          <view v-if="pageState === 'latest'" class="cta__btn">
+            <AppButton size="cta" icon="refresh" text="检查更新" :disabled="isLegacy" @click="onCheckUpdate" />
+          </view>
+          <view v-else-if="pageState === 'checking'" class="cta__btn">
+            <AppButton size="cta" loading disabled text="正在检查…" />
+          </view>
+          <template v-else-if="pageState === 'available'">
+            <view class="cta__btn">
+              <AppButton size="cta" icon="download" :text="downloadCta" @click="onDownloadTap" />
+            </view>
+            <text class="cta__link" @click="onCheckUpdate">重新检查更新</text>
+          </template>
+          <template v-else-if="pageState === 'running'">
+            <view class="cta__btn">
+              <AppButton size="cta" disabled :text="runningCtaText" />
+            </view>
+            <text class="cta__hint text-secondary">
+              {{ localPush.active ? '请留在本页并保持 App 在前台，离开会中断本机推送' : '离开此页面不会中断升级，稍后可回来查看结果' }}
+            </text>
+          </template>
+          <view v-else-if="pageState === 'success'" class="cta__btn">
+            <AppButton size="cta" text="完成，返回设备详情" @click="goBack" />
+          </view>
+          <template v-else-if="pageState === 'failed'">
+            <view class="cta__btn">
+              <AppButton
+                size="cta"
+                icon="refresh"
+                :loading="triggering"
+                :disabled="triggering"
+                :text="triggering ? '正在下发…' : '重新尝试升级'"
+                @click="doTrigger"
+              />
+            </view>
+            <view class="cta__btn cta__secondary">
+              <AppButton size="cta" variant="secondary" text="暂不升级，返回" @click="goBack" />
+            </view>
+          </template>
+          <template v-else-if="pageState === 'offline'">
+            <view class="cta__btn">
+              <AppButton size="cta" disabled text="设备离线，暂不可升级" />
+            </view>
+            <text class="cta__link" @click="onRefreshStatus">刷新设备状态</text>
+          </template>
+        </view>
+      </view>
+    </scroll-view>
+
+    <!-- ========= 升级确认弹框 ========= -->
+    <view v-if="confirmVisible" class="mask" @click="closeConfirm">
+      <view class="confirm" @click.stop>
+        <text class="confirm__title text-main">确认升级固件</text>
+        <text class="confirm__subtitle text-secondary">{{ confirmSubtitle }}</text>
+        <view class="confirm__notes">
+          <text class="confirm__line text-main">升级约需 1 分钟，期间设备会重启并短暂离线</text>
+          <text class="confirm__line confirm__line--gap text-main">升级完成后设备将自动恢复监护</text>
+        </view>
+        <view class="confirm__strip">
+          <text class="confirm__strip-text">请确保供电稳定，升级过程中切勿断电</text>
+        </view>
+        <view class="confirm__actions">
+          <AppButton class="flex-1" variant="secondary" size="quick" text="取消" :disabled="triggering" @click="confirmVisible = false" />
+          <AppButton
+            class="flex-1 confirm__btn-go"
+            size="quick"
+            :loading="triggering"
+            :disabled="triggering"
+            :text="triggering ? '下发中…' : '开始升级'"
+            @click="doTrigger"
+          />
+        </view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+.navbar {
+  @include nav-back-row;
+  padding-left: 20px;
+  padding-right: 20px;
+}
+
+.page-scroll {
+  flex: 1;
+}
+
+.page-body {
+  display: flex;
+  flex-direction: column;
+  padding-top: 6px;
+  padding-left: 20px;
+  padding-right: 20px;
+  @include pb-safe(24px);
+}
+
+/* ------------------------------------------------------------------ */
+/*  卡片与信息行                                                        */
+/* ------------------------------------------------------------------ */
+
+.card {
+  @include card-base;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-card;
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+}
+
+.card__title {
+  margin-bottom: 4px;
+  font-family: $font-family-base;
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 600;
+  color: $color-text-primary;
+}
+
+.card__aside {
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 17px;
+  color: $color-text-secondary;
+}
+
+.info-row {
+  @include list-row($pad-v: 12px, $pad-h: 0px);
+
+  &__label,
+  &__value {
+    font-family: $font-family-base;
+    font-size: 13.5px;
+    line-height: 19px;
+  }
+}
+
+.info-divider {
+  height: 1px;
+  background-color: $color-divider;
+}
+
+/* ------------------------------------------------------------------ */
+/*  顶部主卡                                                            */
+/* ------------------------------------------------------------------ */
+
+.card--hero {
+  padding: 22px 24px 23px;
+  border-radius: $radius-card-lg;
+}
+
+.hero {
+  &__icon-wrap {
+    position: relative;
+  }
+
+  &__circle {
+    position: relative;
+    width: 68px;
+    height: 68px;
+    border-radius: 999px;
+  }
+
+  &__circle--green {
+    background-color: $color-primary-soft;
+  }
+
+  &__circle--amber {
+    background-color: $color-amber-soft;
+  }
+
+  &__circle--red {
+    background-color: $color-danger-soft;
+  }
+
+  &__circle--gray {
+    background-color: $color-card-soft;
+  }
+
+  &__icon-spin {
+    animation: fw-spin 0.8s linear infinite;
+  }
+
+  &__spin-ring {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    border: 3px solid rgba($color-primary, 0.25);
+    border-top-color: $color-primary;
+    border-radius: 999px;
+    animation: fw-spin 1s linear infinite;
+  }
+
+  &__badge {
+    position: absolute;
+    right: -2px;
+    bottom: -1px;
+    width: 22px;
+    height: 22px;
+    background-color: $color-primary;
+    border: 1px solid $color-card;
+    border-radius: 999px;
+  }
+
+  &__halo {
+    width: 80px;
+    height: 80px;
+    background-color: rgba($color-primary-soft, 0.6);
+    border-radius: 999px;
+  }
+
+  &__title {
+    margin-top: 16px;
+    font-family: $font-family-base;
+    font-size: 22px;
+    line-height: 29px;
+    color: $color-text-primary;
+
+    &--fail {
+      font-size: 19px;
+      line-height: 25px;
+      font-weight: 700;
+      color: $color-danger;
+    }
+  }
+
+  &__meta {
+    margin-top: 14px;
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 16px;
+    color: $color-text-secondary;
+    text-align: center;
+
+    &--tight {
+      margin-top: 6px;
+    }
+
+    &--legacy {
+      margin-top: 12px;
+      font-size: 11.5px;
+      line-height: 18px;
+    }
+  }
+
+  &__code {
+    margin-top: 4px;
+    font-family: $font-family-base;
+    font-size: 10px;
+    line-height: 14px;
+    color: $color-text-secondary;
+  }
+}
+
+@keyframes fw-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  胶囊 / 进度条 / 三步状态条                                          */
+/* ------------------------------------------------------------------ */
+
+.pill {
+  margin-top: 8px;
+  padding: 4px 12px;
+  background-color: $color-primary-soft;
+  border-radius: 9px;
+
+  &--amber {
+    background-color: $color-amber-soft;
+  }
+
+  &--gray {
+    background-color: $color-card-soft;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 15px;
+    color: $color-primary-deep;
+
+    &--amber {
+      color: $color-amber-ink;
+    }
+
+    &--gray {
+      color: $color-text-secondary;
+    }
+  }
+}
+
+.progress-head {
+  align-self: stretch;
+  margin-top: 14px;
+
+  &__label {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    color: $color-text-secondary;
+  }
+
+  &__value {
+    font-family: $font-family-base;
+    font-size: 18px;
+    line-height: 24px;
+    font-weight: 700;
+    color: $color-primary-deep;
+  }
+}
+
+.progress {
+  align-self: stretch;
+  overflow: hidden;
+  height: 10px;
+  margin-top: 6px;
+  background-color: $color-input-disabled;
+  border-radius: 5px;
+
+  &__fill {
+    height: 100%;
+    background-color: $color-primary;
+    border-radius: 5px;
+    transition-property: width;
+    transition-duration: 300ms;
+    transition-timing-function: ease;
+  }
+}
+
+.progress-hint {
+  align-self: stretch;
+  margin-top: 6px;
+  font-family: $font-family-base;
+  font-size: 12px;
+  line-height: 17px;
+  color: $color-text-secondary;
+  text-align: center;
+}
+
+.steps {
+  align-self: stretch;
+  margin-top: 16px;
+
+  &__item {
+    flex-shrink: 0;
+  }
+
+  &__dot {
+    width: 20px;
+    height: 20px;
+
+    &--todo {
+      background-color: $color-card-soft;
+    }
+
+    &--active {
+      background-color: $color-primary;
+    }
+
+    &--done {
+      background-color: $color-primary-deep;
+    }
+  }
+
+  &__num {
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 14px;
+
+    &--todo {
+      color: $color-text-muted;
+    }
+
+    &--active {
+      color: $color-white;
+    }
+  }
+
+  &__label {
+    margin-top: 4px;
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 15px;
+  }
+
+  &__line {
+    flex: 1;
+    min-width: 16px;
+    height: 1px;
+    margin-left: 6px;
+    margin-right: 6px;
+    margin-bottom: 18px;
+    background-color: $color-border;
+
+    &--done {
+      background-color: $color-primary;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  琥珀提示条                                                          */
+/* ------------------------------------------------------------------ */
+
+.amber-strip {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background-color: $color-amber-soft;
+
+  &__exclaim {
+    width: 16px;
+    height: 16px;
+    background-color: $color-amber;
+  }
+
+  &__exclaim-bar {
+    width: 2px;
+    height: 6px;
+    border-radius: 1px;
+    background-color: $color-white;
+  }
+
+  &__exclaim-dot {
+    width: 2px;
+    height: 2px;
+    margin-top: 2px;
+    border-radius: 999px;
+    background-color: $color-white;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 12.5px;
+    line-height: 18px;
+    color: $color-amber-ink;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  绿点日志 / 编号排查建议 / 说明卡                                      */
+/* ------------------------------------------------------------------ */
+
+.note-item {
+  padding: 5px 0;
+
+  &__dot {
+    width: 6px;
+    height: 6px;
+    margin-top: 7px;
+    background-color: $color-primary;
+  }
+
+  &__text {
+    min-width: 0;
+    font-family: $font-family-base;
+    font-size: 13.5px;
+    line-height: 20px;
+    color: $color-text-primary;
+  }
+}
+
+.tip-item {
+  padding: 6px 0;
+
+  &__num {
+    width: 20px;
+    height: 20px;
+    margin-top: 1px;
+    background-color: $color-primary-soft;
+  }
+
+  &__num-text {
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 14px;
+    color: $color-primary-deep;
+  }
+
+  &__text {
+    min-width: 0;
+    font-family: $font-family-base;
+    font-size: 13.5px;
+    line-height: 20px;
+    color: $color-text-primary;
+  }
+}
+
+.notice {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  background-color: $color-card-soft;
+  border-radius: 16px;
+
+  &__line {
+    font-family: $font-family-base;
+    font-size: 11.5px;
+    line-height: 20px;
+    color: $color-text-secondary;
+
+    &--gap {
+      margin-top: 4px;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  底部操作区                                                          */
+/* ------------------------------------------------------------------ */
+
+.cta {
+  width: 100%;
+
+  &__btn {
+    width: 100%;
+  }
+
+  &__link {
+    margin-top: 12px;
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 18px;
+    color: $color-primary-deep;
+  }
+
+  &__hint {
+    margin-top: 10px;
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 16px;
+    color: $color-text-secondary;
+    text-align: center;
+  }
+
+  &__secondary {
+    margin-top: 10px;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  升级确认弹框                                                        */
+/* ------------------------------------------------------------------ */
+
+.mask {
+  @include mask-overlay;
+}
+
+.confirm {
+  @include dialog-card(334px, 24px 20px 20px, 20px);
+
+  &__title {
+    font-family: $font-family-base;
+    font-size: 18px;
+    line-height: 24px;
+    font-weight: 700;
+    color: $color-text-primary;
+  }
+
+  &__subtitle {
+    margin-top: 8px;
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 18px;
+    color: $color-text-secondary;
+    text-align: center;
+  }
+
+  &__notes {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    margin-top: 20px;
+  }
+
+  &__line {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 20px;
+    color: $color-text-primary;
+
+    &--gap {
+      margin-top: 6px;
+    }
+  }
+
+  &__strip {
+    align-self: stretch;
+    margin-top: 14px;
+    padding: 10px 12px;
+    background-color: $color-amber-soft;
+    border-radius: 10px;
+  }
+
+  &__strip-text {
+    font-family: $font-family-base;
+    font-size: 11.5px;
+    line-height: 16px;
+    color: $color-amber-ink;
+    text-align: center;
+  }
+
+  &__actions {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    margin-top: 24px;
+  }
+
+  &__btn-go {
+    margin-left: 10px;
+  }
+}
+</style>
