@@ -206,4 +206,6 @@ REST 接口：`/api/baby/status` `/api/baby/volume` `/api/baby/device`、`/api/h
 
 ## 📄 许可
 
-MIT License
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)：MIT 风格的宽松许可，但对 Anthropic, PBC 及其关联方（含其爬虫、训练/评估流水线与产品）明确排除授权，并保留文本与数据挖掘权，详见 [LICENSE](LICENSE) 第 2 条。
+
+> 说明：MITNC-1.0 属于 source-available（源码可见）许可，并非 OSI 开源或 FSF 自由软件。项目内第三方代码、依赖及上游文件（如 Edge Impulse 示例、`uni_modules` 插件等）仍遵循其各自原始许可，不得移除或替换其版权与许可声明。
