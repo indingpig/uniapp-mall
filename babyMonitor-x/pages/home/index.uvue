@@ -9,6 +9,7 @@ import { syncFamilyRole, useFamilyRole } from '@/utils/family';
 import {
   getActiveMainTab,
   onMainShellLoad,
+  onMainShellShow,
   resetMainTab,
   switchMainTab,
   useMainTab,
@@ -62,6 +63,7 @@ onLoad(() => {
 onShow(() => {
   pageVisible.value = true;
   syncFamilyRole();
+  onMainShellShow();
   homeTabRef.value?.onAppResume?.();
   checkBatteryWhitelistPrompt();
 });
@@ -96,8 +98,8 @@ defineExpose({ getActiveMainTab });
       <SettingsTab :active="activeTab === 'settings'" :page-visible="pageVisible" />
     </view>
 
-    <!-- 唯一常驻底栏实例 -->
-    <CustomTabBar v-if="showTabBar" :model-value="activeTab" @change="onTabChange" />
+    <!-- 唯一常驻底栏实例（后台隐藏态关闭延迟过渡，防 Android 暂停态 transition 丢帧卡空白） -->
+    <CustomTabBar v-if="showTabBar" :model-value="activeTab" :animated="pageVisible" @change="onTabChange" />
 
     <!-- 唯一全局弹层挂载点 -->
     <AppModal />

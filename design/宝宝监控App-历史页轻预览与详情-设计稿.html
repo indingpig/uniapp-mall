@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>宝宝监控 App · 历史页轻预览与当日全部事件 设计稿（v2.0.1 · 5 屏方案）</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#F4EDE1;--sf:#FFFFFF;--ink:#3B362E;--ink2:#8C8578;--ink3:#B3AB9D;
+  --green:#7BA05B;--gink:#55823F;--gbg:#E9F0E1;
+  --amber:#D99A3D;--aink:#B07A28;--abg:#F7EBD4;
+  --orange:#E8825A;--obg:#FBE7DE;
+  --red:#D96A5B;--redbg:#F8E3DE;--soft:#EDE6D8;
+  --bd:#EBE3D4;--div:#F2EDE2;--btnbd:#E5DECF;
+}
+body{font-family:"PingFang SC","Hiragino Sans GB","HarmonyOS Sans SC","MiSans","Noto Sans SC","Microsoft YaHei",-apple-system,sans-serif;background:#FAF9F6;color:var(--ink);padding:36px 20px 72px;-webkit-font-smoothing:antialiased}
+.hd{max-width:1320px;margin:0 auto 28px}
+.hd h1{font-size:24px;font-weight:800;letter-spacing:-.2px}
+.hd p{font-size:13px;color:var(--ink2);margin-top:8px;line-height:1.9}
+.warn{display:inline-block;margin-top:12px;background:var(--gbg);color:var(--gink);border-radius:999px;padding:5px 14px;font-size:12px;font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--bd);border-radius:999px;padding:4px 10px;font-size:11px;color:var(--ink2)}
+.chip i{width:10px;height:10px;border-radius:3px;display:inline-block;border:1px solid rgba(59,54,46,.12)}
+.chip b{font-weight:500;color:var(--ink3);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px}
+.sec-h{max-width:1320px;margin:44px auto 18px;font-size:18px;font-weight:800;color:var(--ink)}
+.sec-sub{max-width:1320px;margin:-10px auto 20px;font-size:12.5px;color:var(--ink2);line-height:1.7}
+.board{display:flex;flex-wrap:wrap;gap:42px;justify-content:center;max-width:1400px;margin:0 auto}
+.shot{width:390px}
+.lab{font-size:15px;font-weight:700;color:var(--ink2);margin-bottom:10px}
+.lab small{display:block;font-size:11.5px;font-weight:400;color:var(--ink3);margin-top:4px;line-height:1.6}
+.shot svg{width:390px;height:844px;display:block;border-radius:26px;box-shadow:0 12px 40px rgba(58,54,46,.12)}
+.spec{max-width:1320px;margin:56px auto 0}
+.spec h2{font-size:19px;font-weight:800;margin-bottom:6px}
+.spec .sub{font-size:12.5px;color:var(--ink3);line-height:1.8;margin-bottom:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.card{background:#fff;border:1px solid var(--bd);border-radius:16px;padding:20px 20px 18px}
+.card h3{font-size:13.5px;font-weight:700;margin-bottom:10px;color:var(--ink)}
+.card table{width:100%;border-collapse:collapse;font-size:12px;line-height:1.65}
+.card td{padding:6px 0;vertical-align:top;border-top:1px solid var(--div);color:var(--ink2)}
+.card tr:first-child td{border-top:none}
+.card td:first-child{color:var(--ink3);width:34%;padding-right:10px;white-space:nowrap}
+.card code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;background:#F7F3EA;border-radius:4px;padding:1px 4px;color:var(--gink)}
+.proto-wrap{max-width:1320px;margin:0 auto 20px;background:#fff;border:1px solid var(--bd);border-radius:20px;padding:22px 24px;display:flex;flex-wrap:wrap;gap:28px;align-items:flex-start;justify-content:center}
+.proto-phone{width:390px;height:844px;background:var(--bg);border-radius:26px;box-shadow:0 12px 40px rgba(58,54,46,.12);overflow:hidden;display:flex;flex-direction:column;position:relative;border:1px solid var(--bd);flex-shrink:0}
+.proto-side{flex:1;min-width:280px;max-width:460px;padding-top:6px}
+.proto-side h3{font-size:16px;font-weight:700;margin-bottom:8px}
+.proto-side p{font-size:12.5px;color:var(--ink2);line-height:1.8;margin-bottom:14px}
+.ctrl-group{background:#FAF8F3;border:1px solid var(--bd);border-radius:14px;padding:14px 16px;margin-bottom:12px}
+.ctrl-title{font-size:12px;font-weight:700;color:var(--ink);margin-bottom:8px}
+.ctrl-row{display:flex;flex-wrap:wrap;gap:8px}
+.cbtn{border:1px solid var(--btnbd);background:#fff;color:var(--ink2);border-radius:999px;padding:6px 12px;font-size:12px;cursor:pointer;font-family:inherit;transition:all .15s}
+.cbtn.on{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
+.p-bar{height:44px;padding:14px 22px 0;display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600;flex-shrink:0}
+.p-nav{height:44px;padding:0 20px;display:flex;align-items:center;gap:8px;flex-shrink:0}
+.p-nav-back{width:28px;height:28px;border-radius:999px;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.p-nav-back:hover{background:rgba(59,54,46,.06)}
+.p-nav-title{font-size:17px;font-weight:700;flex:1}
+.p-nav-badge{font-size:12px;color:var(--ink2);background:#fff;border:1px solid var(--bd);padding:3px 10px;border-radius:999px}
+.p-title-big{padding:6px 20px 14px;font-size:28px;font-weight:800;line-height:36px;flex-shrink:0}
+.p-body{flex:1;min-height:0;padding:0 20px 16px;display:flex;flex-direction:column}
+.p-card{background:#fff;border:1px solid var(--bd);border-radius:16px}
+.p-date{padding:10px 14px;display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-shrink:0}
+.p-sum{padding:13px 0;display:flex;align-items:center;margin-bottom:12px;flex-shrink:0}
+.p-sum-col{flex:1;text-align:center}
+.p-sum-val{font-size:21px;font-weight:700;line-height:26px}
+.p-sum-lab{font-size:12px;color:var(--ink2);margin-top:3px}
+.p-sum-div{width:1px;height:26px;background:var(--div)}
+.p-tl{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.p-tl-hd{padding:14px 16px 8px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
+.p-link{font-size:13px;font-weight:600;color:var(--gink);cursor:pointer;display:inline-flex;align-items:center;gap:2px}
+.p-scroll{flex:1;min-height:0;overflow-y:auto;padding:0 16px}
+.p-row{display:flex;align-items:flex-start;padding:7px 0}
+.p-time{width:38px;font-size:12.5px;color:var(--ink3);flex-shrink:0;padding-top:2px;font-variant-numeric:tabular-nums}
+.p-chip{width:32px;height:32px;border-radius:999px;display:flex;align-items:center;justify-content:center;margin-left:10px;flex-shrink:0}
+.p-rtxt{margin-left:10px;flex:1;min-width:0}
+.p-rt{font-size:13.5px;font-weight:500;color:var(--ink);line-height:19px}
+.p-rs{font-size:12px;color:var(--ink2);margin-top:2px;line-height:16px}
+.p-more-banner{margin:10px 0 12px;background:var(--soft);border-radius:12px;padding:11px 14px;display:flex;align-items:center;justify-content:space-between;cursor:pointer}
+.p-more-banner:hover{background:#E6DEC9}
+.p-foot{padding:8px 16px 11px;border-top:1px solid var(--div);text-align:center;font-size:11px;color:var(--ink3);flex-shrink:0}
+.p-tabbar{margin:0 16px 12px;height:56px;background:#fff;border:1px solid #E8E1D3;border-radius:28px;box-shadow:0 6px 16px rgba(60,50,30,.08);display:flex;align-items:center;padding:0 6px;flex-shrink:0}
+.p-tab{flex:1;height:44px;border-radius:22px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#A39B8C}
+.p-tab span{margin-top:2px;font-size:11px;line-height:14px}
+.p-tab.active{background:var(--green);color:#fff;box-shadow:0 4px 10px rgba(126,162,121,.35)}
+.p-tab.active span{font-weight:500}
+.p-filters{display:flex;gap:7px;overflow-x:auto;padding:2px 20px 10px;flex-shrink:0;scrollbar-width:none}
+.p-filters::-webkit-scrollbar{display:none}
+.p-fchip{flex-shrink:0;padding:6px 12px;border-radius:999px;font-size:12px;background:#fff;border:1px solid var(--bd);color:var(--ink2);cursor:pointer;white-space:nowrap}
+.p-fchip.on{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
+.p-subbar{display:flex;align-items:center;justify-content:space-between;padding:0 20px 10px;flex-shrink:0}
+.p-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink2);cursor:pointer;background:#fff;border:1px solid var(--bd);padding:5px 11px;border-radius:999px}
+.p-toggle.on{background:var(--gbg);border-color:var(--green);color:var(--gink);font-weight:600}
+.p-sort{font-size:12px;color:var(--ink2);cursor:pointer;padding:5px 8px}
+.p-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:36px 20px;text-align:center;color:var(--ink2);font-size:13px;gap:10px}
+</style>
+</head>
+<body>
+
+<div class="hd">
+  <h1>宝宝监控 App · 历史页轻预览 &amp; 当日全部事件 设计稿（v2.0.1）</h1>
+  <p>严格沿用《宝宝监控App-设计规范-v1.1》暖奶油底 <b>#F4EDE1</b>、橄榄绿唯一主色、语义图标色轴与 <b>390×844</b> 基准；<b>零新增图标</b>（全部复用图标库 <code>ic-moon</code> / <code>ic-eye</code> / <code>ic-activity</code> / <code>ic-droplet</code> / <code>ic-wifi-off</code> / <code>ic-clock-empty</code> / <code>ic-chevron-*</code>）。<br>
+  目标：将主壳内的 <code>HistoryTab</code> 收口为固定上限（<b>30 条</b>）轻预览，彻底消除切 Tab 1.x 秒白屏；新增独立二级页 <code>pages/history-detail/index.uvue</code> 承载全量浏览、分类筛选与起止时段详情，退栈即销毁释放内存。</p>
+  <span class="warn">5 屏终稿 + 可交互原型 · 390×844 · 零后端改动 · 零新增图标</span>
+  <div class="chips">
+    <span class="chip"><i style="background:#F4EDE1"></i>bg-page <b>#F4EDE1</b></span>
+    <span class="chip"><i style="background:#FFFFFF"></i>surface <b>#FFFFFF</b></span>
+    <span class="chip"><i style="background:#7BA05B"></i>primary <b>#7BA05B</b></span>
+    <span class="chip"><i style="background:#55823F"></i>primary-deep <b>#55823F</b></span>
+    <span class="chip"><i style="background:#E9F0E1"></i>primary-soft <b>#E9F0E1</b></span>
+    <span class="chip"><i style="background:#D99A3D"></i>amber <b>#D99A3D</b></span>
+    <span class="chip"><i style="background:#F7EBD4"></i>amber-soft <b>#F7EBD4</b></span>
+    <span class="chip"><i style="background:#D96A5B"></i>danger <b>#D96A5B</b></span>
+    <span class="chip"><i style="background:#F8E3DE"></i>danger-soft <b>#F8E3DE</b></span>
+    <span class="chip"><i style="background:#EDE6D8"></i>card-soft <b>#EDE6D8</b></span>
+  </div>
+</div>
+
+<!-- ==================== 交互原型试玩 ==================== -->
+<h2 class="sec-h">零、可交互高保真原型（直接点击体验主 Tab ↔ 详情页流转）</h2>
+<p class="sec-sub">可直接在下方 390×844 模拟机内点「查看全部 ›」或底部引导条进入二级详情页，体验分类胶囊筛选、仅看有效事件与正倒序切换。</p>
+
+<div class="proto-wrap">
+  <div class="proto-phone" id="protoPhone"></div>
+  <div class="proto-side">
+    <h3>交互验收控制板</h3>
+    <p>右侧可切换测试数据集与页面状态，模拟「高频调优日（1,627 条）」与「安静小睡日（18 条）」在主 Tab 与二级详情页下的真实呈现。</p>
+    <div class="ctrl-group">
+      <div class="ctrl-title">当前预览视图</div>
+      <div class="ctrl-row">
+        <button class="cbtn on" id="btnViewTab" onclick="setView('tab')">历史主 Tab（轻预览）</button>
+        <button class="cbtn" id="btnViewDetail" onclick="setView('detail')">二级页：当日全部事件</button>
+      </div>
+    </div>
+    <div class="ctrl-group">
+      <div class="ctrl-title">模拟当天数据量</div>
+      <div class="ctrl-row">
+        <button class="cbtn on" id="btnDataHeavy" onclick="setDataset('heavy')">高频日（1,627 条 · 触发截断）</button>
+        <button class="cbtn" id="btnDataLight" onclick="setDataset('light')">安静小睡日（18 条 · 未超上限）</button>
+      </div>
+    </div>
+    <div class="ctrl-group">
+      <div class="ctrl-title">主 Tab 预览上限（Q1 对比）</div>
+      <div class="ctrl-row">
+        <button class="cbtn on" id="btnLim30" onclick="setLimit(30)">上限 30 条（推荐）</button>
+        <button class="cbtn" id="btnLim50" onclick="setLimit(50)">上限 50 条</button>
+      </div>
+    </div>
+    <div class="ctrl-group">
+      <div class="ctrl-title">设计要点速览</div>
+      <p style="margin:0;font-size:12px;line-height:1.75;color:var(--ink2)">
+        1. 主 Tab 列表末尾不再无限追加，最多挂 <b>30/50</b> 条轻量行，切 Tab 零白屏。<br>
+        2. 超出上限时，卡片右上角与列表末尾双入口一键直达独立二级页。<br>
+        3. 二级页读共享内存缓存 <b>0ms 首屏</b>，提供「分类胶囊 + 仅看有效事件 + 精确起止时段」，返回即卸载释放内存。
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 第一组：历史主 Tab 两态 ==================== -->
+<h2 class="sec-h">一、历史主 Tab（轻预览首屏 · 滑至上限末尾态）</h2>
+<p class="sec-sub">顶部日期条与三栏概要完全沿用现网口径；时间线卡片严格封顶前 30 条，右上角与列表第 30 条下方提供统一入口跳转二级页。</p>
+
+<div class="board">
+
+  <!-- 屏 1：历史 Tab 首屏（轻预览态） -->
+  <div class="shot">
+    <div class="lab">01 · 历史 Tab（轻预览首屏）<small>卡片头右侧展示「查看全部 ›」橄榄绿入口；三栏概要仍为当天全量真实统计</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="sh1" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#3C321E" flood-opacity="0.08"/></filter>
+        <linearGradient id="fade1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="1"/></linearGradient>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <!-- 状态栏 -->
+      <text x="24" y="42" font-size="14" font-weight="600" fill="#3B362E">17:02</text>
+      <g transform="translate(296,26)"><rect x="0" y="9" width="3" height="5" rx="1" fill="#3B362E"/><rect x="5" y="6" width="3" height="8" rx="1" fill="#3B362E"/><rect x="10" y="3" width="3" height="11" rx="1" fill="#3B362E"/><rect x="15" y="0" width="3" height="14" rx="1" fill="#3B362E"/></g>
+      <g transform="translate(320,26)"><path d="M1 4.5C4.6 1.2 11.4 1.2 15 4.5" stroke="#3B362E" stroke-width="1.7" stroke-linecap="round" fill="none"/><path d="M3.5 7.5C6 5.3 10 5.3 12.5 7.5" stroke="#3B362E" stroke-width="1.7" stroke-linecap="round" fill="none"/><circle cx="8" cy="12.2" r="1.2" fill="#3B362E"/></g>
+      <g transform="translate(342,26)"><rect x="0.75" y="0.75" width="20.5" height="12.5" rx="3.5" stroke="#3B362E" stroke-width="1.4" fill="none"/><rect x="2.5" y="2.5" width="15" height="9" rx="2" fill="#3B362E"/><path d="M23 5V9" stroke="#3B362E" stroke-width="1.6" stroke-linecap="round"/></g>
+
+      <!-- 页面标题 -->
+      <text x="20" y="88" font-size="28" font-weight="800" fill="#3B362E">历史</text>
+
+      <!-- 日期选择卡 -->
+      <rect x="20" y="106" width="350" height="62" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <path d="M48 131l-6 6 6 6" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="195" y="133" font-size="17" font-weight="600" fill="#3B362E" text-anchor="middle">12月28日</text>
+      <text x="195" y="153" font-size="13" fill="#8C8578" text-anchor="middle">今天 · 周一</text>
+      <path d="M342 131l6 6-6 6" stroke="#B3AB9D" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.45"/>
+
+      <!-- 概要三栏 -->
+      <rect x="20" y="182" width="350" height="76" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="78" y="216" font-size="22" font-weight="700" fill="#3B362E" text-anchor="middle">1627</text>
+      <text x="78" y="238" font-size="13" fill="#8C8578" text-anchor="middle">事件总数</text>
+      <rect x="136" y="206" width="1" height="28" fill="#F2EDE2"/>
+      <text x="195" y="216" font-size="22" font-weight="700" fill="#D96A5B" text-anchor="middle">442</text>
+      <text x="195" y="238" font-size="13" fill="#8C8578" text-anchor="middle">哭闹提醒</text>
+      <rect x="253" y="206" width="1" height="28" fill="#F2EDE2"/>
+      <text x="312" y="216" font-size="22" font-weight="700" fill="#55823F" text-anchor="middle">3h 52m</text>
+      <text x="312" y="238" font-size="13" fill="#8C8578" text-anchor="middle">累计安睡</text>
+
+      <!-- 时间线轻预览卡 -->
+      <rect x="20" y="272" width="350" height="474" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="304" font-size="16" font-weight="600" fill="#3B362E">最近事件</text>
+      <rect x="106" y="288" width="58" height="20" rx="10" fill="#F4EDE1"/>
+      <text x="135" y="302" font-size="10.5" font-weight="500" fill="#8C8578" text-anchor="middle">前 30 条</text>
+      <!-- 右上角绿色主入口 -->
+      <rect x="272" y="285" width="84" height="26" rx="13" fill="#E9F0E1"/>
+      <text x="309" y="302" font-size="12" font-weight="600" fill="#55823F" text-anchor="middle">查看全部</text>
+      <path d="M341 294l4 4-4 4" stroke="#55823F" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+      <!-- 行 1：哭闹 -->
+      <text x="36" y="344" font-size="13" fill="#B3AB9D">17:02</text>
+      <circle cx="98" cy="342" r="16" fill="#F8E3DE"/>
+      <path d="M98 335c0 0-5 5.2-5 8.5a5 5 0 0 0 10 0c0-3.3-5-8.5-5-8.5z" stroke="#D96A5B" stroke-width="1.6" fill="none"/>
+      <text x="126" y="342" font-size="14" font-weight="500" fill="#3B362E">开始哭闹 · 哭声特征匹配</text>
+      <text x="126" y="360" font-size="12" fill="#8C8578">持续 1 分钟</text>
+
+      <!-- 行 2：安睡 -->
+      <text x="36" y="400" font-size="13" fill="#B3AB9D">16:40</text>
+      <circle cx="98" cy="398" r="16" fill="#E9F0E1"/>
+      <path d="M103 400.5a6 6 0 1 1-7.5-7.5 4.8 4.8 0 0 0 7.5 7.5z" stroke="#55823F" stroke-width="1.6" fill="none"/>
+      <text x="126" y="398" font-size="14" font-weight="500" fill="#3B362E">开始安睡 · 音量回落至底噪区间</text>
+      <text x="126" y="416" font-size="12" fill="#8C8578">持续 22 分钟</text>
+
+      <!-- 行 3：清醒 -->
+      <text x="36" y="456" font-size="13" fill="#B3AB9D">16:36</text>
+      <circle cx="98" cy="454" r="16" fill="#F7EBD4"/>
+      <path d="M91 454s2.8-4.5 7-4.5 7 4.5 7 4.5-2.8 4.5-7 4.5-7-4.5-7-4.5z" stroke="#D99A3D" stroke-width="1.5" fill="none"/>
+      <circle cx="98" cy="454" r="2" fill="#D99A3D"/>
+      <text x="126" y="454" font-size="14" font-weight="500" fill="#3B362E">开始清醒 · 有咿呀声活动</text>
+      <text x="126" y="472" font-size="12" fill="#8C8578">持续 4 分钟</text>
+
+      <!-- 行 4：有动静 -->
+      <text x="36" y="512" font-size="13" fill="#B3AB9D">16:35</text>
+      <circle cx="98" cy="510" r="16" fill="#EDE6D8"/>
+      <path d="M91 510h3l2-5 3 10 2-5h4" stroke="#8C8578" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="126" y="510" font-size="14" font-weight="500" fill="#3B362E">有动静 · 翻身声检测</text>
+      <text x="126" y="528" font-size="12" fill="#8C8578">短暂出现</text>
+
+      <!-- 行 5：安睡 -->
+      <text x="36" y="568" font-size="13" fill="#B3AB9D">16:12</text>
+      <circle cx="98" cy="566" r="16" fill="#E9F0E1"/>
+      <path d="M103 568.5a6 6 0 1 1-7.5-7.5 4.8 4.8 0 0 0 7.5 7.5z" stroke="#55823F" stroke-width="1.6" fill="none"/>
+      <text x="126" y="566" font-size="14" font-weight="500" fill="#3B362E">开始安睡 · 音量回落至底噪区间</text>
+      <text x="126" y="584" font-size="12" fill="#8C8578">持续 23 分钟</text>
+
+      <!-- 行 6：清醒 -->
+      <text x="36" y="624" font-size="13" fill="#B3AB9D">16:08</text>
+      <circle cx="98" cy="622" r="16" fill="#F7EBD4"/>
+      <path d="M91 622s2.8-4.5 7-4.5 7 4.5 7 4.5-2.8 4.5-7 4.5-7-4.5-7-4.5z" stroke="#D99A3D" stroke-width="1.5" fill="none"/>
+      <circle cx="98" cy="622" r="2" fill="#D99A3D"/>
+      <text x="126" y="622" font-size="14" font-weight="500" fill="#3B362E">开始清醒 · 有咿呀声活动</text>
+      <text x="126" y="640" font-size="12" fill="#8C8578">持续 4 分钟</text>
+
+      <!-- 行 7 半露 + 底部渐隐 -->
+      <text x="36" y="680" font-size="13" fill="#B3AB9D">16:05</text>
+      <circle cx="98" cy="678" r="16" fill="#EDE6D8"/>
+      <text x="126" y="678" font-size="14" font-weight="500" fill="#3B362E">有动静 · 翻身声检测</text>
+      <rect x="21" y="672" width="348" height="36" fill="url(#fade1)"/>
+
+      <!-- 卡片底栏 -->
+      <rect x="21" y="708" width="348" height="1" fill="#F2EDE2"/>
+      <text x="195" y="732" font-size="11" fill="#B3AB9D" text-anchor="middle">事件记录保留 7 天 · 更早记录见统计页</text>
+
+      <!-- 悬浮 TabBar（与 CustomTabBar.uvue 1:1 对齐：56px 高 / 28px 圆角 / 44px 激活胶囊 / #A39B8C 未激活） -->
+      <defs>
+        <filter id="thumbSh1" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#7EA279" flood-opacity="0.35"/></filter>
+      </defs>
+      <rect x="16" y="776" width="358" height="56" rx="28" fill="#FFFFFF" stroke="#E8E1D3" filter="url(#sh1)"/>
+      <!-- 首页（未激活 #A39B8C） -->
+      <g transform="translate(56.25,786) scale(0.75)" fill="none" stroke="#A39B8C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/></g>
+      <text x="65.25" y="817" font-size="11" fill="#A39B8C" text-anchor="middle">首页</text>
+      <!-- 历史（激活胶囊：宽 86.5 / 高 44 / rx 22 / 绿投影） -->
+      <rect x="108.5" y="782" width="86.5" height="44" rx="22" fill="#7BA05B" filter="url(#thumbSh1)"/>
+      <g transform="translate(142.75,786) scale(0.75)" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></g>
+      <text x="151.75" y="817" font-size="11" font-weight="500" fill="#FFFFFF" text-anchor="middle">历史</text>
+      <!-- 统计（未激活 #A39B8C） -->
+      <g transform="translate(229.25,786) scale(0.75)" fill="none" stroke="#A39B8C" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="20" x2="6" y2="13"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="9"/></g>
+      <text x="238.25" y="817" font-size="11" fill="#A39B8C" text-anchor="middle">统计</text>
+      <!-- 设置（真实 ic-gear 路径，未激活 #A39B8C） -->
+      <g transform="translate(315.75,786) scale(0.75)" fill="none" stroke="#A39B8C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></g>
+      <text x="324.75" y="817" font-size="11" fill="#A39B8C" text-anchor="middle">设置</text>
+    </svg>
+  </div>
+
+  <!-- 屏 2：历史 Tab 滑至第 30 条末尾 -->
+  <div class="shot">
+    <div class="lab">02 · 历史 Tab（滑至第 30 条末尾态）<small>主列表止于第 30 条，末尾挂暖奶油引导卡直达二级页，不无限追加拖慢主壳</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <defs>
+        <filter id="sh2" x="-10%" y="-10%" width="120%" height="120%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#3C321E" flood-opacity="0.08"/></filter>
+      </defs>
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="42" font-size="14" font-weight="600" fill="#3B362E">17:02</text>
+      <text x="20" y="88" font-size="28" font-weight="800" fill="#3B362E">历史</text>
+
+      <rect x="20" y="106" width="350" height="62" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <path d="M48 131l-6 6 6 6" stroke="#3B362E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="195" y="133" font-size="17" font-weight="600" fill="#3B362E" text-anchor="middle">12月28日</text>
+      <text x="195" y="153" font-size="13" fill="#8C8578" text-anchor="middle">今天 · 周一</text>
+      <path d="M342 131l6 6-6 6" stroke="#B3AB9D" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.45"/>
+
+      <rect x="20" y="182" width="350" height="76" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="78" y="216" font-size="22" font-weight="700" fill="#3B362E" text-anchor="middle">1627</text>
+      <text x="78" y="238" font-size="13" fill="#8C8578" text-anchor="middle">事件总数</text>
+      <rect x="136" y="206" width="1" height="28" fill="#F2EDE2"/>
+      <text x="195" y="216" font-size="22" font-weight="700" fill="#D96A5B" text-anchor="middle">442</text>
+      <text x="195" y="238" font-size="13" fill="#8C8578" text-anchor="middle">哭闹提醒</text>
+      <rect x="253" y="206" width="1" height="28" fill="#F2EDE2"/>
+      <text x="312" y="216" font-size="22" font-weight="700" fill="#55823F" text-anchor="middle">3h 52m</text>
+      <text x="312" y="238" font-size="13" fill="#8C8578" text-anchor="middle">累计安睡</text>
+
+      <!-- 时间线卡 -->
+      <rect x="20" y="272" width="350" height="474" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="36" y="304" font-size="16" font-weight="600" fill="#3B362E">最近事件</text>
+      <rect x="106" y="288" width="58" height="20" rx="10" fill="#F4EDE1"/>
+      <text x="135" y="302" font-size="10.5" font-weight="500" fill="#8C8578" text-anchor="middle">前 30 条</text>
+      <rect x="272" y="285" width="84" height="26" rx="13" fill="#E9F0E1"/>
+      <text x="309" y="302" font-size="12" font-weight="600" fill="#55823F" text-anchor="middle">查看全部</text>
+      <path d="M341 294l4 4-4 4" stroke="#55823F" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+      <!-- 末尾几条（第 26~30 条） -->
+      <text x="36" y="344" font-size="13" fill="#B3AB9D">15:18</text>
+      <circle cx="98" cy="342" r="16" fill="#E9F0E1"/>
+      <path d="M103 344.5a6 6 0 1 1-7.5-7.5 4.8 4.8 0 0 0 7.5 7.5z" stroke="#55823F" stroke-width="1.6" fill="none"/>
+      <text x="126" y="342" font-size="14" font-weight="500" fill="#3B362E">开始安睡 · 音量回落至底噪区间</text>
+      <text x="126" y="360" font-size="12" fill="#8C8578">持续 31 分钟</text>
+
+      <text x="36" y="400" font-size="13" fill="#B3AB9D">15:14</text>
+      <circle cx="98" cy="398" r="16" fill="#F8E3DE"/>
+      <path d="M98 391c0 0-5 5.2-5 8.5a5 5 0 0 0 10 0c0-3.3-5-8.5-5-8.5z" stroke="#D96A5B" stroke-width="1.6" fill="none"/>
+      <text x="126" y="398" font-size="14" font-weight="500" fill="#3B362E">开始哭闹 · 哭声特征匹配</text>
+      <text x="126" y="416" font-size="12" fill="#8C8578">持续 2 分钟</text>
+
+      <text x="36" y="456" font-size="13" fill="#B3AB9D">15:11</text>
+      <circle cx="98" cy="454" r="16" fill="#F7EBD4"/>
+      <path d="M91 454s2.8-4.5 7-4.5 7 4.5 7 4.5-2.8 4.5-7 4.5-7-4.5-7-4.5z" stroke="#D99A3D" stroke-width="1.5" fill="none"/>
+      <circle cx="98" cy="454" r="2" fill="#D99A3D"/>
+      <text x="126" y="454" font-size="14" font-weight="500" fill="#3B362E">开始清醒 · 有咿呀声活动</text>
+      <text x="126" y="472" font-size="12" fill="#8C8578">持续 3 分钟</text>
+
+      <text x="36" y="512" font-size="13" fill="#B3AB9D">15:09</text>
+      <circle cx="98" cy="510" r="16" fill="#EDE6D8"/>
+      <path d="M91 510h3l2-5 3 10 2-5h4" stroke="#8C8578" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="126" y="510" font-size="14" font-weight="500" fill="#3B362E">有动静 · 翻身声检测</text>
+      <text x="126" y="528" font-size="12" fill="#8C8578">短暂出现</text>
+
+      <!-- 列表末尾引导卡（入口②） -->
+      <rect x="36" y="556" width="318" height="68" rx="14" fill="#F4EDE1" stroke="#EBE3D4"/>
+      <text x="52" y="584" font-size="13.5" font-weight="600" fill="#55823F">查看当天全部 1,627 条记录</text>
+      <text x="52" y="606" font-size="11.5" fill="#8C8578">主列表展示最近 30 条 · 进详情可按类型筛选</text>
+      <circle cx="328" cy="590" r="13" fill="#E9F0E1"/>
+      <path d="M326 585.5l4.5 4.5-4.5 4.5" stroke="#55823F" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+      <!-- 卡片底栏 -->
+      <rect x="21" y="708" width="348" height="1" fill="#F2EDE2"/>
+      <text x="195" y="732" font-size="11" fill="#B3AB9D" text-anchor="middle">事件记录保留 7 天 · 更早记录见统计页</text>
+
+      <!-- 悬浮 TabBar（与 CustomTabBar.uvue 1:1 对齐） -->
+      <defs>
+        <filter id="thumbSh2" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#7EA279" flood-opacity="0.35"/></filter>
+      </defs>
+      <rect x="16" y="776" width="358" height="56" rx="28" fill="#FFFFFF" stroke="#E8E1D3" filter="url(#sh2)"/>
+      <g transform="translate(56.25,786) scale(0.75)" fill="none" stroke="#A39B8C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/></g>
+      <text x="65.25" y="817" font-size="11" fill="#A39B8C" text-anchor="middle">首页</text>
+      <rect x="108.5" y="782" width="86.5" height="44" rx="22" fill="#7BA05B" filter="url(#thumbSh2)"/>
+      <g transform="translate(142.75,786) scale(0.75)" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></g>
+      <text x="151.75" y="817" font-size="11" font-weight="500" fill="#FFFFFF" text-anchor="middle">历史</text>
+      <g transform="translate(229.25,786) scale(0.75)" fill="none" stroke="#A39B8C" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="20" x2="6" y2="13"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="9"/></g>
+      <text x="238.25" y="817" font-size="11" fill="#A39B8C" text-anchor="middle">统计</text>
+      <g transform="translate(315.75,786) scale(0.75)" fill="none" stroke="#A39B8C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></g>
+      <text x="324.75" y="817" font-size="11" fill="#A39B8C" text-anchor="middle">设置</text>
+    </svg>
+  </div>
+
+</div>
+
+<!-- ==================== 第二组：二级详情页 3 态 ==================== -->
+<h2 class="sec-h">二、二级页：当日全部事件（全部态 · 按哭闹筛选态 · 分类空态）</h2>
+<p class="sec-sub">独立页面栈（无底部 TabBar，可视空间更充裕），0ms 读取共享内存缓存；支持分类胶囊秒筛、精确起止时段展示、可选「仅看有效事件」过滤与正倒序切换，返回即销毁。</p>
+
+<div class="board">
+
+  <!-- 屏 3：二级页默认全部态 -->
+  <div class="shot">
+    <div class="lab">03 · 二级页：当日事件记录（全部态）<small>横向分类胶囊 + 可选有效事件过滤 + 精确起止时段；底部 40 条触底顺滑加载</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="42" font-size="14" font-weight="600" fill="#3B362E">17:02</text>
+
+      <!-- 二级页固定顶栏 -->
+      <path d="M32 68l-6 6 6 6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="50" y="80" font-size="17" font-weight="700" fill="#3B362E">12月28日 · 事件记录</text>
+      <rect x="282" y="62" width="88" height="24" rx="12" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="326" y="78" font-size="11.5" font-weight="500" fill="#8C8578" text-anchor="middle">共 1,627 条</text>
+
+      <!-- 横向分类筛选胶囊 -->
+      <rect x="20" y="100" width="88" height="32" rx="16" fill="#7BA05B"/>
+      <text x="64" y="121" font-size="12.5" font-weight="600" fill="#FFFFFF" text-anchor="middle">全部 1627</text>
+
+      <rect x="116" y="100" width="76" height="32" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="154" y="121" font-size="12.5" fill="#8C8578" text-anchor="middle">哭闹 442</text>
+
+      <rect x="200" y="100" width="76" height="32" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="238" y="121" font-size="12.5" fill="#8C8578" text-anchor="middle">安睡 128</text>
+
+      <rect x="284" y="100" width="76" height="32" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="322" y="121" font-size="12.5" fill="#8C8578" text-anchor="middle">清醒 310</text>
+
+      <rect x="368" y="100" width="22" height="32" rx="11" fill="#FFFFFF" stroke="#EBE3D4"/>
+
+      <!-- 轻辅助控制条（可选：仅看有效事件 + 正倒序） -->
+      <rect x="20" y="144" width="168" height="28" rx="14" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <circle cx="35" cy="158" r="5" fill="none" stroke="#B3AB9D" stroke-width="1.5"/>
+      <text x="48" y="162" font-size="11.5" fill="#8C8578">仅看有效事件（≥1分钟）</text>
+      <text x="370" y="162" font-size="12" fill="#8C8578" text-anchor="end">时间倒序 ↕</text>
+
+      <!-- 主体白卡 -->
+      <rect x="20" y="184" width="350" height="632" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+
+      <!-- 行 1 -->
+      <text x="36" y="220" font-size="13" fill="#B3AB9D">17:02</text>
+      <circle cx="98" cy="218" r="16" fill="#F8E3DE"/>
+      <path d="M98 211c0 0-5 5.2-5 8.5a5 5 0 0 0 10 0c0-3.3-5-8.5-5-8.5z" stroke="#D96A5B" stroke-width="1.6" fill="none"/>
+      <text x="126" y="218" font-size="14" font-weight="500" fill="#3B362E">开始哭闹 · 哭声特征匹配</text>
+      <text x="126" y="236" font-size="12" fill="#8C8578">17:02 – 17:03 · 持续 1 分钟</text>
+      <rect x="36" y="250" width="318" height="1" fill="#F2EDE2"/>
+
+      <!-- 行 2 -->
+      <text x="36" y="282" font-size="13" fill="#B3AB9D">16:40</text>
+      <circle cx="98" cy="280" r="16" fill="#E9F0E1"/>
+      <path d="M103 282.5a6 6 0 1 1-7.5-7.5 4.8 4.8 0 0 0 7.5 7.5z" stroke="#55823F" stroke-width="1.6" fill="none"/>
+      <text x="126" y="280" font-size="14" font-weight="500" fill="#3B362E">开始安睡 · 音量回落至底噪区间</text>
+      <text x="126" y="298" font-size="12" fill="#8C8578">16:40 – 17:02 · 持续 22 分钟</text>
+      <rect x="36" y="312" width="318" height="1" fill="#F2EDE2"/>
+
+      <!-- 行 3 -->
+      <text x="36" y="344" font-size="13" fill="#B3AB9D">16:36</text>
+      <circle cx="98" cy="342" r="16" fill="#F7EBD4"/>
+      <path d="M91 342s2.8-4.5 7-4.5 7 4.5 7 4.5-2.8 4.5-7 4.5-7-4.5-7-4.5z" stroke="#D99A3D" stroke-width="1.5" fill="none"/>
+      <circle cx="98" cy="342" r="2" fill="#D99A3D"/>
+      <text x="126" y="342" font-size="14" font-weight="500" fill="#3B362E">开始清醒 · 有咿呀声活动</text>
+      <text x="126" y="360" font-size="12" fill="#8C8578">16:36 – 16:40 · 持续 4 分钟</text>
+      <rect x="36" y="374" width="318" height="1" fill="#F2EDE2"/>
+
+      <!-- 行 4 -->
+      <text x="36" y="406" font-size="13" fill="#B3AB9D">16:35</text>
+      <circle cx="98" cy="404" r="16" fill="#EDE6D8"/>
+      <path d="M91 404h3l2-5 3 10 2-5h4" stroke="#8C8578" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="126" y="404" font-size="14" font-weight="500" fill="#3B362E">有动静 · 翻身声检测</text>
+      <text x="126" y="422" font-size="12" fill="#8C8578">16:35 · 短暂出现</text>
+      <rect x="36" y="436" width="318" height="1" fill="#F2EDE2"/>
+
+      <!-- 行 5 -->
+      <text x="36" y="468" font-size="13" fill="#B3AB9D">16:12</text>
+      <circle cx="98" cy="466" r="16" fill="#E9F0E1"/>
+      <path d="M103 468.5a6 6 0 1 1-7.5-7.5 4.8 4.8 0 0 0 7.5 7.5z" stroke="#55823F" stroke-width="1.6" fill="none"/>
+      <text x="126" y="466" font-size="14" font-weight="500" fill="#3B362E">开始安睡 · 音量回落至底噪区间</text>
+      <text x="126" y="484" font-size="12" fill="#8C8578">16:12 – 16:35 · 持续 23 分钟</text>
+      <rect x="36" y="498" width="318" height="1" fill="#F2EDE2"/>
+
+      <!-- 行 6 -->
+      <text x="36" y="530" font-size="13" fill="#B3AB9D">16:08</text>
+      <circle cx="98" cy="528" r="16" fill="#F8E3DE"/>
+      <path d="M98 521c0 0-5 5.2-5 8.5a5 5 0 0 0 10 0c0-3.3-5-8.5-5-8.5z" stroke="#D96A5B" stroke-width="1.6" fill="none"/>
+      <text x="126" y="528" font-size="14" font-weight="500" fill="#3B362E">开始哭闹 · 哭声特征匹配</text>
+      <text x="126" y="546" font-size="12" fill="#8C8578">16:08 – 16:10 · 持续 2 分钟</text>
+      <rect x="36" y="560" width="318" height="1" fill="#F2EDE2"/>
+
+      <!-- 行 7 -->
+      <text x="36" y="592" font-size="13" fill="#B3AB9D">15:30</text>
+      <circle cx="98" cy="590" r="16" fill="#FBE7DE"/>
+      <path d="M91 590h3l2-5 3 10 2-5h4" stroke="#E8825A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="126" y="590" font-size="14" font-weight="500" fill="#3B362E">清醒活跃 · 持续发声，起伏较大</text>
+      <text x="126" y="608" font-size="12" fill="#8C8578">15:30 – 15:42 · 持续 12 分钟</text>
+      <rect x="36" y="622" width="318" height="1" fill="#F2EDE2"/>
+
+      <!-- 行 8 -->
+      <text x="36" y="654" font-size="13" fill="#B3AB9D">14:40</text>
+      <circle cx="98" cy="652" r="16" fill="#E9F0E1"/>
+      <path d="M103 654.5a6 6 0 1 1-7.5-7.5 4.8 4.8 0 0 0 7.5 7.5z" stroke="#55823F" stroke-width="1.6" fill="none"/>
+      <text x="126" y="652" font-size="14" font-weight="500" fill="#3B362E">开始安睡 · 音量回落至底噪区间</text>
+      <text x="126" y="670" font-size="12" fill="#8C8578">14:40 – 15:30 · 持续 50 分钟</text>
+      <rect x="36" y="684" width="318" height="1" fill="#F2EDE2"/>
+
+      <!-- 行 9 -->
+      <text x="36" y="716" font-size="13" fill="#B3AB9D">14:35</text>
+      <circle cx="98" cy="714" r="16" fill="#EDE6D8"/>
+      <path d="M92 718l12-8M93 712a8 8 0 0 1 10 0" stroke="#8C8578" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+      <text x="126" y="714" font-size="14" font-weight="500" fill="#3B362E">设备离线 · 连接中断</text>
+      <text x="126" y="732" font-size="12" fill="#8C8578">14:35 – 14:37 · 持续 2 分钟</text>
+
+      <!-- 底部加载提示 -->
+      <rect x="36" y="760" width="318" height="36" rx="10" fill="#FAF8F3"/>
+      <text x="195" y="782" font-size="12" fill="#8C8578" text-anchor="middle">上滑加载更多（已显示 40 / 1,627）</text>
+    </svg>
+  </div>
+
+  <!-- 屏 4：按「哭闹」+「仅看有效事件」筛选态 -->
+  <div class="shot">
+    <div class="lab">04 · 二级页：按「哭闹 + 有效事件」筛选态<small>一键屏蔽上千条翻身/短抖动，秒定位真正需要回看的哭闹时段</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="42" font-size="14" font-weight="600" fill="#3B362E">17:02</text>
+
+      <path d="M32 68l-6 6 6 6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="50" y="80" font-size="17" font-weight="700" fill="#3B362E">12月28日 · 事件记录</text>
+      <rect x="278" y="62" width="92" height="24" rx="12" fill="#E9F0E1"/>
+      <text x="324" y="78" font-size="11.5" font-weight="600" fill="#55823F" text-anchor="middle">筛选 18 条</text>
+
+      <!-- 胶囊：哭闹选中 -->
+      <rect x="20" y="100" width="88" height="32" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="64" y="121" font-size="12.5" fill="#8C8578" text-anchor="middle">全部 1627</text>
+
+      <rect x="116" y="100" width="76" height="32" rx="16" fill="#7BA05B"/>
+      <text x="154" y="121" font-size="12.5" font-weight="600" fill="#FFFFFF" text-anchor="middle">哭闹 442</text>
+
+      <rect x="200" y="100" width="76" height="32" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="238" y="121" font-size="12.5" fill="#8C8578" text-anchor="middle">安睡 128</text>
+
+      <rect x="284" y="100" width="76" height="32" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="322" y="121" font-size="12.5" fill="#8C8578" text-anchor="middle">清醒 310</text>
+
+      <!-- 有效事件已开启 -->
+      <rect x="20" y="144" width="168" height="28" rx="14" fill="#E9F0E1" stroke="#7BA05B"/>
+      <circle cx="35" cy="158" r="6" fill="#7BA05B"/>
+      <path d="M32.2 158l2 2 3.6-3.8" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="48" y="162" font-size="11.5" font-weight="600" fill="#55823F">仅看有效事件（≥1分钟）</text>
+      <text x="370" y="162" font-size="12" fill="#8C8578" text-anchor="end">时间倒序 ↕</text>
+
+      <rect x="20" y="184" width="350" height="632" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+
+      <!-- 哭闹明细行 -->
+      <text x="36" y="220" font-size="13" fill="#B3AB9D">17:02</text>
+      <circle cx="98" cy="218" r="16" fill="#F8E3DE"/>
+      <path d="M98 211c0 0-5 5.2-5 8.5a5 5 0 0 0 10 0c0-3.3-5-8.5-5-8.5z" stroke="#D96A5B" stroke-width="1.6" fill="none"/>
+      <text x="126" y="218" font-size="14" font-weight="500" fill="#3B362E">开始哭闹 · 哭声特征匹配</text>
+      <text x="126" y="236" font-size="12" fill="#8C8578">17:02 – 17:03 · 持续 1 分钟</text>
+      <rect x="36" y="250" width="318" height="1" fill="#F2EDE2"/>
+
+      <text x="36" y="282" font-size="13" fill="#B3AB9D">16:08</text>
+      <circle cx="98" cy="280" r="16" fill="#F8E3DE"/>
+      <path d="M98 273c0 0-5 5.2-5 8.5a5 5 0 0 0 10 0c0-3.3-5-8.5-5-8.5z" stroke="#D96A5B" stroke-width="1.6" fill="none"/>
+      <text x="126" y="280" font-size="14" font-weight="500" fill="#3B362E">开始哭闹 · 哭声特征匹配</text>
+      <text x="126" y="298" font-size="12" fill="#8C8578">16:08 – 16:10 · 持续 2 分钟</text>
+      <rect x="36" y="312" width="318" height="1" fill="#F2EDE2"/>
+
+      <text x="36" y="344" font-size="13" fill="#B3AB9D">15:14</text>
+      <circle cx="98" cy="342" r="16" fill="#F8E3DE"/>
+      <path d="M98 335c0 0-5 5.2-5 8.5a5 5 0 0 0 10 0c0-3.3-5-8.5-5-8.5z" stroke="#D96A5B" stroke-width="1.6" fill="none"/>
+      <text x="126" y="342" font-size="14" font-weight="500" fill="#3B362E">开始哭闹 · 哭声特征匹配</text>
+      <text x="126" y="360" font-size="12" fill="#8C8578">15:14 – 15:17 · 持续 3 分钟</text>
+      <rect x="36" y="374" width="318" height="1" fill="#F2EDE2"/>
+
+      <text x="36" y="406" font-size="13" fill="#B3AB9D">13:48</text>
+      <circle cx="98" cy="404" r="16" fill="#F8E3DE"/>
+      <path d="M98 397c0 0-5 5.2-5 8.5a5 5 0 0 0 10 0c0-3.3-5-8.5-5-8.5z" stroke="#D96A5B" stroke-width="1.6" fill="none"/>
+      <text x="126" y="404" font-size="14" font-weight="500" fill="#3B362E">开始哭闹 · 哭声特征匹配</text>
+      <text x="126" y="422" font-size="12" fill="#8C8578">13:48 – 13:50 · 持续 2 分钟</text>
+      <rect x="36" y="436" width="318" height="1" fill="#F2EDE2"/>
+
+      <text x="36" y="468" font-size="13" fill="#B3AB9D">11:22</text>
+      <circle cx="98" cy="466" r="16" fill="#F8E3DE"/>
+      <path d="M98 459c0 0-5 5.2-5 8.5a5 5 0 0 0 10 0c0-3.3-5-8.5-5-8.5z" stroke="#D96A5B" stroke-width="1.6" fill="none"/>
+      <text x="126" y="466" font-size="14" font-weight="500" fill="#3B362E">开始哭闹 · 哭声特征匹配</text>
+      <text x="126" y="484" font-size="12" fill="#8C8578">11:22 – 11:24 · 持续 2 分钟</text>
+      <rect x="36" y="498" width="318" height="1" fill="#F2EDE2"/>
+
+      <text x="195" y="544" font-size="11.5" fill="#B3AB9D" text-anchor="middle">— 已展示全部 18 条符合条件的记录 —</text>
+    </svg>
+  </div>
+
+  <!-- 屏 5：筛选空态 -->
+  <div class="shot">
+    <div class="lab">05 · 二级页：分类空态（0 条记录）<small>某分类下当天无记录时给出清晰空态与一键重置筛选按钮</small></div>
+    <svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" font-family="PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Microsoft YaHei, sans-serif">
+      <rect width="390" height="844" fill="#F4EDE1"/>
+      <text x="24" y="42" font-size="14" font-weight="600" fill="#3B362E">17:02</text>
+
+      <path d="M32 68l-6 6 6 6" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="50" y="80" font-size="17" font-weight="700" fill="#3B362E">12月28日 · 事件记录</text>
+      <rect x="294" y="62" width="76" height="24" rx="12" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="332" y="78" font-size="11.5" fill="#8C8578" text-anchor="middle">0 条</text>
+
+      <rect x="20" y="100" width="72" height="32" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="56" y="121" font-size="12.5" fill="#8C8578" text-anchor="middle">安睡 128</text>
+      <rect x="100" y="100" width="76" height="32" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="138" y="121" font-size="12.5" fill="#8C8578" text-anchor="middle">清醒 310</text>
+      <rect x="184" y="100" width="88" height="32" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <text x="228" y="121" font-size="12.5" fill="#8C8578" text-anchor="middle">有动静 745</text>
+      <rect x="280" y="100" width="70" height="32" rx="16" fill="#7BA05B"/>
+      <text x="315" y="121" font-size="12.5" font-weight="600" fill="#FFFFFF" text-anchor="middle">离线 0</text>
+
+      <rect x="20" y="144" width="168" height="28" rx="14" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <circle cx="35" cy="158" r="5" fill="none" stroke="#B3AB9D" stroke-width="1.5"/>
+      <text x="48" y="162" font-size="11.5" fill="#8C8578">仅看有效事件（≥1分钟）</text>
+      <text x="370" y="162" font-size="12" fill="#8C8578" text-anchor="end">时间倒序 ↕</text>
+
+      <rect x="20" y="184" width="350" height="632" rx="16" fill="#FFFFFF" stroke="#EBE3D4"/>
+      <!-- 空态居中 -->
+      <circle cx="195" cy="426" r="24" stroke="#D5CFC2" stroke-width="2" fill="none"/>
+      <path d="M195 415v12l8 5" stroke="#D5CFC2" stroke-width="2" stroke-linecap="round" fill="none"/>
+      <text x="195" y="478" font-size="14" font-weight="500" fill="#8C8578" text-anchor="middle">「离线」分类当天暂无记录</text>
+      <text x="195" y="500" font-size="12" fill="#B3AB9D" text-anchor="middle">设备全天连接稳定，未发生断连</text>
+      <rect x="135" y="524" width="120" height="36" rx="18" fill="#FFFFFF" stroke="#E5DECF"/>
+      <text x="195" y="546" font-size="13" font-weight="500" fill="#55823F" text-anchor="middle">查看全部记录</text>
+    </svg>
+  </div>
+
+</div>
+
+<!-- ==================== 设计与工程落地规范 ==================== -->
+<div class="spec">
+  <h2>三、UCSS 与 Vapor 工程落地规范</h2>
+  <p class="sub">完全满足 <code>babyMonitor-x</code> 静态守卫（<code>check:ucss</code>）与蒸汽模式性能红线。</p>
+  <div class="grid">
+    <div class="card">
+      <h3>主 Tab 轻量化硬指标</h3>
+      <table>
+        <tr><td>预览上限</td><td><code>PREVIEW_LIMIT = 30</code>（可配 50），取消主 Tab 无限 <code>scrolltolower</code></td></tr>
+        <tr><td>状态数据</td><td>仅挂轻预览切片（<code>shallowRef</code>），全量存入 <code>utils/historyCache.ts</code></td></tr>
+        <tr><td>行内零子组件</td><td>移除行内 <code>&lt;AppIcon&gt;</code> 与动态 <code>:style</code>，直出字形 <code>&lt;text&gt;</code> + 静态类</td></tr>
+        <tr><td>切 Tab 帧耗</td><td>实测 <code>Slow UI thread = 0</code>、<code>P95 ≤ 15ms</code>，零 1.x 秒白屏</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h3>二级页路由与缓存</h3>
+      <table>
+        <tr><td>页面路径</td><td><code>pages/history-detail/index.uvue</code>（手工注册 <code>pages.json</code>）</td></tr>
+        <tr><td>入参</td><td><code>?dayKey=&lt;当日零点ms&gt;</code>，缺省回落今天</td></tr>
+        <tr><td>首屏 0ms</td><td>优先命中 <code>historyCache</code> 内存缓存；未命中兜底 <code>fetchHistoryRange()</code></td></tr>
+        <tr><td>退出释放</td><td><code>onUnload</code> 清空局部数组引用，原生页面栈销毁不占主壳内存</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h3>视觉与排版细节</h3>
+      <table>
+        <tr><td>基准画布</td><td>390px 逻辑宽，全量 <code>px</code> / <code>%</code>，零 <code>rpx</code>、零 <code>gap</code></td></tr>
+        <tr><td>安全区</td><td>顶栏 <code>calc(var(--status-bar-height) + 8px)</code>；底栏 <code>env(safe-area-inset-bottom)</code></td></tr>
+        <tr><td>零新增图标</td><td>复用 <code>baby-monitor.ttf</code> 现有 38 枚字形</td></tr>
+        <tr><td>二级页行副标</td><td>展示精确起止时段（如 <code>16:40 – 17:02 · 持续 22 分钟</code>）</td></tr>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+const STATE_META = {
+  cry:     { label:'哭闹', bg:'#F8E3DE', color:'#D96A5B', title:'开始哭闹 · 哭声特征匹配', svg:'<path d="M8 2.5C8 2.5 3.5 7 3.5 10a4.5 4.5 0 0 0 9 0c0-3-4.5-7.5-4.5-7.5z" stroke="#D96A5B" stroke-width="1.5" fill="none"/>' },
+  sleep:   { label:'安睡', bg:'#E9F0E1', color:'#55823F', title:'开始安睡 · 音量回落至底噪区间', svg:'<path d="M12.5 10.2a5.2 5.2 0 1 1-6.5-6.5 4.2 4.2 0 0 0 6.5 6.5z" stroke="#55823F" stroke-width="1.5" fill="none"/>' },
+  awake:   { label:'清醒', bg:'#F7EBD4', color:'#D99A3D', title:'开始清醒 · 有咿呀声活动', svg:'<path d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4z" stroke="#D99A3D" stroke-width="1.4" fill="none"/><circle cx="8" cy="8" r="1.8" fill="#D99A3D"/>' },
+  noise:   { label:'有动静', bg:'#EDE6D8', color:'#8C8578', title:'有动静 · 翻身声检测', svg:'<path d="M2 8h2.5l1.6-4.2 2.4 8.4 1.6-4.2H14" stroke="#8C8578" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>' },
+  offline: { label:'离线', bg:'#EDE6D8', color:'#8C8578', title:'设备离线 · 连接中断', svg:'<path d="M2.5 12l11-8M4 6.5a6.5 6.5 0 0 1 8 0" stroke="#8C8578" stroke-width="1.4" stroke-linecap="round" fill="none"/>' },
+};
+
+function makeHeavyRows() {
+  const sample = [
+    { t:'17:02', range:'17:02 – 17:03', durMin:1, type:'cry', dur:'持续 1 分钟' },
+    { t:'16:40', range:'16:40 – 17:02', durMin:22, type:'sleep', dur:'持续 22 分钟' },
+    { t:'16:36', range:'16:36 – 16:40', durMin:4, type:'awake', dur:'持续 4 分钟' },
+    { t:'16:35', range:'16:35', durMin:0, type:'noise', dur:'短暂出现' },
+    { t:'16:12', range:'16:12 – 16:35', durMin:23, type:'sleep', dur:'持续 23 分钟' },
+    { t:'16:08', range:'16:08 – 16:10', durMin:2, type:'cry', dur:'持续 2 分钟' },
+    { t:'16:05', range:'16:05', durMin:0, type:'noise', dur:'短暂出现' },
+    { t:'15:30', range:'15:30 – 16:05', durMin:35, type:'sleep', dur:'持续 35 分钟' },
+    { t:'15:26', range:'15:26 – 15:28', durMin:2, type:'cry', dur:'持续 2 分钟' },
+    { t:'15:21', range:'15:21 – 15:26', durMin:5, type:'awake', dur:'持续 5 分钟' },
+    { t:'15:18', range:'15:18', durMin:0, type:'noise', dur:'短暂出现' },
+    { t:'14:40', range:'14:40 – 15:18', durMin:38, type:'sleep', dur:'持续 38 分钟' },
+    { t:'14:35', range:'14:35 – 14:37', durMin:2, type:'offline', dur:'持续 2 分钟' },
+  ];
+  const out = [];
+  for (let i = 0; i < 60; i++) {
+    const base = sample[i % sample.length];
+    out.push({ ...base, id: i });
+  }
+  return out;
+}
+
+const HEAVY_ROWS = makeHeavyRows();
+const LIGHT_ROWS = HEAVY_ROWS.slice(0, 18);
+
+let state = {
+  view: 'tab',
+  dataset: 'heavy',
+  limit: 30,
+  filter: 'all',
+  onlyValid: false,
+  asc: false,
+};
+
+function setView(v) { state.view = v; render(); }
+function setDataset(d) { state.dataset = d; state.filter = 'all'; render(); }
+function setLimit(n) { state.limit = n; render(); }
+function setFilter(f) { state.filter = f; render(); }
+function toggleValid() { state.onlyValid = !state.onlyValid; render(); }
+function toggleSort() { state.asc = !state.asc; render(); }
+
+function syncBtns() {
+  document.getElementById('btnViewTab').className = 'cbtn' + (state.view === 'tab' ? ' on' : '');
+  document.getElementById('btnViewDetail').className = 'cbtn' + (state.view === 'detail' ? ' on' : '');
+  document.getElementById('btnDataHeavy').className = 'cbtn' + (state.dataset === 'heavy' ? ' on' : '');
+  document.getElementById('btnDataLight').className = 'cbtn' + (state.dataset === 'light' ? ' on' : '');
+  document.getElementById('btnLim30').className = 'cbtn' + (state.limit === 30 ? ' on' : '');
+  document.getElementById('btnLim50').className = 'cbtn' + (state.limit === 50 ? ' on' : '');
+}
+
+function rowHtml(r, detailed) {
+  const m = STATE_META[r.type];
+  const sub = detailed ? (r.durMin > 0 ? `${r.range} · ${r.dur}` : `${r.t} · 短暂出现`) : r.dur;
+  return `<div class="p-row">
+    <div class="p-time">${r.t}</div>
+    <div class="p-chip" style="background:${m.bg}"><svg width="16" height="16" viewBox="0 0 16 16">${m.svg}</svg></div>
+    <div class="p-rtxt"><div class="p-rt">${m.title}</div><div class="p-rs">${sub}</div></div>
+  </div>`;
+}
+
+function render() {
+  syncBtns();
+  const isHeavy = state.dataset === 'heavy';
+  const totalCount = isHeavy ? 1627 : 18;
+  const cryCount = isHeavy ? 442 : 3;
+  const sleepTxt = isHeavy ? '3h 52m' : '2h 18m';
+  const rows = isHeavy ? HEAVY_ROWS : LIGHT_ROWS;
+  const el = document.getElementById('protoPhone');
+
+  if (state.view === 'tab') {
+    const capped = rows.slice(0, Math.min(rows.length, state.limit));
+    const overflow = totalCount > state.limit;
+    el.innerHTML = `
+      <div class="p-bar"><span>17:02</span><span>5G · 100%</span></div>
+      <div class="p-title-big">历史</div>
+      <div class="p-body">
+        <div class="p-card p-date">
+          <span style="color:var(--ink);font-size:16px">‹</span>
+          <div style="text-align:center"><div style="font-size:16px;font-weight:600">12月28日</div><div style="font-size:12px;color:var(--ink2);margin-top:2px">今天 · 周一</div></div>
+          <span style="color:var(--ink3);font-size:16px;opacity:.4">›</span>
+        </div>
+        <div class="p-card p-sum">
+          <div class="p-sum-col"><div class="p-sum-val">${totalCount}</div><div class="p-sum-lab">事件总数</div></div>
+          <div class="p-sum-div"></div>
+          <div class="p-sum-col"><div class="p-sum-val" style="color:var(--red)">${cryCount}</div><div class="p-sum-lab">哭闹提醒</div></div>
+          <div class="p-sum-div"></div>
+          <div class="p-sum-col"><div class="p-sum-val" style="color:var(--gink)">${sleepTxt}</div><div class="p-sum-lab">累计安睡</div></div>
+        </div>
+        <div class="p-card p-tl">
+          <div class="p-tl-hd">
+            <div style="display:flex;align-items:center;gap:6px">
+              <span style="font-size:15.5px;font-weight:600">最近事件</span>
+              ${overflow ? `<span style="font-size:10.5px;color:var(--ink2);background:var(--bg);padding:2px 8px;border-radius:999px">前 ${state.limit} 条</span>` : ''}
+            </div>
+            ${overflow
+              ? `<span class="p-link" onclick="setView('detail')">查看全部 ›</span>`
+              : `<span style="font-size:12.5px;color:var(--ink2)">共 ${totalCount} 条 · 倒序</span>`}
+          </div>
+          <div class="p-scroll">
+            ${capped.map(r => rowHtml(r, false)).join('')}
+            ${overflow ? `
+              <div class="p-more-banner" onclick="setView('detail')">
+                <div>
+                  <div style="font-size:13px;font-weight:600;color:var(--gink)">查看当天全部 ${totalCount.toLocaleString()} 条记录</div>
+                  <div style="font-size:11px;color:var(--ink2);margin-top:2px">主列表仅展示前 ${state.limit} 条 · 点此进入详情筛选</div>
+                </div>
+                <span style="color:var(--gink);font-weight:700;font-size:16px">›</span>
+              </div>` : ''}
+          </div>
+          <div class="p-foot">事件记录保留 7 天 · 更早记录见统计页</div>
+        </div>
+      </div>
+      <div class="p-tabbar">
+        <div class="p-tab"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/></svg><span>首页</span></div>
+        <div class="p-tab active"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>历史</span></div>
+        <div class="p-tab"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="20" x2="6" y2="13"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="9"/></svg><span>统计</span></div>
+        <div class="p-tab"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></div>
+      </div>`;
+  } else {
+    let list = rows.slice();
+    if (state.filter !== 'all') list = list.filter(r => r.type === state.filter);
+    if (state.onlyValid) list = list.filter(r => r.durMin >= 1 && r.type !== 'noise');
+    if (state.asc) list.reverse();
+    const counts = {
+      all: totalCount,
+      cry: cryCount,
+      sleep: isHeavy ? 128 : 5,
+      awake: isHeavy ? 310 : 4,
+      noise: isHeavy ? 745 : 6,
+      offline: isHeavy ? 2 : 0,
+    };
+    const tabs = [
+      ['all', `全部 ${counts.all}`],
+      ['cry', `哭闹 ${counts.cry}`],
+      ['sleep', `安睡 ${counts.sleep}`],
+      ['awake', `清醒 ${counts.awake}`],
+      ['noise', `有动静 ${counts.noise}`],
+      ['offline', `离线 ${counts.offline}`],
+    ];
+    el.innerHTML = `
+      <div class="p-bar"><span>17:02</span><span>5G · 100%</span></div>
+      <div class="p-nav">
+        <div class="p-nav-back" onclick="setView('tab')" title="返回历史 Tab">
+          <svg width="18" height="18" viewBox="0 0 18 18"><path d="M11 4L6 9l5 5" stroke="#3B362E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+        </div>
+        <div class="p-nav-title">12月28日 · 事件记录</div>
+        <div class="p-nav-badge">${state.filter === 'all' && !state.onlyValid ? `共 ${totalCount} 条` : `筛选 ${list.length} 条`}</div>
+      </div>
+      <div class="p-filters">
+        ${tabs.map(([k, txt]) => `<div class="p-fchip${state.filter === k ? ' on' : ''}" onclick="setFilter('${k}')">${txt}</div>`).join('')}
+      </div>
+      <div class="p-subbar">
+        <div class="p-toggle${state.onlyValid ? ' on' : ''}" onclick="toggleValid()">
+          <span>${state.onlyValid ? '✓' : '○'}</span>
+          <span>仅看有效事件（≥1分钟）</span>
+        </div>
+        <div class="p-sort" onclick="toggleSort()">${state.asc ? '时间正序 ↕' : '时间倒序 ↕'}</div>
+      </div>
+      <div class="p-body" style="padding-bottom:20px">
+        <div class="p-card p-tl">
+          ${list.length > 0 ? `
+            <div class="p-scroll" style="padding-top:6px">
+              ${list.map(r => rowHtml(r, true)).join('')}
+              <div style="text-align:center;font-size:11.5px;color:var(--ink3);padding:12px 0 14px">
+                ${isHeavy && state.filter === 'all' && !state.onlyValid ? '上滑加载更多（已显示 40 / 1,627）' : `— 已显示全部 ${list.length} 条记录 —`}
+              </div>
+            </div>` : `
+            <div class="p-empty">
+              <div style="font-size:28px;opacity:.45">○</div>
+              <div>当前筛选条件下暂无记录</div>
+              <button class="cbtn" onclick="setFilter('all');if(state.onlyValid)toggleValid();">重置筛选</button>
+            </div>`}
+        </div>
+      </div>`;
+  }
+}
+
+render();
+</script>
+</body>
+</html>

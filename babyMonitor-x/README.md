@@ -83,7 +83,7 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 - lint 方案：`@uni-helper/eslint-config` 当前不解析 `.uvue`，本工程暂不接 ESLint；以 HBuilderX 编译 + `tsc --noEmit`（纯 TS 层）+ 单测作为守卫，Phase 3 样式底座落地后再评估
 - UTS 类型壳：已迁入 `types/*.d.ts`（uts-keepalive / uts-wavrec / uts-hms-push / bin-bluetooth；顶层不加 `export`，保持 `declare module` 环境声明），与 `uni_modules` 源码同步维护
 - UTS 本地编译 classpath：`libVapor` 不含 okhttp/okio 与 HMS 依赖，本地自查前把**与云基座同版本**的 jar/aar 放进 `.uts-compile-libs/<pluginId>/`（已 gitignore，勿提交）。uni-app x 基座内置依赖（HBuilderX 4.23+）：`com.squareup.okhttp3:okhttp:3.12.12` + `okio:1.15.0`（Java 版，`response.code()` 是方法，不是 Kotlin 属性）；HMS 三个 aar：push/base/opendevice
-- 单测基线：已覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`family.ts` 解析与脱敏、`storage` 空键归一、`server.ts` 环境变量缺省、`firmwarePush.ts` 协议状态机、`convert-rpx`/`check-ucss`/图标资产校验，以及 `appModal`/`appSheet`/`mainTab` 控制器与 `easycom` 公共组件结构校验（42 条）
+- 单测基线：已覆盖 `babyEvents`、`monitorSettings`、`wifi.ts#parseWifiQr`、`family.ts` 解析与脱敏、`storage` 空键归一、`server.ts` 环境变量缺省、`firmwarePush.ts` 协议状态机、`convert-rpx`/`check-ucss`/图标资产校验、`qrcode.ts` 矩阵与 PNG 编码，以及 `appModal`/`appSheet`/`mainTab` 控制器与 `easycom` 公共组件结构校验（44 条）
 
 ---
 
@@ -193,9 +193,9 @@ node scripts/check-uts.mjs [pluginId]  # UTS 插件本地编译自查（需本�
 - [x] `pages/family-join-success/index.uvue`（2026-12-21 已迁移并登记 `pages.json`）
 - [x] `pages/family-share/index.uvue`（2026-12-21 已迁移：零依赖纯 TS ISO/IEC 18004 二维码编码与 1-bit PNG Data URI 渲染 `utils/qrcode.ts` 替代 `uqrcodejs` + 旧版 Canvas，v1–v10 与 `uqrcodejs` 位级 0 差异；相册保存改用 PNG 落盘 + `uni.saveImageToPhotosAlbum` 降级兜底，华为真机已实测二维码直显与倒计时/刷新零报错）
 - [x] `pages/background-guard/index.uvue`、`pages/device-detail/index.uvue`（2026-12-21 已迁移并登记 `pages.json`，华为真机实测两页布局、`AppSwitch`、原生壳 WS 实时连接「在线」状态与页面返回均零报错通过）
-- [ ] `pages/firmware/index.uvue`（真机必测 **LAN 直推 OTA** 完整下载→分片刷写→校验翻槽流程）
-- [ ] `pages/pairing/index.uvue`（自写加载行替换全仓唯一的 `<uni-load-more>`，彻底移除 `@dcloudio/uni-ui`；真机实测 BLE + Wi-Fi 扫码完整配网）
-- [ ] `pages/ble-test/index.uvue`、`pages/collect/index.uvue`（日志区可升级为 `<list-view>`，真机实测 `uts-wavrec` 长录不丢样）
+- [x] `pages/firmware/index.uvue`（2026-12-24 已迁移并登记 `pages.json`：完整 7 态固件管理 + 局域网直推 OTA 与公网回退 + 升级确认弹框；待接手机与 ESP32 后在 Phase 6 实测 LAN 直推完整刷写翻槽）
+- [x] `pages/pairing/index.uvue`（2026-12-24 已迁移并登记 `pages.json`：完整 8 态蓝牙配网机 + 自写加载行替换 `<uni-load-more>` 彻底移除 `@dcloudio/uni-ui` + 雷达三帧 PNG 动画 + 扫码填 Wi-Fi；待接手机与 ESP32 后在 Phase 6 实测真机配网）
+- [x] `pages/ble-test/index.uvue`、`pages/collect/index.uvue`（2026-12-24 已迁移并登记 `pages.json`：日志区升级为原生 `<list-view>` + `<list-item>`，采集页优先走 `uts-wavrec` 原生直录并保留 JS socket 内存累积回退，移除已退役的 `wavStream.ts`；待接手机与 ESP32 后在 Phase 6 实测 `uts-wavrec` 长录不丢样）
 
 ### Phase 6：全量回归、覆盖升级与多端探索（3～4 晚）
 

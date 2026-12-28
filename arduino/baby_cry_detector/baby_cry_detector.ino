@@ -30,10 +30,11 @@
 #include <Arduino.h>
 #include <WiFi.h>
 
-// loopTask 默认栈 8KB: loop 里跑 run_classifier + HTTP/WS 收发, 实测 8KB 会
-// "Stack canary watchpoint triggered" 崩溃 (audio_app 前科), 必须 16KB 且在
-// setup()/loop() 之前定义
-#define LOOP_TASK_STACK_SIZE 16384
+// loopTask 默认栈 8KB (sdkconfig CONFIG_ARDUINO_LOOP_STACK_SIZE): loop 里跑
+// run_classifier + TLS/WS 收发, 实测 8KB 会栈溢出并踩坏堆 (先表现为 RMT
+// 互斥量/堆尾 canary 损坏断言), 必须 16KB。arduino-esp32 3.x 只认
+// SET_LOOP_TASK_STACK_SIZE 宏重写弱符号, 自定义宏不会被框架读取。
+SET_LOOP_TASK_STACK_SIZE(16384);
 
 #include "config.h"
 #include <esp_heap_caps.h>   // heap_caps_get_largest_free_block (自愈守卫判据)
@@ -99,9 +100,9 @@ static void factoryResetNow() {
   nvs_flash_erase();
   nvs_flash_init();
   while (digitalRead(BOOT_BTN_PIN) == LOW) {
-    neopixelWrite(RGB_BUILTIN, 64, 0, 0);
+    led_set(64, 0, 0);
     delay(120);
-    neopixelWrite(RGB_BUILTIN, 0, 0, 0);
+    led_set(0, 0, 0);
     delay(120);
     esp_task_wdt_reset();   // 等松手可能远超 TWDT 窗口, 喂狗防误复位
   }
@@ -230,9 +231,9 @@ static void bootButtonLoop() {
   if (!s_btnHint3s && held >= BOOT_HOLD_WINDOW_MS) {
     s_btnHint3s = true;                // 黄灯快闪: 已到窗口阈值 ——
     for (int i = 0; i < 3; i++) {      // 松手 = 开配网窗口, 继续按住到 10s = 恢复出厂
-      neopixelWrite(RGB_BUILTIN, 48, 32, 0);
+      led_set(48, 32, 0);
       delay(120);
-      neopixelWrite(RGB_BUILTIN, 0, 0, 0);
+      led_set(0, 0, 0);
       delay(120);
     }
   }

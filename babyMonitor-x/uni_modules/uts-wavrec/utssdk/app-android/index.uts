@@ -149,7 +149,7 @@ function wavHeaderBytes(dataLen: number): ByteArray {
   // "WAVE"
   buf[8] = 0x57.toByte(); buf[9] = 0x41.toByte(); buf[10] = 0x56.toByte(); buf[11] = 0x45.toByte();
   // "fmt "
-  buf[12] = 0x66.toByte(); buf[13] = 0x6D.toByte(); buf[14] = 0x6C.toByte(); buf[15] = 0x20.toByte();
+  buf[12] = 0x66.toByte(); buf[13] = 0x6D.toByte(); buf[14] = 0x74.toByte(); buf[15] = 0x20.toByte();
   putU32(buf, 16, 16);
   putU16(buf, 20, 1); // PCM
   putU16(buf, 22, 1); // mono
@@ -186,16 +186,25 @@ function openRecording(ctx: Context, name: string): boolean {
   const dir = new File(root.getAbsolutePath() + '/BabyCry');
   dir.mkdirs();
   filePath = dir.getAbsolutePath() + '/' + name;
+  let opened: RandomAccessFile | null = null;
   try {
     // 捕获局部 val: 全局可空 raf 跨线程不可智能转换 (Kotlin 空安全)
     const f = new RandomAccessFile(filePath, 'rwd');
+    opened = f;
     let zero = 0;
+    f.setLength(zero.toLong()); // 覆盖同名旧文件时截断，避免残留旧尾字节导致 size-mismatch
     f.seek(zero.toLong());
     f.write(wavHeaderBytes(0)); // 占位头, done 后回补真实长度
     raf = f;
   }
   catch (e) {
     console.log('[wavrec] 建文件失败:', e);
+    try {
+      opened?.close();
+    }
+    catch (closeErr) {
+      console.log('[wavrec] 关闭失败文件异常:', closeErr);
+    }
     raf = null;
     return false;
   }
@@ -288,12 +297,21 @@ function finishWith(okArg: boolean, reasonArg: string, lost: boolean) {
   let reason = reasonArg;
   try {
     const r = raf;
-    if (r != null && winFillBytes > 0 && !failed.get()) {
-      flushWindow(r); // 尾窗 (不足 1s 按实际长度 AGC)
+    if (r != null && !failed.get()) {
+      if (winFillBytes > 0) {
+        flushWindow(r); // 尾窗 (不足 1s 按实际长度 AGC)
+      }
+      // 回补真实 WAV 头（openRecording 只写了 dataLen=0 的占位头）
+      if (!failed.get()) {
+        let zero = 0;
+        const dataBytes = totalSamples.get().toInt() * 2;
+        r.seek(zero.toLong());
+        r.write(wavHeaderBytes(dataBytes));
+      }
     }
   }
   catch (e) {
-    console.log('[wavrec] 尾窗冲刷异常:', e);
+    console.log('[wavrec] 尾窗冲刷/回补头异常:', e);
     failed.set(true);
   }
   try {

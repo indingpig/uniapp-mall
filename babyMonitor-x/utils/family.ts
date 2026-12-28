@@ -1,7 +1,7 @@
 import { ref } from 'vue';
 import { CACHE_KEY } from '@/constants/cache';
 import { isValidServerUrl } from '@/utils/server';
-import { hasLocalPairing, storage } from '@/utils/storage';
+import { hasLocalPairing, readStorageObject, storage } from '@/utils/storage';
 import { joinURL } from '@/utils/tools';
 
 /* ------------------------------------------------------------------ */
@@ -42,7 +42,14 @@ export function useFamilyRole() {
 }
 
 export function getFamilyOwner(): FamilyOwnerInfo | null {
-  return storage.get<FamilyOwnerInfo>(CACHE_KEY.FAMILY_OWNER);
+  const raw = readStorageObject(CACHE_KEY.FAMILY_OWNER);
+  if (!raw || typeof raw.token !== 'string' || raw.token.length === 0 || typeof raw.name !== 'string')
+    return null;
+  return {
+    token: raw.token,
+    name: raw.name,
+    phoneMasked: typeof raw.phoneMasked === 'string' ? raw.phoneMasked : undefined,
+  };
 }
 
 export function saveFamilyOwner(owner: FamilyOwnerInfo): void {
@@ -51,7 +58,22 @@ export function saveFamilyOwner(owner: FamilyOwnerInfo): void {
 }
 
 export function getFamilyMember(): FamilyMemberInfo | null {
-  return storage.get<FamilyMemberInfo>(CACHE_KEY.FAMILY_MEMBER);
+  const raw = readStorageObject(CACHE_KEY.FAMILY_MEMBER);
+  if (
+    !raw
+    || typeof raw.token !== 'string'
+    || raw.token.length === 0
+    || typeof raw.id !== 'string'
+    || typeof raw.name !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    token: raw.token,
+    id: raw.id,
+    name: raw.name,
+    joinedAt: typeof raw.joinedAt === 'number' ? raw.joinedAt : 0,
+  };
 }
 
 export function saveFamilyMember(member: FamilyMemberInfo): void {

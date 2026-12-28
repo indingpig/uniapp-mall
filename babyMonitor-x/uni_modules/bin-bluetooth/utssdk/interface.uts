@@ -109,6 +109,7 @@ export type BleScanOptions = {
  * 扫描器接口
  */
 export interface IScanner {
+  /** @UTSJS.keepAlive */
   startScan(options : BleScanOptions) : void
   stopScan() : void
 }
@@ -127,11 +128,11 @@ export interface IPeripheral {
   getState() : BleConnectionState
   /* 监听连接状态变化 */
   onStateChange(cb : (state : BleConnectionState) => void) : void
-  /* 发现服务与特征。每发现一个特征回调一次 onCharacteristic(serviceUuid, uuid, properties)，
-     全部发现完成后 Promise resolve()。
-     采用“回调逐条 + 基础类型参数”而非“Promise 返回对象数组”，是因为 iOS(Swift) 端自定义对象/
-     UTSJSONObject 放进数组经 Promise 返回时字段值会丢失(数组长度保留但字段全 undefined)，
-     而基础类型经回调可靠透传（与扫描的 onAdvertisement 同理）。 */
+  /**
+   * 发现服务与特征。每发现一个特征回调一次 onCharacteristic(serviceUuid, uuid, properties)，
+   * 全部发现完成后 Promise resolve()。
+   * @UTSJS.keepAlive
+   */
   discoverServices(onCharacteristic : (serviceUuid : string, uuid : string, properties : number) => void) : Promise<void>
   /* 读取特征值，以十六进制字符串（小写、无分隔符）返回。
      采用 hex 字符串而非 ArrayBuffer，是因为 uni-app(非 x) 的 UTS↔JS 桥接无法透传 ArrayBuffer
@@ -144,8 +145,10 @@ export interface IPeripheral {
        "Integer cannot be cast to JSONObject" 崩溃，故 wtype 统一用 number 基础类型；
      - value 用 hex 字符串而非 ArrayBuffer，原因同 read（ArrayBuffer 无法经桥接透传）。 */
   write(target : CharacteristicRef, value : string, wtype : number) : Promise<void>
-  /* 订阅特征通知/指示。通知内容以十六进制字符串（小写、无分隔符）持续回传（原因同 read）。
-     采用 options 回调对象 + void 返回并 keepAlive，而非 Promise，原因见 BleObserveOptions。 */
+  /**
+   * 订阅特征通知/指示。通知内容以十六进制字符串（小写、无分隔符）持续回传。
+   * @UTSJS.keepAlive
+   */
   observe(target : CharacteristicRef, options : BleObserveOptions) : void
   /* 取消订阅 */
   stopObserve(target : CharacteristicRef) : Promise<void>

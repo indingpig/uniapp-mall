@@ -264,10 +264,6 @@ function goCollect() {
   navigateOrHint('/pages/collect/index', '数据采集页将在 Phase 5 迁入');
 }
 
-function openProbe(url: string) {
-  uni.navigateTo({ url });
-}
-
 function onDeviceTap() {
   navigateOrHint('/pages/device-detail/index', '设备详情页将在 Phase 5 迁入');
 }
@@ -551,7 +547,7 @@ onBeforeUnmount(() => {
             <view class="row" @click="onAboutTap">
               <text class="row-title text-main">关于与帮助</text>
               <view class="flex-1" />
-              <text class="row-value text-secondary">v1.2.0</text>
+              <text class="row-value text-secondary">v2.0.0</text>
               <view class="ml-1">
                 <AppIcon name="chevron-right" :size="14" color="muted" />
               </view>
@@ -609,33 +605,6 @@ onBeforeUnmount(() => {
                 </view>
               </view>
             </template>
-            <view class="row-divider" />
-            <view class="row" @click="openProbe('/pages/poc-probe/index')">
-              <text class="row-title text-main">Phase 1 底层探针</text>
-              <view class="flex-1" />
-              <text class="row-value text-secondary">蒸汽模式探针</text>
-              <view class="ml-1">
-                <AppIcon name="chevron-right" :size="14" color="muted" />
-              </view>
-            </view>
-            <view class="row-divider" />
-            <view class="row" @click="openProbe('/pages/phase2-probe/index')">
-              <text class="row-title text-main">Phase 2 原生探针</text>
-              <view class="flex-1" />
-              <text class="row-value text-secondary">BLE / WAV / OTA</text>
-              <view class="ml-1">
-                <AppIcon name="chevron-right" :size="14" color="muted" />
-              </view>
-            </view>
-            <view class="row-divider" />
-            <view class="row" @click="openProbe('/pages/phase3-probe/index')">
-              <text class="row-title text-main">Phase 3 组件验收</text>
-              <view class="flex-1" />
-              <text class="row-value text-secondary">UCSS / TabBar</text>
-              <view class="ml-1">
-                <AppIcon name="chevron-right" :size="14" color="muted" />
-              </view>
-            </view>
           </view>
         </view>
       </view>

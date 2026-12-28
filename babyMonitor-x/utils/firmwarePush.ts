@@ -20,7 +20,7 @@
 
 import type { ApiResponse } from '@/api/type';
 import { CACHE_KEY } from '@/constants/cache';
-import { familyTokenHeader } from '@/utils/family';
+import { familyTokenHeader, toApiBase } from '@/utils/family';
 import { resolveApiBaseUrl } from '@/utils/server';
 
 /** 单片大小：板子单次上限 64KB，取 32KB 兼顾吞吐与单次重试成本 */
@@ -75,6 +75,13 @@ function deviceToken(): string {
   return String(uni.getStorageSync(CACHE_KEY.DEVICE_TOKEN) || '');
 }
 
+/** 统一 REST 基址格式：去首尾空白与尾斜杠，ws(s):// 自动转 http(s):// */
+function normalizeApiBaseUrl(url: string): string {
+  const trimmed = url.trim();
+  const converted = /^wss?:\/\//i.test(trimmed) ? toApiBase(trimmed) : trimmed;
+  return converted.replace(/\/+$/, '');
+}
+
 /**
  * 取设备令牌：本机缓存优先；`force` 为真时忽略缓存强制向服务端重取。
  *
@@ -85,14 +92,25 @@ function deviceToken(): string {
  *
  * `force=true` 用于板子回 401 的场景（服务端轮换过令牌 / 本机缓存是旧值）：
  * 先清缓存再重取，否则会一直拿着失效令牌，而 401 又被当成「旧固件无端点」。
+ *
+ * @param force 忽略本机缓存强制重取
+ * @param baseUrl 可选目标服务器地址（REST 基址或 ws(s) 地址均可）。不传时走
+ *   `resolveApiBaseUrl()`（PAIRED_SERVER_URL || VITE_WS_URL）。指定地址不是当前
+ *   默认服务器时，本机单一缓存键属于另一台服务器——既不读取也不写回，避免把
+ *   旧服务器令牌误当成新服务器令牌返回，或把新服务器令牌污染进默认缓存。
  */
-export async function ensureDeviceToken(force = false): Promise<string> {
-  if (force)
+export async function ensureDeviceToken(force = false, baseUrl?: string): Promise<string> {
+  const defaultBase = normalizeApiBaseUrl(resolveApiBaseUrl());
+  const base = normalizeApiBaseUrl(baseUrl ?? resolveApiBaseUrl());
+  // 仅「未指定 baseUrl」或「指定地址即默认服务器」时允许读写本机缓存
+  const cacheAllowed = baseUrl === undefined || (base.length > 0 && base === defaultBase);
+  if (force && cacheAllowed)
     uni.removeStorageSync(CACHE_KEY.DEVICE_TOKEN);
-  const cached = deviceToken();
-  if (cached)
-    return cached;
-  const base = resolveApiBaseUrl();
+  if (cacheAllowed) {
+    const cached = deviceToken();
+    if (cached)
+      return cached;
+  }
   if (!base)
     return '';
   const fetched = await new Promise<string>((resolve) => {
@@ -109,7 +127,7 @@ export async function ensureDeviceToken(force = false): Promise<string> {
       fail: () => resolve(''),
     });
   });
-  if (fetched)
+  if (fetched && cacheAllowed)
     uni.setStorageSync(CACHE_KEY.DEVICE_TOKEN, fetched); // 下次不再请求
   return fetched;
 }

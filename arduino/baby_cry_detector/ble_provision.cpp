@@ -526,6 +526,8 @@ void bleProvisionLoop() {
     // abortScan 内部 = esp_wifi_scan_stop + scanDelete, 无扫描时调用无害
     wifiConnectAbortScan();
     WiFi.mode(WIFI_STA);
+    // 扫描阶段同样限功率 (STA 启动后 setTxPower 才返回成功)
+    wifiApplyTxPower();
     int16_t started = WiFi.scanNetworks(/* async */ true);
     if (started == WIFI_SCAN_FAILED) {
       if (++s_scanRetries > 20) {                   // 约 3 秒还起不来才认输

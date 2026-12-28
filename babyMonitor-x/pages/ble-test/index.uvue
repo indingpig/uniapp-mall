@@ -1,0 +1,314 @@
+<script setup lang="ts">
+// #ifndef WEB
+import type { Advertisement } from '@/uni_modules/bin-bluetooth';
+// #endif
+import { onBeforeUnmount, ref } from 'vue';
+import { colors } from '@/constants/colors';
+// #ifndef WEB
+import {
+  characteristicOf,
+  createPeripheral,
+  createScanner,
+  openAdapter,
+} from '@/uni_modules/bin-bluetooth';
+// #endif
+import { navigateToMainTab } from '@/utils/mainTab';
+
+/**
+ * BLE 串口调试测试页（开发者工具 / uni-app x 蒸汽模式 UCSS 版）
+ */
+
+const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+const CHAR_TX_UUID = 'beb5483e-36e1-4688-b7f5-000000000001';
+const CHAR_RX_UUID = 'beb5483e-36e1-4688-b7f5-000000000002';
+
+const inputPlaceholderStyle = `color: ${colors.muted}`;
+
+const log = ref<string[]>([]);
+const textInput = ref('');
+const connected = ref(false);
+const deviceName = ref('');
+
+// #ifndef WEB
+let peripheral: ReturnType<typeof createPeripheral> | null = null;
+// #endif
+let svcUuid = '';
+let txUuid = '';
+let rxUuid = '';
+
+function addLog(msg: string) {
+  log.value.push(`[${new Date().toTimeString().slice(0, 8)}] ${msg}`);
+}
+
+function strToHex(str: string): string {
+  let hex = '';
+  for (let i = 0; i < str.length; i++) {
+    hex += str.charCodeAt(i).toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function hexToStr(hex: string): string {
+  let str = '';
+  for (let i = 0; i < hex.length; i += 2) {
+    str += String.fromCharCode(Number.parseInt(hex.substring(i, i + 2), 16));
+  }
+  return str.replace(/\0/g, '');
+}
+
+/* ==================== 扫描连接 ==================== */
+
+async function doScanAndConnect() {
+  log.value = [];
+  // #ifdef WEB
+  addLog('Web 端不支持真实 BLE 串口测试，请在真机 App 运行');
+  return;
+  // #endif
+
+  // #ifndef WEB
+  addLog('初始化蓝牙...');
+  const ok = await openAdapter();
+  if (!ok) {
+    addLog('蓝牙不可用');
+    return;
+  }
+
+  addLog('开始扫描...');
+  const scanner = createScanner();
+
+  scanner.startScan({
+    services: [],
+    namePrefix: 'BabyMonitor-ECHO',
+    onAdvertisement: async (adv: Advertisement) => {
+      addLog(`发现: ${adv.name} (${adv.deviceId})`);
+      scanner.stopScan();
+
+      try {
+        addLog('连接中...');
+        peripheral = createPeripheral(adv.deviceId);
+        await peripheral.connect();
+        deviceName.value = adv.name || '';
+        connected.value = true;
+        addLog('已连接! 发现服务...');
+
+        const chars: { serviceUuid: string; uuid: string }[] = [];
+        await peripheral.discoverServices((s, c) => {
+          chars.push({ serviceUuid: s, uuid: c });
+        });
+
+        addLog(`发现 ${chars.length} 个特征值:`);
+        for (const c of chars) addLog(`  ${c.uuid}`);
+
+        function match(items: string[], target: string): string {
+          const t = target.toLowerCase();
+          const exact = items.find(i => i.toLowerCase() === t);
+          if (exact)
+            return exact;
+          const tail12 = target.slice(-12);
+          return items.find(i => i.toLowerCase().includes(tail12)) || '';
+        }
+
+        const svcs = [...new Set(chars.map(c => c.serviceUuid))];
+        svcUuid = match(svcs, SERVICE_UUID);
+        const allUUIDs = chars.map(c => c.uuid);
+        txUuid = match(allUUIDs, CHAR_TX_UUID);
+        rxUuid = match(allUUIDs, CHAR_RX_UUID);
+
+        addLog(`Service: ${svcUuid ? 'OK' : 'NOT FOUND'}`);
+        addLog(`TX: ${txUuid ? 'OK' : 'NOT FOUND'}`);
+        addLog(`RX: ${rxUuid ? 'OK' : 'NOT FOUND'}`);
+
+        if (peripheral && rxUuid) {
+          const refChar = characteristicOf(svcUuid, rxUuid);
+          peripheral.observe(refChar, {
+            onValue: (hex: string) => {
+              addLog(`回显: ${hexToStr(hex)}`);
+            },
+          });
+        }
+
+        addLog('就绪 - 输入文本点击发送');
+      }
+      catch (e) {
+        addLog(`连接失败: ${(e as Error).message}`);
+      }
+    },
+    onError: (err) => {
+      addLog(`扫描错误: ${err.errMsg}`);
+    },
+    timeout: 15000,
+    onEnd: () => {
+      if (!connected.value)
+        addLog('扫描结束, 未找到设备');
+    },
+  });
+  // #endif
+}
+
+/* ==================== 发送 ==================== */
+
+async function doSend() {
+  // #ifndef WEB
+  const text = textInput.value.trim();
+  if (!text || !peripheral || !svcUuid || !txUuid)
+    return;
+
+  try {
+    const refChar = characteristicOf(svcUuid, txUuid);
+    await peripheral.write(refChar, strToHex(text), 0);
+    addLog(`发送: ${text}`);
+    textInput.value = '';
+  }
+  catch (e) {
+    addLog(`发送失败: ${(e as Error).message}`);
+  }
+  // #endif
+}
+
+/* ==================== 断开 ==================== */
+
+function doDisconnect() {
+  // #ifndef WEB
+  if (peripheral) {
+    peripheral.disconnect();
+    peripheral = null;
+  }
+  // #endif
+  connected.value = false;
+  deviceName.value = '';
+  addLog('已断开');
+}
+
+/* ==================== 返回 ==================== */
+
+function goBack() {
+  if (getCurrentPages().length > 1)
+    uni.navigateBack();
+  else
+    navigateToMainTab('home');
+}
+
+onBeforeUnmount(doDisconnect);
+</script>
+
+<template>
+  <view class="page">
+    <!-- 顶部固定导航行 -->
+    <view class="nav-row">
+      <view class="nav-row__back" @click="goBack">
+        <AppIcon name="chevron-left" :size="22" color="ink" />
+      </view>
+      <text class="nav-row__title font-bold">BLE 串口测试</text>
+    </view>
+
+    <!-- 连接控制 -->
+    <view class="card bg-card rounded-md p-3">
+      <view v-if="!connected" class="flex items-center">
+        <text class="status-text text-secondary flex-1">未连接</text>
+        <AppButton size="inline" variant="primary" text="扫描并连接" @click="doScanAndConnect" />
+      </view>
+      <view v-else class="flex items-center">
+        <text class="status-text text-primary font-medium flex-1">已连接: {{ deviceName }}</text>
+        <AppButton size="inline" variant="secondary" text="断开" @click="doDisconnect" />
+      </view>
+    </view>
+
+    <!-- 文本输入 -->
+    <view v-if="connected" class="card bg-card rounded-md p-3 mt-3">
+      <text class="label text-secondary">发送文本 (UTF-8)</text>
+      <view class="input-row flex items-center">
+        <input
+          v-model="textInput"
+          class="input flex-1 rounded-md bg-page text-main"
+          placeholder="输入要发送的文本..."
+          :placeholder-style="inputPlaceholderStyle"
+          confirm-type="send"
+          @confirm="doSend"
+        />
+        <view class="input-row__btn shrink-0">
+          <AppButton size="inline" variant="primary" text="发送" @click="doSend" />
+        </view>
+      </view>
+    </view>
+
+    <!-- 日志 -->
+    <view class="card card--log bg-card rounded-md p-3 mt-3 flex-1 flex flex-col">
+      <text class="label text-secondary">串口日志</text>
+      <list-view class="log-box flex-1 rounded-sm">
+        <list-item v-if="log.length === 0" class="log-item">
+          <text class="log-line log-line--placeholder">等待连接设备，连接后将在此显示收发日志…</text>
+        </list-item>
+        <list-item v-for="(item, i) in log" :key="i" class="log-item">
+          <text class="log-line">{{ item }}</text>
+        </list-item>
+      </list-view>
+    </view>
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+  padding-left: 16px;
+  padding-right: 16px;
+  @include pb-safe(14px);
+}
+
+.nav-row {
+  @include nav-back-row(8px, 10px, 17px, 10px);
+}
+
+.card--log {
+  min-height: 0;
+  min-width: 0;
+}
+
+.label {
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.status-text {
+  font-size: 14px;
+  margin-right: 8px;
+}
+
+.input-row__btn {
+  margin-left: 8px;
+}
+
+.input {
+  height: 36px;
+  padding-left: 10px;
+  padding-right: 10px;
+  font-size: 14px;
+}
+
+.log-box {
+  min-height: 200px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  background-color: $color-dev-terminal-bg;
+  padding: 10px;
+}
+
+.log-item {
+  width: 100%;
+}
+
+.log-line {
+  font-family: monospace;
+  font-size: 11px;
+  color: $color-dev-terminal-ink;
+  line-height: 20px;
+  white-space: pre-wrap;
+}
+
+.log-line--placeholder {
+  color: rgba(126, 200, 126, 0.45);
+}
+</style>

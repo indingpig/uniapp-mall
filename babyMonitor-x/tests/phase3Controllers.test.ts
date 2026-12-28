@@ -28,8 +28,10 @@ const { clearFamilyIdentity, saveFamilyOwner } = await import('@/utils/family');
 const {
   consumeHistoryDrillDate,
   getActiveMainTab,
+  navigateToMainTab,
   normalizePageRoute,
   onMainShellLoad,
+  onMainShellShow,
   resetMainTab,
   switchMainTab,
   useMainTab,
@@ -113,6 +115,40 @@ test('mainTab: 路由归一化、未登录拦截、切 Tab 收口弹层与一次
   onMainShellLoad();
   assert.equal(getActiveMainTab(), 'home');
   assert.equal(visited.value.history, false);
+});
+
+test('mainTab: 从二级页 navigateToMainTab 退栈时延迟到主壳 onShow 才切 Tab', () => {
+  mockStore.clear();
+  clearFamilyIdentity();
+  resetMainTab();
+  saveFamilyOwner({ token: 't', name: '爸爸' });
+  switchMainTab('settings');
+  assert.equal(getActiveMainTab(), 'settings');
+
+  let backDelta = 0;
+  const g = globalThis as unknown as {
+    getCurrentPages?: () => { route: string }[];
+    uni: Record<string, unknown>;
+  };
+  g.getCurrentPages = () => [
+    { route: 'pages/home/index' },
+    { route: 'pages/device-detail/index' },
+    { route: 'pages/pairing/index' },
+  ];
+  g.uni.navigateBack = (opts: { delta?: number }) => {
+    backDelta = opts.delta ?? 1;
+  };
+
+  navigateToMainTab('home');
+  // 退栈中主壳仍在后台：不提前改 activeTab，只触发 navigateBack(delta=2)
+  assert.equal(backDelta, 2);
+  assert.equal(getActiveMainTab(), 'settings');
+
+  // 主壳回到前台 onShow：消费暂存切回 home
+  assert.equal(onMainShellShow(), true);
+  assert.equal(getActiveMainTab(), 'home');
+  // 再次 onShow 幂等无操作
+  assert.equal(onMainShellShow(), false);
 });
 
 test('Phase 3 公共组件均符合 easycom 目录结构且声明 styleIsolation: app', () => {

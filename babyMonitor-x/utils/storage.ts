@@ -5,10 +5,16 @@ export const storage = {
     uni.setStorageSync(key, value);
   },
   get<T>(key: string): T | null {
-    const value = uni.getStorageSync(key);
-    /* 真机未命中的键返回空串 ''（不是 undefined），与 null 一并归一为 null：
-       调用方统一用 `??`/`||` 兜底，不再区分各端的空值形态 */
-    return value === '' || value === null || value === undefined ? null : value as T;
+    try {
+      const value = uni.getStorageSync(key);
+      /* 真机未命中的键返回空串 ''（不是 undefined），与 null 一并归一为 null：
+         调用方统一用 `??`/`||` 兜底，不再区分各端的空值形态 */
+      return value === '' || value === null || value === undefined ? null : value as T;
+    }
+    catch {
+      /* 覆盖升级旧版 APK 若遇损坏缓存，优雅返回 null 避免启动白屏/闪退 */
+      return null;
+    }
   },
   remove(key: string): void {
     uni.removeStorageSync(key);
@@ -18,10 +24,38 @@ export const storage = {
   },
 };
 
+/**
+ * 安全读取本地对象缓存（兼容旧版 5+ Runtime → uni-app x 覆盖升级）：
+ * - 已反序列化的普通对象直接返回；
+ * - 若底层以 JSON 字符串形态存留，尝试 JSON.parse 恢复；
+ * - 非对象、数组或损坏 JSON 统一返回 null，交由业务层优雅降级。
+ */
+export function readStorageObject(key: string): Record<string, unknown> | null {
+  const raw = storage.get<unknown>(key);
+  if (raw === null)
+    return null;
+  if (typeof raw === 'object' && !Array.isArray(raw))
+    return raw as Record<string, unknown>;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+          return parsed as Record<string, unknown>;
+      }
+      catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
 /** 是否存在本地配对/加入记录（首页/设置等空态与设备卡门控的统一口径） */
 export function hasLocalPairing(): boolean {
-  const paired = uni.getStorageSync(CACHE_KEY.PAIRED_DEVICE);
-  return !!(paired && typeof paired === 'object' && paired.name);
+  const paired = readStorageObject(CACHE_KEY.PAIRED_DEVICE);
+  return !!(paired && typeof paired.name === 'string' && paired.name.length > 0);
 }
 
 /**

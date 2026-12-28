@@ -3,7 +3,7 @@
  * gen-iconfont.mjs — 为 babyMonitor-x（uni-app x 蒸汽模式）生成 38 字形单色图标字体
  *
  * 核心管线：
- * 1. 只读 ../uniapp/disign/宝宝监控App-图标库/（绝不改动冻结的旧工程），产物全部写到 babyMonitor-x/
+ * 1. 只读 ../design/宝宝监控App-图标库/（仓根公共设计资产目录），产物全部写到 babyMonitor-x/
  * 2. 沿用既有 34 个码点（0xE900~0xE921），稳定追加缺失的 4 个单色图标（error / radar-f1 / radar-f3 / radar-off）
  * 3. 动态解析每个 SVG 的 viewBox（支持 24×24、28×28 及 25×14/18×14/16×14 非正方形图标），等比居中到 1000×1000 em 框
  * 4. 使用 svgpath(...).abs().unshort().unarc() 将全部弧线精确转为三次贝塞尔，再均匀采样为高密度闭合轮廓（规避 TrueType 二次/三次曲线差异）
@@ -23,8 +23,9 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = resolve(HERE, '..');
+const REPO_ROOT = resolve(PROJECT_ROOT, '..');
 const LEGACY_ROOT = resolve(PROJECT_ROOT, '../uniapp');
-const LIB_DIR = join(LEGACY_ROOT, 'disign', '宝宝监控App-图标库');
+const LIB_DIR = join(REPO_ROOT, 'design', '宝宝监控App-图标库');
 const LEGACY_CODEPOINTS_FILE = join(LIB_DIR, 'iconfont', 'baby-monitor.json');
 const EMPTY_TTF_FILE = join(LEGACY_ROOT, 'scripts', 'iconfont.empty.json');
 

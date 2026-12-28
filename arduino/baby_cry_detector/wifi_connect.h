@@ -32,6 +32,15 @@ typedef void (*WifiStatusCallback)(const char* status);
 typedef void (*WifiNoKnownApCallback)();
 
 /**
+ * 统一限制 WiFi 发射功率 (15dBm)。
+ * 默认 20dBm 的 TX 峰值电流会拉垮开发板 3.3V 轨 (PSRAM/内部 RAM 随机位翻转 →
+ * lwIP/WiFi 驱动/堆损坏 + WDT 复位), 必须在 STA 启动阶段就生效, 不能等连上后。
+ * arduino-esp32 3.x 中需在 WiFi.mode(WIFI_STA) / WiFi.begin 启动 STA 之后调用才成功;
+ * 失败时打印串口告警便于真机排查。返回是否设置成功
+ */
+bool wifiApplyTxPower();
+
+/**
  * 初始化 WiFi 模块
  * - 读取 NVS 多凭据库 (含旧单键迁移), 有凭据则排定首轮后台扫描
  * @param statusCb 状态回调 (可能为空)

@@ -239,88 +239,107 @@ export function useBLE() {
     statusText.value = `正在连接 ${device.name}...`;
     stopScan();
 
+    if (peripheral) {
+      peripheral.disconnect();
+      peripheral = null;
+    }
+
     peripheral = createPeripheral(device.deviceId);
-    await peripheral.connect();
-    connectedDevice.value = device;
+    try {
+      await withTimeout(peripheral.connect(), 15000, '连接设备超时，请重试');
+      connectedDevice.value = device;
 
-    // 连接状态监听
-    peripheral.onStateChange((state) => {
-      if (state === 0) { // BLE_STATE_DISCONNECTED
-        statusText.value = '设备已断开';
-        connectedDevice.value = null;
+      // 连接状态监听
+      peripheral.onStateChange((state) => {
+        if (state === 0) { // BLE_STATE_DISCONNECTED
+          statusText.value = '设备已断开';
+          connectedDevice.value = null;
+        }
+      });
+
+      await sleep(1000);
+      statusText.value = '正在发现服务...';
+
+      // 发现 services + characteristics
+      const allChars: { serviceUuid: string; uuid: string; properties: number }[] = [];
+      await withTimeout(
+        peripheral.discoverServices((svcUuid, charUuid, props) => {
+          allChars.push({ serviceUuid: svcUuid, uuid: charUuid, properties: props });
+        }),
+        10000,
+        '发现设备服务超时，请重试',
+      );
+
+      platformServiceUuid = matchUUID([...new Set(allChars.map(c => c.serviceUuid))], BLE_SERVICE_UUID);
+      if (!platformServiceUuid) {
+        throw new Error('未找到配对服务, 请确认固件已正确烧录');
       }
-    });
 
-    await sleep(1000);
-    statusText.value = '正在发现服务...';
+      const charUUIDs = allChars.map(c => c.uuid);
+      // 诊断日志：GATT 缓存排查的关键证据——缓存缺新特征值时，这里能看到发现列表缺谁
+      console.warn('[BLE] 发现特征值:', JSON.stringify(charUUIDs));
+      platformCharUuids.wifiSSID = matchUUID(charUUIDs, BLE_CHAR_WIFI_SSID_UUID);
+      platformCharUuids.wifiPass = matchUUID(charUUIDs, BLE_CHAR_WIFI_PASS_UUID);
+      platformCharUuids.serverUrl = matchUUID(charUUIDs, BLE_CHAR_SERVER_URL_UUID);
+      // 设备令牌特征值: 旧固件没有, 缺失时跳过写入（server 未开鉴权时仍可用）
+      platformCharUuids.deviceToken = matchUUID(charUUIDs, BLE_CHAR_DEVICE_TOKEN_UUID);
+      platformCharUuids.status = matchUUID(charUUIDs, BLE_CHAR_STATUS_UUID);
+      platformCharUuids.deviceInfo = matchUUID(charUUIDs, BLE_CHAR_DEVICE_INFO_UUID);
+      // WiFi 列表特征值: 旧固件可能没有, 缺失时配对页回退手输 SSID
+      platformCharUuids.wifiList = matchUUID(charUUIDs, BLE_CHAR_WIFI_LIST_UUID);
+      console.warn('[BLE] UUID 映射结果:', JSON.stringify(platformCharUuids));
 
-    // 发现 services + characteristics
-    const allChars: { serviceUuid: string; uuid: string; properties: number }[] = [];
-    await peripheral.discoverServices(async (svcUuid, charUuid, props) => {
-      allChars.push({ serviceUuid: svcUuid, uuid: charUuid, properties: props });
-    });
-
-    platformServiceUuid = matchUUID([...new Set(allChars.map(c => c.serviceUuid))], BLE_SERVICE_UUID);
-    if (!platformServiceUuid) {
-      throw new Error('未找到配对服务, 请确认固件已正确烧录');
-    }
-
-    const charUUIDs = allChars.map(c => c.uuid);
-    // 诊断日志：GATT 缓存排查的关键证据——缓存缺新特征值时，这里能看到发现列表缺谁
-    console.warn('[BLE] 发现特征值:', JSON.stringify(charUUIDs));
-    platformCharUuids.wifiSSID = matchUUID(charUUIDs, BLE_CHAR_WIFI_SSID_UUID);
-    platformCharUuids.wifiPass = matchUUID(charUUIDs, BLE_CHAR_WIFI_PASS_UUID);
-    platformCharUuids.serverUrl = matchUUID(charUUIDs, BLE_CHAR_SERVER_URL_UUID);
-    // 设备令牌特征值: 旧固件没有, 缺失时跳过写入（server 未开鉴权时仍可用）
-    platformCharUuids.deviceToken = matchUUID(charUUIDs, BLE_CHAR_DEVICE_TOKEN_UUID);
-    platformCharUuids.status = matchUUID(charUUIDs, BLE_CHAR_STATUS_UUID);
-    platformCharUuids.deviceInfo = matchUUID(charUUIDs, BLE_CHAR_DEVICE_INFO_UUID);
-    // WiFi 列表特征值: 旧固件可能没有, 缺失时配对页回退手输 SSID
-    platformCharUuids.wifiList = matchUUID(charUUIDs, BLE_CHAR_WIFI_LIST_UUID);
-    console.warn('[BLE] UUID 映射结果:', JSON.stringify(platformCharUuids));
-
-    // 诊断：手机发现到的特征值清单以上面两行为准。排查「某特征值发现不到」时，
-    // 先与板子启动日志 `[BLE] GATT table (board side)` 对照——缺项在板子侧 = 固件没注册
-    // （2026-11-28：令牌特征值因超出 createService 默认句柄上限 15 被协议栈静默丢弃，
-    // 板子侧 handle=0；当时误判成手机缓存陈旧，白折腾一天）。两边都有、只有手机缺
-    // 才是手机 GATT 缓存问题。别在 App 里做「解除配对清缓存」：EMUI 实测解绑不清
-    // 缓存，只会把正常的配对关系弄丢
-    if (!platformCharUuids.deviceToken) {
-      console.warn('[BLE] 未发现设备令牌特征值（旧固件，或固件 GATT 表不完整）');
-    }
-
-    // 配对必需的写入特征值缺失 = 固件服务表不完整，明确失败，不带残缺映射继续
-    if (!platformCharUuids.wifiSSID || !platformCharUuids.wifiPass || !platformCharUuids.serverUrl) {
-      throw new Error('未发现完整配对服务，请确认固件已正确烧录');
-    }
-
-    if (!platformCharUuids.status) {
-      throw new Error('未找到状态特征值, 请确认固件已正确烧录');
-    }
-
-    // 启用 Status 通知 (会写 CCCD 描述符)。observe 是 fire-and-forget, 描述符
-    // 写在途时 Android「同一时刻只允许一个 GATT 操作」—— 紧跟的 read 会直接
-    // return false (2026-11-16 真机 9020007)。采集页读 DeviceInfo 前先跳过订阅,
-    // 见 opts.skipNotify; 配对流程无 read, 不受影响
-    //
-    // 必须套超时：enableNotify 现在要等 onSuccess/onError，而 Android GATT 在
-    // CCCD 写在途时可能把请求**静默丢弃**（不回调、不报错，见 2026-12-05 实证），
-    // 那时 connectDevice() 会永久挂死、配对页卡在"连接中…"。
-    if (!opts?.skipNotify) {
-      try {
-        await withTimeout(enableNotify(), 5000, '订阅状态通知超时');
+      // 诊断：手机发现到的特征值清单以上面两行为准。排查「某特征值发现不到」时，
+      // 先与板子启动日志 `[BLE] GATT table (board side)` 对照——缺项在板子侧 = 固件没注册
+      // （2026-11-28：令牌特征值因超出 createService 默认句柄上限 15 被协议栈静默丢弃，
+      // 板子侧 handle=0；当时误判成手机缓存陈旧，白折腾一天）。两边都有、只有手机缺
+      // 才是手机 GATT 缓存问题。别在 App 里做「解除配对清缓存」：EMUI 实测解绑不清
+      // 缓存，只会把正常的配对关系弄丢
+      if (!platformCharUuids.deviceToken) {
+        console.warn('[BLE] 未发现设备令牌特征值（旧固件，或固件 GATT 表不完整）');
       }
-      catch (e) {
-        // 订阅失败不阻断连接流程：拿不到状态推送只影响进度提示，配对仍能继续
-        console.warn('[BLE] Observe failed:', e);
+
+      // 配对必需的写入特征值缺失 = 固件服务表不完整，明确失败，不带残缺映射继续
+      if (!platformCharUuids.wifiSSID || !platformCharUuids.wifiPass || !platformCharUuids.serverUrl) {
+        throw new Error('未发现完整配对服务，请确认固件已正确烧录');
       }
+
+      if (!platformCharUuids.status) {
+        throw new Error('未找到状态特征值, 请确认固件已正确烧录');
+      }
+
+      // 启用 Status 通知 (会写 CCCD 描述符)。observe 是 fire-and-forget, 描述符
+      // 写在途时 Android「同一时刻只允许一个 GATT 操作」—— 紧跟的 read 会直接
+      // return false (2026-11-16 真机 9020007)。采集页读 DeviceInfo 前先跳过订阅,
+      // 见 opts.skipNotify; 配对流程无 read, 不受影响
+      //
+      // 必须套超时：enableNotify 现在要等 onSuccess/onError，而 Android GATT 在
+      // CCCD 写在途时可能把请求**静默丢弃**（不回调、不报错，见 2026-12-05 实证），
+      // 那时 connectDevice() 会永久挂死、配对页卡在"连接中…"。
+      if (!opts?.skipNotify) {
+        try {
+          await withTimeout(enableNotify(), 5000, '订阅状态通知超时');
+        }
+        catch (e) {
+          // 订阅失败不阻断连接流程：拿不到状态推送只影响进度提示，配对仍能继续
+          console.warn('[BLE] Observe failed:', e);
+        }
+      }
+
+      // 不读取设备信息 (避免 Android BLE 底层 read 失败导致崩溃)
+      // 设备信息在配网成功后通过状态通知获取
+
+      statusText.value = '已连接, 请填写 WiFi 信息';
+      return device;
     }
-
-    // 不读取设备信息 (避免 Android BLE 底层 read 失败导致崩溃)
-    // 设备信息在配网成功后通过状态通知获取
-
-    statusText.value = '已连接, 请填写 WiFi 信息';
-    return device;
+    catch (e) {
+      if (peripheral) {
+        peripheral.disconnect();
+        peripheral = null;
+      }
+      connectedDevice.value = null;
+      throw e;
+    }
   }
 
   /**

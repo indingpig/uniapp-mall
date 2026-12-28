@@ -90,6 +90,28 @@ static uint32_t s_reconnectCount = 0;
 /*  内部工具                                                            */
 /* ================================================================== */
 
+/* ================================================================== */
+/*  RF 发射功率上限                                                     */
+/* ================================================================== */
+
+// 默认 20dBm 时 WiFi TX 峰值电流会拉垮开发板 3.3V 轨 (实测触发 PSRAM/内部 RAM
+// 随机位翻转 → lwIP/WiFi 驱动/堆损坏 + WDT 复位); 15dBm 仍在室内可用范围,
+// 若供电条件差可继续降到 WIFI_POWER_8_5dBm。
+// 注意 arduino-esp32 3.x 中 WiFi.setTxPower() 需在 STA 已启动后才返回成功, 故在
+// 所有「STA 启动 / 扫描 / 发起连接 / 连上」入口尽早调用, 而不是等 onConnected()
+bool wifiApplyTxPower() {
+  // arduino-esp32 3.x 的 WiFi.setTxPower() 先检查 WiFi.STA.started() (由 STAClass
+  // 自身的 STA_START 回调异步置位): 在本函数的 STA_START 回调内或 WiFi.mode(WIFI_STA)
+  // 刚返回时该标志可能尚未置位, 会被误拒。故返回 false 时直接回落底层 esp_wifi API
+  // (不依赖 started 标志), 以 err == ESP_OK 判定成功
+  if (WiFi.setTxPower(WIFI_POWER_15dBm)) return true;
+  esp_err_t err = esp_wifi_set_max_tx_power((int8_t)WIFI_POWER_15dBm);
+  if (err == ESP_OK) return true;
+  Serial.printf("[WiFi] ⚠️ setTxPower(15dBm) 失败: %s (STA 未启动或驱动拒绝), 发射功率仍可能为默认 20dBm\n",
+                esp_err_to_name(err));
+  return false;
+}
+
 static void reportStatus(const char* status) {
   if (s_statusCb) {
     s_statusCb(status);
@@ -105,6 +127,9 @@ static uint32_t nextBackoff(uint32_t cur) {
 static void startAttempt(uint32_t now) {
   WiFi.disconnect(false);
   WiFi.begin(s_currentSSID.c_str(), s_currentPass.c_str());
+  // WiFi.begin 后 STA 已启动: 立刻限功率, 覆盖认证/关联/四次握手/DHCP 全程
+  // (不能等 onConnected 才设, 握手期 20dBm 已可能把 3.3V 轨拉垮)
+  wifiApplyTxPower();
   // 关 WiFi 省电: modem 在 beacon 间隔打盹会让 TCP ACK 迟滞 100-400ms,
   // 超过 wsRing (250ms) 即采集推流丢样 (2026-11-24 lost=yes 定位)
   WiFi.setSleep(false);
@@ -209,6 +234,8 @@ bool wifiIsScanning() {
 // 发起后台异步扫描 (BACKOFF_WAIT → SCANNING); 失败留在 BACKOFF_WAIT 稍后重试
 static void startBackgroundScan(uint32_t now) {
   WiFi.mode(WIFI_STA);
+  // mode() 启动 STA 后立刻限功率, 覆盖后台扫描阶段
+  wifiApplyTxPower();
   WiFi.disconnect(false);
   int16_t res = WiFi.scanNetworks(/* async */ true);
   if (res == WIFI_SCAN_FAILED) {
@@ -311,6 +338,8 @@ static void candidateFailed(uint32_t now) {
 // 连接成功 (AUTO / MANUAL 共用): MRU 落盘 + 全部计数复位
 static void onConnected(uint32_t now) {
   (void)now;
+  // 连上后再确认一次限功率 (STA_START 事件与 startAttempt 已设过, 这里幂等兜底)
+  wifiApplyTxPower();
   Serial.printf("[WiFi] Connected! IP: %s SSID: [%s] RSSI: %d\n",
                 WiFi.localIP().toString().c_str(),
                 WiFi.SSID().c_str(), WiFi.RSSI());
@@ -343,6 +372,14 @@ void wifiConnectInit(WifiStatusCallback statusCb, WifiNoKnownApCallback noKnownA
   // 恒 ESP_ERR_WIFI_STATE → 巡逻扫描与 BLE 列表扫描全部永久失败。重连完全归
   // 本状态机管 (候选轮换/退避/自动开窗都依赖扫描能起来), 库不得插手
   WiFi.setAutoReconnect(false);
+
+  // STA 启动第一时间限功率: 任何 WiFi.mode(WIFI_STA)/WiFi.begin 启动 STA 都会
+  // 触发 STA_START 事件, 覆盖扫描、认证、关联、握手全程 (不等 onConnected)
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+    (void)event;
+    (void)info;
+    wifiApplyTxPower();
+  }, WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_START);
 
   // 断连原因监听: 认证类失败要尽早告知 App (配对等待只有 30s);
   // NO_AP_FOUND 让自动选网立即换下一候选, 不傻等超时
