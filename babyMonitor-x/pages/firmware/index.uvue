@@ -859,24 +859,24 @@ onBeforeUnmount(() => {
           <view v-else-if="pageState === 'checking'" class="cta__btn">
             <AppButton size="cta" loading disabled text="正在检查…" />
           </view>
-          <template v-else-if="pageState === 'available'">
+          <view v-else-if="pageState === 'available'" class="cta__group flex flex-col items-center">
             <view class="cta__btn">
               <AppButton size="cta" icon="download" :text="downloadCta" @click="onDownloadTap" />
             </view>
             <text class="cta__link" @click="onCheckUpdate">重新检查更新</text>
-          </template>
-          <template v-else-if="pageState === 'running'">
+          </view>
+          <view v-else-if="pageState === 'running'" class="cta__group flex flex-col items-center">
             <view class="cta__btn">
               <AppButton size="cta" disabled :text="runningCtaText" />
             </view>
             <text class="cta__hint text-secondary">
               {{ localPush.active ? '请留在本页并保持 App 在前台，离开会中断本机推送' : '离开此页面不会中断升级，稍后可回来查看结果' }}
             </text>
-          </template>
+          </view>
           <view v-else-if="pageState === 'success'" class="cta__btn">
             <AppButton size="cta" text="完成，返回设备详情" @click="goBack" />
           </view>
-          <template v-else-if="pageState === 'failed'">
+          <view v-else-if="pageState === 'failed'" class="cta__group flex flex-col items-center">
             <view class="cta__btn">
               <AppButton
                 size="cta"
@@ -890,13 +890,13 @@ onBeforeUnmount(() => {
             <view class="cta__btn cta__secondary">
               <AppButton size="cta" variant="secondary" text="暂不升级，返回" @click="goBack" />
             </view>
-          </template>
-          <template v-else-if="pageState === 'offline'">
+          </view>
+          <view v-else-if="pageState === 'offline'" class="cta__group flex flex-col items-center">
             <view class="cta__btn">
               <AppButton size="cta" disabled text="设备离线，暂不可升级" />
             </view>
             <text class="cta__link" @click="onRefreshStatus">刷新设备状态</text>
-          </template>
+          </view>
         </view>
       </view>
     </scroll-view>
@@ -1376,6 +1376,10 @@ onBeforeUnmount(() => {
 
 .cta {
   width: 100%;
+
+  &__group {
+    width: 100%;
+  }
 
   &__btn {
     width: 100%;
