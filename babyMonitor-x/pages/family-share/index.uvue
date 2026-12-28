@@ -36,6 +36,9 @@ import {
 import { bytesToBase64, encodeQrPngBytes, encodeQrPngDataUri } from '@/utils/qrcode';
 import { resolveServerUrl } from '@/utils/server';
 import { clearPairingRecords, hasLocalPairing } from '@/utils/storage';
+// #ifdef APP
+import { saveWavBase64 } from '@/uni_modules/uts-wavrec';
+// #endif
 
 /* ------------------------------------------------------------------ */
 /*  状态                                                                */
@@ -331,11 +334,46 @@ function copyShareText() {
 }
 
 /** 将纯 TS 生成的 1-bit PNG 落盘后写入系统相册（替代旧 uni.canvasToTempFilePath） */
+function saveFileToAlbum(filePath: string) {
+  try {
+    uni.saveImageToPhotosAlbum({
+      filePath,
+      success: () => toast('已保存到相册'),
+      fail: (err) => {
+        console.warn('[FamilyQR] saveImageToPhotosAlbum fail:', err);
+        toast('保存失败，可截图后分享');
+      },
+    });
+  }
+  catch (e) {
+    console.warn('[FamilyQR] saveImageToPhotosAlbum threw:', e);
+    toast('当前调试基座暂未编入相册模块，可截图或复制邀请内容');
+  }
+}
+
 function saveQrToAlbum() {
   if (!joinQrPayload.value) {
     toast('二维码尚未就绪');
     return;
   }
+  const pngBytes = encodeQrPngBytes(joinQrPayload.value, { modulePx: 8, quietModules: 4 });
+  const base64 = bytesToBase64(pngBytes);
+
+  // #ifdef APP
+  // 优先走 uts-wavrec 原生直写应用私有目录（不依赖 uni-file-system 摇树，Android 10+ 免存储权限）
+  try {
+    const saved = saveWavBase64('family_join_qr.png', base64);
+    const absPath = saved.replace(/\s*\(\d+B\)$/, '').trim();
+    if (absPath.length > 0) {
+      saveFileToAlbum(absPath);
+      return;
+    }
+  }
+  catch (e) {
+    console.warn('[FamilyQR] native png write fallback failed:', e);
+  }
+  // #endif
+
   try {
     const fs = (uni as unknown as {
       getFileSystemManager?: () => {
@@ -354,24 +392,12 @@ function saveQrToAlbum() {
       toast('当前环境暂不支持直接保存，可截图或复制邀请内容');
       return;
     }
-    const pngBytes = encodeQrPngBytes(joinQrPayload.value, { modulePx: 8, quietModules: 4 });
     const filePath = `${userDir}/family_join_qr.png`;
     fs.writeFile({
       filePath,
-      data: bytesToBase64(pngBytes),
+      data: base64,
       encoding: 'base64',
-      success: () => {
-        try {
-          uni.saveImageToPhotosAlbum({
-            filePath,
-            success: () => toast('已保存到相册'),
-            fail: () => toast('保存失败，可截图后分享'),
-          });
-        }
-        catch {
-          toast('当前调试基座暂未编入相册模块，可截图或复制邀请内容');
-        }
-      },
+      success: () => saveFileToAlbum(filePath),
       fail: () => toast('生成图片失败，可复制邀请内容'),
     });
   }
@@ -446,8 +472,8 @@ function goBack() {
               </view>
             </view>
 
-            <!-- 成员行（owner 可点移除；member 只读） -->
-            <template v-for="member in overview.members" :key="member.id">
+            <!-- 成员行（owner 可点移除；member 只读；单根 <view v-for> 规避 Vapor 多根 <template v-for> 崩溃） -->
+            <view v-for="member in overview.members" :key="member.id">
               <view class="list-divider" />
               <view
                 class="row"
@@ -465,10 +491,10 @@ function goBack() {
                   <AppIcon name="chevron-right" :size="16" color="muted" />
                 </view>
               </view>
-            </template>
+            </view>
 
             <!-- 待确认行（owner）：点击撤销 -->
-            <template v-for="inv in (overview.invites ?? [])" :key="inv.id">
+            <view v-for="inv in (overview.invites ?? [])" :key="inv.id">
               <view class="list-divider" />
               <view
                 class="row"
@@ -486,7 +512,7 @@ function goBack() {
                   <text class="badge__text badge__text--pending">待确认</text>
                 </view>
               </view>
-            </template>
+            </view>
           </view>
         </view>
 
