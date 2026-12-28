@@ -167,9 +167,18 @@ const prevMonthPrefix = computed(() => {
 });
 const elapsedDays = computed(() => Math.max(1, dayOfMonth(todayKey.value)));
 
+const EPISODE_PREVIEW_LIMIT = 10;
+const episodesExpanded = ref(false);
+
 const todayEpisodes = computed(() =>
   cryEpisodes.value.filter(e => fmtDateKey(e.startTime) === todayKey.value),
 );
+
+const visibleTodayEpisodes = computed(() => (
+  episodesExpanded.value ? todayEpisodes.value : todayEpisodes.value.slice(0, EPISODE_PREVIEW_LIMIT)
+));
+
+const hasMoreEpisodes = computed(() => todayEpisodes.value.length > EPISODE_PREVIEW_LIMIT);
 
 const todaySleepMs = computed(() => sleepMsByDay.value[todayKey.value] ?? 0);
 const yestSleepMs = computed(() =>
@@ -604,16 +613,25 @@ watch(visible, (v) => {
             </view>
             <text class="stat-sub text-secondary">{{ crySub }}</text>
 
-            <!-- 今日：哭闹明细行 -->
+            <!-- 今日：哭闹明细行（默认展示前 10 条，避免高频抖动时一次挂载数百行拖慢页面） -->
             <view v-if="period === 'today' && todayEpisodes.length > 0" class="mt-1 flex flex-col">
               <view
-                v-for="ep in todayEpisodes"
+                v-for="ep in visibleTodayEpisodes"
                 :key="ep.startTime"
                 class="episode-row flex items-center mt-2"
               >
                 <text class="episode-row__time text-secondary">{{ hhmm(ep.startTime) }}</text>
                 <view class="episode-row__dot rounded-full ml-2" />
                 <text class="episode-row__text text-main flex-1 ml-2">哭闹 · 持续 {{ fmtDuration(ep.durationMs) }}</text>
+              </view>
+              <view
+                v-if="hasMoreEpisodes"
+                class="episode-toggle flex items-center justify-center mt-3"
+                @click.stop="episodesExpanded = !episodesExpanded"
+              >
+                <text class="episode-toggle__text text-secondary">
+                  {{ episodesExpanded ? '收起明细' : `展开其余 ${todayEpisodes.length - EPISODE_PREVIEW_LIMIT} 条` }}
+                </text>
               </view>
             </view>
 
@@ -958,6 +976,16 @@ watch(visible, (v) => {
     font-family: $font-family-base;
     font-size: 14px;
     line-height: 20px;
+  }
+}
+
+.episode-toggle {
+  padding: 6px 0 2px;
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 18px;
   }
 }
 
