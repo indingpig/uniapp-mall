@@ -107,6 +107,7 @@ export function useBabyMonitor() {
   let lastDataOkAt = 0;
 
   function applyStatus(s: string) {
+    const prevOnline = status.value.isOnline;
     // 文案/取色统一走 STATUS_META（设计规范 v1.1 第 6 节），避免第二份映射漂移
     const meta = STATUS_META[toCardState(s)];
     status.value = {
@@ -118,6 +119,9 @@ export function useBabyMonitor() {
       isOnline: s !== 'offline',
     };
     device.value = { ...device.value, isOnline: s !== 'offline' };
+    // 设备从离线恢复在线时同步一次设备元信息（刷新 connectionText/信号强度）
+    if (!prevOnline && s !== 'offline')
+      refreshDeviceMeta();
   }
 
   function applyVolume(rms: number, peak: number, newStatus?: string) {
@@ -244,6 +248,8 @@ export function useBabyMonitor() {
       stopPolling();
       startPing();
       setDebugWsConnected(true); // 调试诊断条（调试模式关闭时仅写内存，零副作用）
+      // WS 建连后同步一次设备元信息（名称/连接文案/信号强度），避免健康 WS 路径下一直停在「等待连接」
+      refreshDeviceMeta();
     });
 
     socket.onMessage((res: { data: string | ArrayBuffer }) => {
@@ -457,6 +463,28 @@ export function useBabyMonitor() {
   }
 
   /* -------------------- 轮询（WS 断开时兜底） -------------------- */
+
+  let deviceMetaFetching = false;
+
+  /** 拉取设备元信息（名称/连接文案/信号强度），不阻塞 WS 主链路 */
+  function refreshDeviceMeta() {
+    if (deviceMetaFetching || getFamilyRole() === 'none')
+      return;
+    deviceMetaFetching = true;
+    fetchDevice()
+      .then((d) => {
+        if (!d)
+          return;
+        device.value = {
+          ...d,
+          isOnline: wsActive && status.value.status !== 'offline' ? true : d.isOnline,
+        };
+      })
+      .catch(() => {})
+      .finally(() => {
+        deviceMetaFetching = false;
+      });
+  }
 
   async function refresh() {
     // 无身份不发受保护请求（方案 §4：未登录态不连 WS、不启轮询）
