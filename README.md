@@ -31,8 +31,9 @@ babycryMonitor/
 │   │   └── styles/                  # 全局 SCSS（主题 token + 原子类 utilities.scss）
 │   ├── scripts/                     # 图标/字体构建（gen-icons / gen-iconfont / gen-tabbar-icons，改逻辑改脚本后重跑）
 │   ├── pages.config.ts              # 页面/tabBar 配置（生成 src/pages.json，勿手改）
-│   ├── manifest.config.ts           # 多端配置（动态生成 src/manifest.json，勿手改；小程序 AppID 读 VITE_MP_WEIXIN_APPID）
-│   └── disign/                      # UI 设计稿导出 + 图标库（设计源文件，勿改名）
+│   └── manifest.config.ts           # 多端配置（动态生成 src/manifest.json，勿手改；小程序 AppID 读 VITE_MP_WEIXIN_APPID）
+│
+├── design/                          # UI 设计稿导出 + 图标库（uniapp / babyMonitor-x 共用设计源）
 │
 ├── server/                          # Node.js 后端（Express + ws，ESM）
 │   └── src/
@@ -191,10 +192,10 @@ REST 接口：`/api/baby/status` `/api/baby/volume` `/api/baby/device`、`/api/h
 
 ## 🎨 设计稿
 
-`uniapp/disign/` 目录是 UI 设计的唯一样式来源（勿改名）：
+根目录 `design/` 是 `uniapp/` 与 `babyMonitor-x/` 共用的 UI 设计唯一来源：
 
 - `v1.1-设计稿导出/` — 页面设计稿导出，配套《设计规范 v1.1》《设计定义补全 v1.0》文档与 HTML 设计源文件
-- `宝宝监控App-图标库/` — SVG 图标，统一 `currentColor`（多端可换色），经 `uniapp/scripts/gen-icons.mjs` 构建进 `src/utils/icons.ts` 的 `getIcon()` 体系（改图标逻辑改脚本后重跑，勿手改生成物）
+- `宝宝监控App-图标库/` — SVG 图标，统一 `currentColor`（多端可换色），经 `babyMonitor-x/scripts/gen-iconfont.mjs` / `uniapp/scripts/gen-icons.mjs` 构建进应用（改图标逻辑改脚本后重跑，勿手改生成物）
 
 ---
 

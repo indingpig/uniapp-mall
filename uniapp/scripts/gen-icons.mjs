@@ -14,7 +14,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const LIB_DIR = join(__dirname, '..', 'disign', '宝宝监控App-图标库');
+const LIB_DIR = join(__dirname, '..', '..', 'design', '宝宝监控App-图标库');
 const OUT_FILE = join(__dirname, '..', 'src', 'utils', 'icons.ts');
 
 const svgs = readdirSync(LIB_DIR)

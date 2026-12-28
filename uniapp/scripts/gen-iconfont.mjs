@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
  *       → ttf2woff（fonteditor）/ wawoff2 压 WOFF2 → 产出 css/wxss/json/映射表
  *
  * 用法：node scripts/gen-iconfont.mjs
- * 产物：disign/宝宝监控App-图标库/iconfont/（覆盖交付）+ src/static/fonts/（H5 集成）
+ * 产物：../design/宝宝监控App-图标库/iconfont/（覆盖交付）+ src/static/fonts/（H5 集成）
  */
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -20,7 +20,8 @@ const require_ = createRequire(import.meta.url);
 const { TTFWriter } = require_('fonteditor-core');
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const LIB = `${ROOT}disign/宝宝监控App-图标库/`;
+const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const LIB = `${REPO_ROOT}design/宝宝监控App-图标库/`;
 const OUT = `${LIB}iconfont/`;
 const FONTS = `${ROOT}src/static/fonts/`;
 const FAMILY = 'baby-monitor';
