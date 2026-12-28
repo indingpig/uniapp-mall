@@ -7,6 +7,11 @@
 static rmt_channel_handle_t s_chan = nullptr;
 static rmt_encoder_handle_t s_encoder = nullptr;
 static bool s_ready = false;
+// 发送缓冲必须是文件作用域静态量: rmt_transmit 为异步接口, 若用栈上局部数组,
+// OTA 写 Flash 等禁缓存场景下 wait 超时返回后函数退栈, RMT 驱动会访问悬空地址
+static uint8_t s_grb[3] = { 0, 0, 0 };
+// 上一次 rmt_transmit 是否尚未收口 (等待超时后留到下次重试, 绝不覆盖在途缓冲)
+static bool s_tx_pending = false;
 
 static unsigned long led_last_toggle = 0;
 static bool led_state = false;
@@ -19,7 +24,9 @@ static bool led_ensure_init(void) {
   chan_cfg.clk_src = RMT_CLK_SRC_DEFAULT;
   chan_cfg.resolution_hz = 10000000;   // 0.1us / tick
   chan_cfg.mem_block_symbols = 64;
-  chan_cfg.trans_queue_depth = 2;
+  // 单槽队列: 发送缓冲是静态复用的 s_grb, 队列深度 >1 会让上一笔传输仍在途时
+  // 就能排入下一笔并覆盖缓冲
+  chan_cfg.trans_queue_depth = 1;
   if (rmt_new_tx_channel(&chan_cfg, &s_chan) != ESP_OK) {
     s_chan = nullptr;
     return false;
@@ -56,12 +63,28 @@ static bool led_ensure_init(void) {
 
 static void led_write_raw(uint8_t r, uint8_t g, uint8_t b) {
   if (!led_ensure_init()) return;
+
+  // 上一笔传输尚未完成 (例如 OTA 写 Flash 禁缓存期间 wait 超时): 先等它收口;
+  // 仍超时则跳过本次刷新, 避免覆盖在途缓冲或访问悬空地址
+  if (s_tx_pending) {
+    if (rmt_tx_wait_all_done(s_chan, 20) != ESP_OK) return;
+    s_tx_pending = false;
+  }
+
   // WS2812 数据顺序 GRB, 高位先发
-  uint8_t grb[3] = { g, r, b };
+  s_grb[0] = g;
+  s_grb[1] = r;
+  s_grb[2] = b;
   rmt_transmit_config_t tx_cfg = {};
   tx_cfg.loop_count = 0;
-  if (rmt_transmit(s_chan, s_encoder, grb, sizeof(grb), &tx_cfg) != ESP_OK) return;
-  rmt_tx_wait_all_done(s_chan, 20);
+  if (rmt_transmit(s_chan, s_encoder, s_grb, sizeof(s_grb), &tx_cfg) != ESP_OK) return;
+  s_tx_pending = true;
+  if (rmt_tx_wait_all_done(s_chan, 20) != ESP_OK) return;
+  s_tx_pending = false;
+  // WS2812B-V5 / SK68XX-mini 要求 ≥280µs 低电平复位锁存间隔: 24bit 发送完立刻
+  // 返回的话, 同轮 loop 里紧随其后的熄灭帧会被灯珠当作级联数据透传丢弃
+  // (配网完成后橙灯常亮不灭); 留 300µs 余量
+  delayMicroseconds(300);
 }
 
 void led_init(void) {
