@@ -20,9 +20,12 @@ defineOptions({
 const props = withDefaults(defineProps<{
   /** 当前激活的 Tab（由主壳单向驱动） */
   modelValue: MainTabKey;
+  /** 是否启用切换过渡动效：主壳在后台隐藏时传 false，避免暂停 Activity 丢弃过渡帧导致 Tab 卡空白 */
+  animated?: boolean;
   /** 降级动效开关：若目标机型不支持 left/right 双边不同 delay 过渡，可切换为 transform 平移 */
   fallbackTransform?: boolean;
 }>(), {
+  animated: true,
   fallbackTransform: false,
 });
 
@@ -56,9 +59,23 @@ const moveStep = ref(1);
 watch(activeIndex, (next, prev) => {
   if (prev === undefined || next === prev)
     return;
+  if (!props.animated) {
+    moveDir.value = 'none';
+    return;
+  }
   moveDir.value = next > prev ? 'right' : 'left';
   moveStep.value = Math.abs(next - prev);
 });
+
+const tabItems = computed(() =>
+  TABS.map(tab => ({
+    key: tab.key,
+    label: tab.label,
+    icon: tab.icon,
+    active: props.modelValue === tab.key,
+    pressing: pressingKey.value === tab.key,
+  })),
+);
 
 const thumbStyle = computed<Record<string, string>>(() => {
   const total = TABS.length;
@@ -67,7 +84,7 @@ const thumbStyle = computed<Record<string, string>>(() => {
   if (props.fallbackTransform) {
     const width = `${100 / total}%`;
     const transform = `translateX(${idx * 100}%)`;
-    const transition = moveDir.value === 'none'
+    const transition = !props.animated || moveDir.value === 'none'
       ? 'none'
       : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
     return { left: '0%', width, transform, transition };
@@ -77,7 +94,7 @@ const thumbStyle = computed<Record<string, string>>(() => {
   const left = `${(idx / total) * 100}%`;
   const right = `${((total - 1 - idx) / total) * 100}%`;
 
-  if (moveDir.value === 'none')
+  if (!props.animated || moveDir.value === 'none')
     return { left, right, transition: 'none' };
 
   // 跨 1 格尾部 45ms，跨 2~3 格 75ms：跨距越大拉带越明显
@@ -110,10 +127,10 @@ function onTap(key: MainTabKey) {
     </view>
 
     <view
-      v-for="tab in TABS"
+      v-for="tab in tabItems"
       :key="tab.key"
       class="tab flex-1 flex flex-col items-center justify-center"
-      :class="{ 'tab--pressing': pressingKey === tab.key }"
+      :class="{ 'tab--pressing': tab.pressing }"
       @touchstart="pressingKey = tab.key"
       @touchend="pressingKey = null"
       @touchcancel="pressingKey = null"
@@ -123,20 +140,29 @@ function onTap(key: MainTabKey) {
       <view class="tab__icon-wrap">
         <view
           class="tab__icon-layer tab__icon-layer--inactive"
-          :class="{ 'tab__icon-layer--inactive-hidden': modelValue === tab.key }"
+          :class="{
+            'tab__icon-layer--inactive-hidden': tab.active,
+            'tab__icon-layer--instant': !animated,
+          }"
         >
           <AppIcon :name="tab.icon" :size="18" color="disabled" />
         </view>
         <view
           class="tab__icon-layer tab__icon-layer--active"
-          :class="{ 'tab__icon-layer--active-shown': modelValue === tab.key }"
+          :class="{
+            'tab__icon-layer--active-shown': tab.active,
+            'tab__icon-layer--instant': !animated,
+          }"
         >
           <AppIcon :name="tab.icon" :size="18" color="white" />
         </view>
       </view>
       <text
         class="tab__label"
-        :class="{ 'tab__label--active': modelValue === tab.key }"
+        :class="{
+          'tab__label--active': tab.active,
+          'tab__label--instant': !animated,
+        }"
       >{{ tab.label }}</text>
     </view>
   </view>
@@ -241,6 +267,11 @@ function onTap(key: MainTabKey) {
   transition-delay: 50ms;
 }
 
+.tab__icon-layer--instant {
+  transition-duration: 0ms;
+  transition-delay: 0ms;
+}
+
 .tab__label {
   margin-top: 2px;
   font-family: $font-family-base;
@@ -260,5 +291,10 @@ function onTap(key: MainTabKey) {
   transition-duration: 180ms;
   transition-timing-function: ease;
   transition-delay: 50ms;
+}
+
+.tab__label--instant {
+  transition-duration: 0ms;
+  transition-delay: 0ms;
 }
 </style>

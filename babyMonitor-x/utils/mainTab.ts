@@ -23,6 +23,15 @@ export const MAIN_TABS: readonly MainTabKey[] = ['home', 'history', 'stats', 'se
  */
 let preserveTabOnNextLoad = false;
 
+/**
+ * 退栈回主壳的待切 Tab（2026-12-28 蒸汽模式真机修复）：
+ * 从二级页调用 navigateToMainTab 退栈时，主壳页面仍处于 onHide 后台暂停态。
+ * 若在 navigateBack 之前直接改 activeTab，CustomTabBar 离场 Tab 的延迟 CSS
+ * transition（opacity/color）会在后台 Activity 被丢弃，返回前台后该格卡在白底
+ * 白字 + 灰标 opacity: 0（整格空白）。改为暂存到此，由主壳 onShow 回到前台后再切换。
+ */
+let pendingTabOnShow: { tab: MainTabKey; opts: { drillDate?: string } } | null = null;
+
 /** 当前激活 Tab */
 const activeTabRef = ref<MainTabKey>('home');
 
@@ -88,8 +97,6 @@ export function switchMainTab(tab: MainTabKey, opts: { drillDate?: string } = {}
  * 3. 栈底不是主壳（深链冷启等）：兜底 reLaunch 重建。
  */
 export function navigateToMainTab(tab: MainTabKey = 'home', opts: { drillDate?: string } = {}): void {
-  switchMainTab(tab, opts);
-
   const pages = getCurrentPages();
   const first = pages && pages.length > 0 ? pages[0] : null;
   const bottomRoute = normalizePageRoute(
@@ -98,15 +105,32 @@ export function navigateToMainTab(tab: MainTabKey = 'home', opts: { drillDate?: 
   const isShellAtBottom = bottomRoute === 'pages/home/index';
 
   if (isShellAtBottom && pages.length > 1) {
+    // 退栈场景：先收口当前弹层，待主壳回到前台 onShow 再切 Tab，避开后台 Activity 丢帧卡空白
+    resolveAppModal(false);
+    resolveAppSheet(-1);
+    pendingTabOnShow = { tab, opts };
     uni.navigateBack({ delta: pages.length - 1 });
     return;
   }
   if (isShellAtBottom) {
+    pendingTabOnShow = null;
+    switchMainTab(tab, opts);
     return;
   }
   // 兜底重建主壳：标记保留目标 Tab，避免 onLoad 把它复位回 'home'
+  pendingTabOnShow = null;
+  switchMainTab(tab, opts);
   preserveTabOnNextLoad = true;
   uni.reLaunch({ url: '/pages/home/index' });
+}
+
+/** 主壳 onShow 时消费退栈暂存的切 Tab 请求（此时宿主 Activity 已回到前台） */
+export function onMainShellShow(): boolean {
+  const pending = pendingTabOnShow;
+  if (!pending)
+    return false;
+  pendingTabOnShow = null;
+  return switchMainTab(pending.tab, pending.opts);
 }
 
 /** 读取并清空历史页定位信号（供 HistoryTab 在激活时消费一次） */
@@ -119,6 +143,7 @@ export function consumeHistoryDrillDate(): string | null {
 /** 登出/切换账号时复位：回到首页并清空其它 Tab 的已访问标记 */
 export function resetMainTab(): void {
   preserveTabOnNextLoad = false;
+  pendingTabOnShow = null;
   activeTabRef.value = 'home';
   visitedRef.value = { home: true, history: false, stats: false, settings: false };
   pendingHistoryDateRef.value = null;
@@ -126,6 +151,7 @@ export function resetMainTab(): void {
 
 /** 主壳 onLoad 时调用（冷启动与 reLaunch 触发；navigateBack 不触发） */
 export function onMainShellLoad(): void {
+  pendingTabOnShow = null;
   if (preserveTabOnNextLoad) {
     preserveTabOnNextLoad = false;
     return;
