@@ -21,7 +21,7 @@ import {
 /**
  * 当日全部事件详情页（设计稿 v2.0.1 · 独立二级页）
  *
- * - 固定顶栏 + 横向分类筛选胶囊 + 「仅看有效事件（≥1分钟）」+ 正倒序切换；
+ * - 固定顶栏 + 3×2 两行均分分类筛选胶囊 + 「仅看有效事件（≥1分钟）」+ 正倒序切换；
  * - 数据来自历史 Tab 写入的共享内存缓存（0ms 首屏），缺失时按 dayKey 兜底拉取；
  * - 每次触底追加 40 条（普通数组 + shallowRef 切片，原生 list-view 复用）；
  * - 页面销毁释放页面内普通数组与响应式切片引用。
@@ -74,17 +74,24 @@ let fetchSeq = 0;
 let unmounted = false;
 
 const hasMore = computed(() => renderedCount.value < filteredCount.value);
-/** 横向胶囊行宽度：uni-app x 原生 scroll-view 需要内容显式宽于容器才可横向滚动 */
-const filtersRowStyle = computed(() => {
-  // scroll-view 左右内边距（20 + 20）
-  let width = 40;
-  for (const f of HISTORY_FILTERS) {
-    const digits = String(counts.value[f.key] ?? 0).length;
-    // 单胶囊：左右 padding 12*2 + 左右边框 1*2 + 标签文字 + 空格 + 数字 + 字体缩放余量
-    width += f.label.length * 13 + digits * 8 + 38 + 7;
-  }
-  // 末尾额外留 buffer，防止大数字或系统大字体缩放裁切最右侧「离线」胶囊
-  return { width: `${width + 24}px` };
+interface FilterChipView {
+  key: HistoryFilterKey;
+  label: string;
+  count: number;
+  active: boolean;
+  hasRightGap: boolean;
+}
+
+/** 6 个分类按顺序排成 3×2 两行（每行 3 个，等宽均分，无横向滚动） */
+const filterRows = computed<FilterChipView[][]>(() => {
+  const items = HISTORY_FILTERS.map((f, idx) => ({
+    key: f.key,
+    label: f.label,
+    count: counts.value[f.key] ?? 0,
+    active: filter.value === f.key,
+    hasRightGap: idx % 3 !== 2,
+  }));
+  return [items.slice(0, 3), items.slice(3, 6)];
 });
 const headerBadge = computed(() => {
   if (filter.value === 'all' && !onlyValid.value)
@@ -275,22 +282,31 @@ function goBack() {
       </view>
     </view>
 
-    <!-- ========= 横向分类筛选胶囊 ========= -->
-    <scroll-view class="filters" direction="horizontal" :show-scrollbar="false">
-      <view class="filters__row flex flex-row items-center" :style="filtersRowStyle">
+    <!-- ========= 分类筛选胶囊（3×2 两行均分，无横向滚动） ========= -->
+    <view class="filters">
+      <view
+        v-for="(row, rowIdx) in filterRows"
+        :key="rowIdx"
+        class="filters__row"
+        :class="{ 'filters__row--second': rowIdx === 1 }"
+      >
         <view
-          v-for="f in HISTORY_FILTERS"
-          :key="f.key"
+          v-for="item in row"
+          :key="item.key"
           class="fchip"
-          :class="{ 'fchip--active': filter === f.key }"
-          @click="selectFilter(f.key)"
+          :class="{ 'fchip--active': item.active, 'fchip--mr': item.hasRightGap }"
+          @click="selectFilter(item.key)"
         >
-          <text class="fchip__text" :class="{ 'fchip__text--active': filter === f.key }">
-            {{ f.label }} {{ counts[f.key] }}
+          <text
+            class="fchip__text"
+            :class="{ 'fchip__text--active': item.active }"
+            :max-lines="1"
+          >
+            {{ item.label }} {{ item.count }}
           </text>
         </view>
       </view>
-    </scroll-view>
+    </view>
 
     <!-- ========= 辅助控制条：仅看有效事件 + 时间排序 ========= -->
     <view class="subbar flex items-center justify-between">
@@ -408,27 +424,43 @@ function goBack() {
 }
 
 /* ------------------------------------------------------------------ */
-/*  横向分类筛选胶囊                                                     */
+/*  分类筛选胶囊（3×2 两行均分，无横向滚动）                             */
 /* ------------------------------------------------------------------ */
 .filters {
   flex-shrink: 0;
   width: 100%;
+  box-sizing: border-box;
+  padding-top: 2px;
+  padding-bottom: 10px;
+  padding-left: 20px;
+  padding-right: 20px;
 
   &__row {
-    padding-top: 2px;
-    padding-bottom: 10px;
-    padding-left: 20px;
-    padding-right: 20px;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+
+    &--second {
+      margin-top: 8px;
+    }
   }
 }
 
 .fchip {
-  flex-shrink: 0;
-  margin-right: 7px;
-  padding: 6px 12px;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 8px;
   border-radius: 999px;
   border: 1px solid $color-border;
   background-color: $color-card;
+
+  &--mr {
+    margin-right: 8px;
+  }
 
   &--active {
     border-color: $color-primary;
@@ -440,7 +472,10 @@ function goBack() {
     font-size: 12px;
     line-height: 17px;
     color: $color-text-secondary;
+    text-align: center;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 
     &--active {
       color: $color-white;
