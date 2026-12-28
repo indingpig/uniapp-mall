@@ -1,4 +1,5 @@
 import { CACHE_KEY } from '@/constants/cache';
+import { readStorageObject } from '@/utils/storage';
 
 /**
  * 监控设置（本地持久化，后端暂无对应接口）——设置页与设备详情页（规范 5.5
@@ -50,12 +51,12 @@ export const DEFAULT_MONITOR_SETTINGS: MonitorSettings = {
   keepAlive: true,
 };
 
-/** 读取监控设置：损坏数据/首启回默认值；旧记录缺新键（如 stateChangeAlert）自动补默认 */
+/** 读取监控设置：损坏数据/首启回默认值；兼容旧版 JSON 字符串缓存与缺新键自动补默认 */
 export function loadMonitorSettings(): MonitorSettings {
   try {
-    const saved = uni.getStorageSync(CACHE_KEY.MONITOR_SETTINGS);
-    if (saved && typeof saved === 'object')
-      return { ...DEFAULT_MONITOR_SETTINGS, ...saved };
+    const saved = readStorageObject(CACHE_KEY.MONITOR_SETTINGS);
+    if (saved)
+      return { ...DEFAULT_MONITOR_SETTINGS, ...saved as Partial<MonitorSettings> };
   }
   catch { /* 忽略损坏的本地数据 */ }
   return { ...DEFAULT_MONITOR_SETTINGS };
