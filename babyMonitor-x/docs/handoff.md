@@ -1,8 +1,8 @@
 # babyMonitor-x 迁移交接文档
 
-> **交接日期**：2026-12-27  
-> **当前分支**：`feat/babymonitor-x`（`HEAD`: `f25e934`，领先 `origin/feat/babymonitor-x` **12 个本地提交**，尚未 `git push`）  
-> **总体阶段**：**Phase 0 ～ Phase 5 已全部完成**，现已正式进入 **Phase 6（硬件联调终验、视觉回归与正式签发）**。
+> **交接日期**：2026-12-28  
+> **当前分支**：`feat/babymonitor-x`（本地提交均未 `git push`，已通过 Gitleaks 扫描）  
+> **总体阶段**：**Phase 0 ～ Phase 5 已全部完成，Phase 6 P0/P1 硬件联调与视觉回归已基本闭环**，现进入 **Phase 6 P2（30 分钟+ 保活长稳、正式包名/签名切换、旧版覆盖升级与 HMS Push 终验）**。
 
 ---
 
@@ -10,22 +10,12 @@
 
 ### 1.1 Git 状态
 
-- **当前分支**：`feat/babymonitor-x`，已跟踪工作区完全干净；
-- **领先远程的 12 个本地提交（按时间倒序）**：
-  1. `f25e934` `fix(babyMonitor-x): 加固 BLE 连接超时与配对页并升级 1.0.1`
-  2. `89ab2ed` `feat(babyMonitor-x): 完成 Phase 5 第二批 4 个硬件与调试页迁移`
-  3. `861818b` `docs(babyMonitor-x): 沉淀 uni-app x 蒸汽模式真机踩坑与多方案复盘手册`
-  4. `93f7fd8` `fix(babyMonitor-x): 改用纯 display 切换主 Tab 面板消除真机帧抖动`
-  5. `3ab5b6e` `fix(babyMonitor-x): 移除主壳离场 forwards 动画修复切回已访问 Tab 空白页`
-  6. `1baf6bf` `feat(babyMonitor-x): 完成 Phase 5 第一批 4 个家庭共享与设备信息页迁移`
-  7. `3fa658c` `fix(babyMonitor-x): 修复已登录冷启动可空 :style 闪退与历史时间线状态图标映射`
-  8. `d1bbe76` `feat(babyMonitor-x): 完成 Phase 4 Step 4b 其余 3 个主 Tab（History/Stats/Settings）迁移并接入主壳`
-  9. `a3d6118` `feat(babyMonitor-x): 完成 Phase 4 Step 4b 认证链路 3 页（login/register/account）迁移`
-  10. `69bec1b` `feat(babyMonitor-x): 完成 Phase 4 Step 4a 主 Tab 容器壳与 HomeTab 样板迁移`
-  11. `9d25ab4` `fix(babyMonitor-x): 替换废弃 CSS lines 为 max-lines 并收口输入弹框软键盘行为`
-  12. `2e8bd51` `fix(babyMonitor-x): 修复蒸汽模式编译问题并更新 Phase 1~3 真机 Go/No-Go 验收进度`
+- **当前分支**：`feat/babymonitor-x`，全量 12 个业务页 + 4 个主 Tab + 7 个公共组件 + 4 个 UTS 插件代码均已迁移并经真机实测；
+- **本轮 Phase 6 联调与验收已落盘的关键修复**（均已拆分为独立原子 commit，尚未推送远程）：
+  - 固件侧：Wi-Fi 15dBm 发射功率上限提前生效与底层 IDF 回落（`e4b3857`）、WS2812 RMT 静态单槽缓冲与 300µs 锁存复位加固（`a225b3b`）；
+  - App 配网与稳定性：配对页 `DEVICE_TOKEN` 拉取竞态/跨服缓存隔离/过期刷新（`809fa38`）、`firmware` 运行态与底部操作区多根 `<template>` 改具体 `<view>`（`5ca463f` 及后续底部收口）、退栈回首页 `CustomTabBar` 后台过渡丢失修复（`32fc008`）、`family-share` Vapor 列表崩溃与二维码保存相册落盘修复（`6097bb0`）、`uts-wavrec` 44B WAV 头 `fmt `/回补长度/截断修复、`useBabyMonitor` WS 建连同步设备元信息修复；
 - **工作区既有未跟踪文件（不属于本迁移任务，切勿误暂存/删除）**：
-  - `WYT_HIS_UNIAPP_HANDOFF.md`、`WYT_HIS_UNIAPP_PLAN.md`、`baby-monitor_v1.0.2_20261204.apk`
+  - `WYT_HIS_UNIAPP_HANDOFF.md`、`WYT_HIS_UNIAPP_PLAN.md`、`baby-monitor_v1.0.2_20261204.apk`、`local/`
 - **双轨冻结原则**：`../uniapp/` 处于冻结窗口，仅线上 P0 阻塞问题允许改动（须带 `[sync-x]` 前缀并登记在 [README.md](../README.md) §6）。
 
 ### 1.2 本地质量守卫现状（全绿）
@@ -33,9 +23,10 @@
 在 `babyMonitor-x/` 目录下均可秒级执行：
 
 ```bash
-pnpm run type-check   # tsc --noEmit：0 错误
-pnpm test             # node --test + tsx：44 / 44 通过
-pnpm run check:ucss   # 静态合规扫描：76 文件，0 违规
+pnpm run type-check        # tsc --noEmit：0 错误
+pnpm test                  # node --test + tsx：51 / 51 通过
+pnpm run check:ucss        # 静态合规扫描：76 文件，0 违规
+node scripts/check-uts.mjs # 4 个 UTS 插件本地 Kotlin 编译全通过
 ```
 
 ---
@@ -53,7 +44,7 @@ pnpm run check:ucss   # 静态合规扫描：76 文件，0 违规
 
 ### 自定义调试基座现状
 
-- **最新基座**：`v1.0.1`（`versionCode: 101`，测试 `appid: __UNI__1942E4D`，包名 `uni.app.UNI1942E4D`，云端调试证书），已于 2026-12-24 云端打包并安装至华为测试机；
+- **最新基座**：`v1.0.2`（`versionCode: 102`，测试 `appid: __UNI__1942E4D`，包名 `uni.app.UNI1942E4D`，云端调试证书），已于 2026-12-28 云端打包并安装至华为测试机（含修复后的 `uts-wavrec` WAV 头逻辑）；
 - **本地产物路径**（已被 `.gitignore` 忽略）：`babyMonitor-x/unpackage/debug/android_debug_vapor.apk`；
 - **本次摇树已打入全部 16 个内置模块**：
   `uni-storage`、`uni-prompt`、`uni-exit`、`uni-keyboard`、`uni-clipboard`、`uni-media`、`uni-showLoading`、`uni-getAppAuthorizeSetting`、`uni-openAppAuthorizeSetting`、`uni-websocket`、`uni-network`、`uni-getSystemInfo`、`uni-scanCode`、`uni-arrayBufferToBase64`、`uni-form`、`uni-list-view` + 全部 4 个 UTS 插件。
@@ -62,56 +53,37 @@ pnpm run check:ucss   # 静态合规扫描：76 文件，0 违规
 
 ## 3. 待办清单与接手优先级（Phase 6）
 
-### P0：收口 BLE 配网最后一步（预计 15 分钟）
+### P0：收口 BLE 配网闭环 — ✅ 已完成真机验收（2026-12-28）
 
-- **现状**：2026-12-24 真机 + ESP32 实测，BLE 扫描 → 连接 → 发现全部 11 个特征值（7 个配网特征值全映射） → 切入 Wi-Fi 页零崩溃 → 读 `DeviceInfo` → 刷新周边 Wi-Fi 列表 → 下发凭据 → 板子上报 `connecting_wifi` → `wifi_connected` **已全线跑通**。
-- **未完成点**：因为 `babyMonitor-x` 是独立空沙盒，本机 `CACHE_KEY.DEVICE_TOKEN` 为空，提交时未携带生产环境的 `DEVICE_TOKEN`，板子停在 `wifi_connected` 未能进入 `server_connected`。
-- **推荐改动**：
-  - 在 `babyMonitor-x/pages/pairing/index.uvue` 中复用 Phase 2 已迁入的 `ensureDeviceToken()`（见 [utils/firmwarePush.ts](../utils/firmwarePush.ts)，调用受 `ownerGuard` 保护的 `GET /api/baby/device-token`）；
-  - 当 `deviceToken.value` 为空且当前已登录 Owner 账号时，自动从服务端拉取并回填缓存；用户若在「高级设置」中手动输入，仍以手填值为准；
-  - 改动完成后热推真机，验证完整配网走到 `server_connected` 与成功弹框（含「沿用当前 Wi-Fi」、更换 Wi-Fi 模式与扫码填 Wi-Fi）。
+- 已完成 `pages/pairing/index.uvue` 与 `utils/firmwarePush.ts` 的 `DEVICE_TOKEN` 自动拉取回填、并发防重入、跨服缓存隔离与过期刷新；
+- 真机 + ESP32-S3 实测完整配网（BLE 扫描 → 连接 → 周边 Wi-Fi 列表 → 凭据下发 → `server_connected` → 成功弹框）与在线远程 `open_provision` + 「沿用当前 Wi-Fi」均全线跑通；板端 10 分钟连续推理堆稳态、15dBm 发射功率上限与 WS2812 RMT 锁存均实测通过。
 
-### P1：Phase 5 第二批与新基座能力真机实测（需连接手机 + ESP32）
+### P1：Phase 5 第二批与新基座能力真机实测 — ✅ 已完成真机验收（2026-12-28）
 
-1. **固件版本页 `pages/firmware/index.uvue`（LAN 直推 OTA）**
-   - 实测设备在线/最新态展示、检查更新、以及完整 **LAN 直推 OTA**（手机 64KB Range 分段下载 → 32KB 分片推送板子 → SHA-256 校验翻槽重启 → 回连确认新版本）。
-   - **前置预防**：`firmware/index.uvue` 的 3 步升级进度条目前仍使用 `<template v-for="(label, i) in STEP_LABELS">` 内嵌套 `<AppIcon v-if> / <text v-else>`，与 `pairing` 此前触发 `CDOMThread` `SIGSEGV` 的模板结构高度相似，建议实测前先参照 `pairing` 将其展开为 3 个静态 `<view>`。
-2. **数据采集页 `pages/collect/index.uvue` 与 `pages/ble-test/index.uvue`**
-   - 实测进页 BLE 自动寻址读板子 IP → `uts-wavrec` 原生直录长音频 WAV 落盘（确认零丢样与回读校验通过）→ `<list-view>` 日志滚动与「复制日志」（验证 `uni-clipboard` 新模块）。
-3. **家庭共享页 `pages/family-share/index.uvue` 新基座能力复验**
-   - 复测「复制邀请码/链接」（`uni-clipboard`）与「保存二维码到相册」（`uni-media` / `uni.saveImageToPhotosAlbum`），以及 `HomeTab` 剪贴板自动识别 6 位加入码。
+1. **固件版本页 `pages/firmware/index.uvue`（LAN 直推 OTA）**：✅ 通过
+   - 实测完整 LAN 直推 OTA（`v1.0.0 → v1.0.13`）：手机 64KB Range 分段下载 → 32KB 分片直推（58 分片、`1,897,504 B`、`33.5s @ 55 KB/s`）→ SHA-256 校验翻槽重启 → 回连确认「升级成功」，全程零崩溃；验完已刷回本地最新固件。
+2. **数据采集页 `pages/collect/index.uvue` 与 `pages/ble-test/index.uvue`**：✅ 通过
+   - 实测 `BOOT 3s` 开窗后 BLE 自动寻址 → `uts-wavrec` 原生直录建连 → `/rms` 实时电平 → 录音落盘零丢帧 → `<list-view>` 日志与 `uni-clipboard` 复制日志；
+   - 并在 `v1.0.2` 基座上逐字节核验落盘 `background_002.wav`（`598,060 B`）前 44 字节：`RIFF` / `598,052` / `WAVE` / `fmt ` / `data` / `598,016` 完全合法；
+   - `ble-test` 实测蓝牙初始化、扫描启停与日志渲染零崩溃。
+3. **家庭共享页 `pages/family-share/index.uvue` 与全页视觉回归**：✅ 通过
+   - 实测纯 TS 二维码直显、`uni-clipboard` 复制邀请文案、新建/撤销待确认邀请零崩溃、`uni-media` 保存二维码到 Android MediaStore 相册；
+   - 4 个主 Tab（`HomeTab`/`HistoryTab`/`StatsTab`/`SettingsTab`）与二级页（`device-detail`/`background-guard`/`account` 含修改称呼与修改密码弹框）全量截屏视觉回归零崩溃，已同步修复 `HomeTab` WS 直连时设备卡副标题停留在「等待连接」的问题。
 
-### P2：Phase 6 视觉回归、正式签发与长稳终验
+### P2：Phase 6 剩余终验与正式签发（下一步重点）
 
-1. **核心页视觉截屏比对**：主壳 4 Tab、登录/注册/账号、家庭共享、设备详情、固件版本、蓝牙配对在 Android 真机的状态栏避让、底部安全区、字体图标与圆角投影核对；
+1. **后台保活长稳测试**：华为 EMUI 与常规 Android 息屏 / 切后台 30 分钟+，确认 `:keepalive` 独立进程 WebSocket 心跳（当前已在 `background-guard` 验证常驻服务「运行中」、实时连接「在线」）与哭声通知送达；
 2. **切回正式发布配置**：
-   - `manifest.json` 切回正式 `appid`（`__UNI__F18597F`）、正式包名与正式发布签名；
+   - `manifest.json` 切回正式 `appid`（`__UNI__F18597F`）、正式包名与正式发布签名，并评估是否移除/隐藏 3 个开发探针页（`poc-probe`/`phase2-probe`/`phase3-probe`）；
    - **旧版 APK 覆盖升级测试**：在装有旧版 `uniapp/` APK 的手机上直接覆盖安装 `babyMonitor-x` 正式包，验证 `uni.getStorageSync` 既有登录态与缓存反序列化兼容（若异常须优雅降级重登，不得白屏/闪退）；
    - **HMS Push 终验**：在正式包名 + AGC 注册签名 SHA-256 下验证冷启取 Token 上报与强杀离线收推（当前调试基座报 `6003: certificate fingerprint error` 属预期）；
-3. **后台保活长稳测试**：华为 EMUI 与常规 Android 息屏 / 切后台 30 分钟+，确认 `:keepalive` 独立进程 WebSocket 心跳与哭声通知送达；
-4. **文档与分支收尾**：核销 [README.md](../README.md) §6 `[sync-x]` 清单，同步最新踩坑记录，并经人工确认后再执行 `git push` 或合并分支。
+3. **分支收尾**：核销 [README.md](../README.md) §6 `[sync-x]` 清单（当前为空），经人工确认后再执行 `git push` 或合并分支。
 
 ---
 
 ## 4. 关键踩坑与编码红线速查
 
-已有 7 类完整案例与真机排障三板斧（`logcat -b crash` / `JSConsole` / `screencap`）详见 **[docs/vapor-pitfalls.md](./vapor-pitfalls.md)**。以下补充 **2026-12-24 联调新发现的两条关键坑位**（尚未合并进 `vapor-pitfalls.md`，接手时务必知晓）：
-
-### 新坑 A：`bin-bluetooth` 在蒸汽模式（`lang="ts"`）下持续回调被一次销毁
-
-- **现象**：`discoverServices()` 始终只回调第 1 个系统特征值（`count = 1`），后续全部业务特征值被丢弃，报「未找到配对服务」；同理 `startScan` / `observe` 在回调触发 1 次后即失效。
-- **根因**：HBuilderX 5.39 蒸汽模式 V2 桥接生成器（`genProxyCodeV2`）只读取 `interface.uts` 接口方法上的 JSDoc **`/** @UTSJS.keepAlive */`**，不会从 `app-android/index.uts` 的实现类继承 `@UTSJS.keepAlive`，导致 `app-service.js` 中 `registerUTSInterface` 将三者全部标为 `keepAlive: false`。
-- **修复**：已在 `f25e934` 对 [uni_modules/bin-bluetooth/utssdk/interface.uts](../uni_modules/bin-bluetooth/utssdk/interface.uts) 的 `IScanner.startScan`、`IPeripheral.discoverServices`、`IPeripheral.observe` 补齐 `/** @UTSJS.keepAlive */`（仅影响 JS 代理层，免重打基座）。
-- **注意**：`bin-bluetooth` 是插件市场插件（v1.5.0，上游 `binbinbox/bluetooth-uts`），后续升级插件版本时切勿覆盖掉这 3 处 JSDoc 标注，建议同步向作者反馈。
-
-### 新坑 B：Vapor C++ `CDOMThread` `TemplateRenderElementSharedDataFieldTracker::Track` 空指针 `SIGSEGV`
-
-- **现象**：BLE 连接成功、切入 `currentStep = 'wifi'` 瞬间 App 原生崩溃（`signal 11 SIGSEGV`, `CDOMThread`, `TemplateRenderElementSharedDataFieldTracker::Track`）。
-- **根因**：同一渲染 flush tick 中，多根 `<template v-for>` 内嵌套 `v-if/v-else` 状态翻转，同时 `v-for` 内联比较（`connectingId === dev.deviceId`）触发的 `createSharedDataSelector` 与父级 `v-if` 卸载发生竞态，C++ 渲染跟踪器访问已释放节点空指针。
-- **修复与编码铁律**：
-  1. 静态短列表（如 3 步引导条）直接展开为具体 `<view>`，不用多根 `<template v-for>`；
-  2. 动态列表统一使用单根 `<view v-for>`，并用 `computed` 预先计算 `isBusy` / `selected` 等布尔字段，避免模板内直接写 `activeId === item.id` 触发 `createSharedDataSelector`；
-  3. 避免多层嵌套多根 `<template v-if>` / `<template v-else>`，改用具体 `<view>` 容器包裹。
+全部 11 类真机实战踩坑案例（含冷启动 `:style` 闪退、TabBar 后台过渡空白、Vapor `CDOMThread` 空指针 `SIGSEGV`、`bin-bluetooth` `@UTSJS.keepAlive`、`uts-wavrec` 44B WAV 头损坏与 `uni-file-system` 降级）与排障三板斧均已完整沉淀至 **[docs/vapor-pitfalls.md](./vapor-pitfalls.md)**。
 
 ---
 

@@ -13,7 +13,11 @@
 5. [Bug 5：CSS `lines: N` 真机截断失效并触发编译告警](#bug-5css-lines-n-真机截断失效并触发编译告警)
 6. [Bug 6：输入弹框软键盘顶飞固定顶栏 & 关框后键盘不收起](#bug-6输入弹框软键盘顶飞固定顶栏--关框后键盘不收起)
 7. [Bug 7：根 `uni.scss` 注入报错 & 自定义基座模块按需裁剪报错](#bug-7根-uniscss-注入报错--自定义基座模块按需裁剪报错)
-8. [附录：真机排障如何看监控日志（三板斧）](#附录真机排障如何看监控日志三板斧)
+8. [Bug 8：`bin-bluetooth` 持续回调触发一次即失效（`interface.uts` 缺 `@UTSJS.keepAlive`）](#bug-8bin-bluetooth-持续回调触发一次即失效interfaceuts-缺-utsjskeepalive)
+9. [Bug 9：Vapor `CDOMThread` 空指针 `SIGSEGV`（多根 `<template v-for/v-if>` 切换竞态）](#bug-9vapor-cdomthread-空指针-sigsegv多根-template-v-forv-if-切换竞态)
+10. [Bug 10：退栈回首页时 `CustomTabBar` 后台过渡丢失导致底栏空白](#bug-10退栈回首页时-customtabbar-后台过渡丢失导致底栏空白)
+11. [Bug 11：`uts-wavrec` 44B WAV 头静默损坏 & 未编入 `uni-file-system` 时相册保存降级](#bug-11uts-wavrec-44b-wav-头静默损坏--未编入-uni-file-system-时相册保存降级)
+12. [附录：真机排障如何看监控日志（三板斧）](#附录真机排障如何看监控日志三板斧)
 
 ---
 
@@ -192,6 +196,68 @@
 | **方案 A：根 `uni.scss` 改 `@use '@/styles/...' as *;` + 非核心 API `try/catch` 降级 + 阶段末统一重打一次基座（已采用）** | 路径改别名 `@/` + `@use ... as *`；剪贴板/相册/键盘收起均 `try/catch` 降级，等全部页面迁完再重打一次基座 | 开发期不必每加一个 API 就排队 20 分钟重打基座，同时零运行时崩溃 | 重打基座前，剪贴板自动识别等增强功能处于静默降级态 |
 | **方案 B：在探针页预先锚定全部内置 API 后再打基座** | 在首次打自定义基座前，把全项目将用到的所有 `uni.*` 模块提前在探针页引用一遍 | 整个迁移周期只需打一次自定义调试基座 | 需要提前盘全所有内置 API（漏一个仍需重打或降级） |
 | **方案 C：封装统一原生能力安全层 `utils/nativeSafe.ts`** | 把 `getClipboardData` / `setClipboardData` / `hideKeyboard` / `saveImageToPhotosAlbum` 收口成带降级和日志的统一工具函数 | 业务页面零重复 `try/catch` 样板代码 | 需在工具层维护封装 |
+
+---
+
+## Bug 8：`bin-bluetooth` 持续回调触发一次即失效（`interface.uts` 缺 `@UTSJS.keepAlive`）
+
+### 1. 现象
+- Android 真机连接 ESP32 后调用 `discoverServices()` 始终只回调第 1 个系统特征值（`count = 1`），后续全部自定义配网特征值被丢弃，页面报错「未找到配对服务」；同理 `startScan`、`observe` 在回调第 1 次后即静默停止。
+
+### 2. 为什么会这样
+- HBuilderX 5.39 蒸汽模式 V2 桥接生成器（`genProxyCodeV2`）生成 JS 代理代码时，**只读取 `interface.uts` 接口方法上的 JSDoc `/** @UTSJS.keepAlive */`**，不会从 `app-android/index.uts` 的实现类继承该注解；
+- 结果生成的 `registerUTSInterface` 将三者全部标成 `keepAlive: false`，原生侧第一次回调完毕便销毁 JS 回调句柄。
+
+### 3. 最终落地与注意
+- 在 `uni_modules/bin-bluetooth/utssdk/interface.uts` 为 `IScanner.startScan`、`IPeripheral.discoverServices`、`IPeripheral.observe` 补齐 `/** @UTSJS.keepAlive */`（Commit `f25e934`；仅影响 JS 代理层，免重打基座）；
+- `bin-bluetooth` 为插件市场插件（v1.5.0），后续升级插件版本时切勿覆盖这 3 处 JSDoc 标注。
+
+---
+
+## Bug 9：Vapor `CDOMThread` 空指针 `SIGSEGV`（多根 `<template v-for/v-if>` 切换竞态）
+
+### 1. 现象
+- 在 `pairing`（BLE 连接成功切入 `wifi` 步骤）、`family-share`（动态增删待确认邀请行）等状态切换瞬间，App 原生层直接闪退，`adb logcat -b crash` 报：
+  `signal 11 (SIGSEGV)`，`CDOMThread`，栈帧落在 `TemplateRenderElementSharedDataFieldTracker::Track`。
+
+### 2. 为什么会这样
+- 在同一渲染 flush tick 中，多根 `<template v-for>` 内嵌套 `v-if/v-else` 状态翻转，或 `v-for` 内联比较（如 `connectingId === dev.deviceId`）触发的 `createSharedDataSelector` 与父级 `v-if` 卸载发生竞态，导致 C++ 片段渲染跟踪器访问已释放节点空指针；多根 `<template v-else-if>` 在 `firmware` 升级状态流转中也存在同类风险。
+
+### 3. 最终落地与编码铁律
+1. 静态短列表（如 `pairing`/`firmware` 的 3 步进度条）直接展开为 3 个具体 `<view>`，不用多根 `<template v-for>`；
+2. 动态列表一律使用单根 `<view v-for>`（如 `family-share` 成员与待确认邀请列表，Commit `6097bb0`），并用 `computed` 预先计算布尔字段，避免模板内联比较触发 `createSharedDataSelector`；
+3. 会频繁发生状态翻转的多根节点（如 `firmware` 运行态区块与底部操作区）统一用具体 `<view>` 容器包裹替代 `<template v-else-if>`（Commit `5ca463f` 与后续底部操作区收口）。
+
+---
+
+## Bug 10：退栈回首页时 `CustomTabBar` 后台过渡丢失导致底栏空白
+
+### 1. 现象
+- 从「设置」Tab 进入二级页（如配网页 `pairing`），完成后通过 `navigateToMainTab('home')` 退栈并切回「首页」Tab；返回首页后，底部 `CustomTabBar` 第 4 个「设置」图标与文字整格消失（空白），直到再次点一下才恢复。
+
+### 2. 为什么会这样
+- `navigateToMainTab('home')` 先同步修改 `activeMainTab`，再执行 `uni.navigateBack()`；此时主壳 `pages/home/index` 仍处于 `onHide` 后台态；
+- `CustomTabBar` 离场项文字与图标带 40ms 延迟 CSS `transition`（`opacity` / `color`），在 Android Vapor 后台不可见页面里触发过渡时会被原生动画器丢弃或卡死在中间态，退栈恢复前台后停留在 `opacity: 0` / 白字白底。
+
+### 3. 最终落地与防复发
+- 在 `utils/mainTab.ts` 引入延迟队列：二级页调用 `navigateToMainTab` 退栈时先记入 `pendingMainTab`，待 `pages/home/index` 触发 `onShow`（`onMainShellShow()`）后再切 Tab；
+- `CustomTabBar` 新增 `pageVisible` prop，页面不可见时通过 `.tabbar--no-anim` 将所有过渡置为 `0ms`（Commit `32fc008` + 单测守卫）。
+
+---
+
+## Bug 11：`uts-wavrec` 44B WAV 头静默损坏 & 未编入 `uni-file-system` 时相册保存降级
+
+### 1. 现象
+- **现象 A（采集 WAV 损坏）**：采集页原生直录显示保存成功、文件大小 `921,644 B`（与 `44 + samples * 2` 完全一致），但实读手机上生成 WAV 文件的前 44 字节发现：`fmt ` 块写成了 `fml `（`0x6C` 而非 `0x74`），且 `RIFF ChunkSize` 停在 `36`、`data` 长度停在 `0`，导致标准播放器与 Edge Impulse 均无法解析；
+- **现象 B（相册保存失败）**：家庭共享页点击「保存二维码到相册」弹 toast 提示不支持，即使基座已编入 `uni-media`。
+
+### 2. 为什么会这样
+- **A**：`uts-wavrec/utssdk/app-android/index.uts` 的 `wavHeaderBytes()` 误把 `'t'` (`0x74`) 写成 `'l'` (`0x6C`)；`openRecording()` 写了 `dataLen = 0` 占位头后，`finishWith()` 冲完尾窗直接 `raf?.close()` 漏掉了 `seek(0)` 回补头长度，且未对同名旧文件做 `setLength(0)` 截断。以往验收只看总字节数，未校验 RIFF 头；
+- **B**：`family-share` 原先用 `uni.getFileSystemManager()` 写临时 PNG 再传给 `uni.saveImageToPhotosAlbum`，但自定义基座未摇树编入 `uni-file-system`，调 `getFileSystemManager` 直接抛错进入兜底分支。
+
+### 3. 最终落地
+- 修复 `uts-wavrec` 全部 3 处问题，重打 `v1.0.2` 自定义调试基座后真机实测 `background_002.wav`（`598,060 B`），核验前 44 字节 `RIFF` / `598,052` / `WAVE` / `fmt ` / `data` / `598,016` 逐字节精准吻合；
+- `family-share` 在 `#ifdef APP` 下优先走 `uts-wavrec.saveWavBase64()` 直写应用私有目录后调用 `uni.saveImageToPhotosAlbum`，实测写入 Android MediaStore（Commit `6097bb0`）。
 
 ---
 
