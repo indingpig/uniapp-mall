@@ -617,7 +617,8 @@ onBeforeUnmount(() => {
         </view>
 
         <!-- ========= 下载与安装中（OTA 进行态） ========= -->
-        <template v-else-if="pageState === 'running'">
+        <!-- 用具体 <view> 包裹多根子节点，规避 Vapor 多根 <template v-else-if> 切换崩溃 -->
+        <view v-else-if="pageState === 'running'">
           <view class="card card--hero flex flex-col items-center">
             <view class="hero__icon-wrap">
               <view class="hero__circle hero__circle--green flex items-center justify-center">
@@ -710,7 +711,7 @@ onBeforeUnmount(() => {
               <text class="note-item__text text-main ml-2 flex-1">{{ line }}</text>
             </view>
           </view>
-        </template>
+        </view>
 
         <!-- ========= 升级成功 ========= -->
         <view v-else-if="pageState === 'success'" class="card card--hero flex flex-col items-center">
