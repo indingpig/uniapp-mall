@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { beforeEach, test } from 'node:test';
 import { uniMock } from './helpers/uni';
 import { CACHE_KEY } from '@/constants/cache';
-import { downloadFirmwareLocal, probeDevice, pushFirmwareToDevice } from '@/utils/firmwarePush';
+import { downloadFirmwareLocal, ensureDeviceToken, probeDevice, pushFirmwareToDevice } from '@/utils/firmwarePush';
 
 const DEVICE_IP = '192.168.1.50';
 const DEVICE_TOKEN = 'device-token-for-test';
@@ -26,6 +26,88 @@ beforeEach(() => {
   uniMock.reset();
   uniMock.seed(CACHE_KEY.DEVICE_TOKEN, DEVICE_TOKEN);
   uniMock.seed(CACHE_KEY.PAIRED_SERVER_URL, SERVER_WS);
+});
+
+/* ------------------------------ ensureDeviceToken ------------------------------ */
+
+test('ensureDeviceToken：无缓存时向默认服务器请求并写缓存', async () => {
+  uniMock.reset();
+  uniMock.seed(CACHE_KEY.PAIRED_SERVER_URL, SERVER_WS);
+  uniMock.seed(CACHE_KEY.FAMILY_OWNER, { token: 'family-token', name: 'owner' });
+  let seenUrl = '';
+  let seenHeader: Record<string, string> | undefined;
+  uniMock.handleRequest((opt) => {
+    seenUrl = opt.url;
+    seenHeader = opt.header;
+    opt.success?.({ statusCode: 200, data: { data: { token: 'fresh-device-token' } } });
+  });
+
+  assert.equal(await ensureDeviceToken(), 'fresh-device-token');
+  assert.equal(seenUrl, `${SERVER_HTTP}/api/baby/device-token`);
+  assert.equal(seenHeader?.['X-Family-Token'], 'family-token');
+  assert.equal(uniMock.peek(CACHE_KEY.DEVICE_TOKEN), 'fresh-device-token');
+});
+
+test('ensureDeviceToken：默认服务器命中本机缓存时不再发请求', async () => {
+  let requests = 0;
+  uniMock.handleRequest(() => {
+    requests++;
+  });
+  assert.equal(await ensureDeviceToken(), DEVICE_TOKEN);
+  assert.equal(requests, 0);
+});
+
+test('ensureDeviceToken：force=true 忽略缓存强制重取并更新缓存', async () => {
+  let requests = 0;
+  uniMock.handleRequest((opt) => {
+    requests++;
+    assert.equal(opt.url, `${SERVER_HTTP}/api/baby/device-token`);
+    opt.success?.({ statusCode: 200, data: { data: { token: 'rotated-device-token' } } });
+  });
+
+  assert.equal(await ensureDeviceToken(true), 'rotated-device-token');
+  assert.equal(requests, 1);
+  assert.equal(uniMock.peek(CACHE_KEY.DEVICE_TOKEN), 'rotated-device-token');
+});
+
+test('ensureDeviceToken：指定非默认服务器时忽略本机缓存且不污染默认缓存', async () => {
+  const seenUrls: string[] = [];
+  uniMock.handleRequest((opt) => {
+    seenUrls.push(opt.url);
+    opt.success?.({ statusCode: 200, data: { data: { token: 'new-server-token' } } });
+  });
+
+  // 传入 ws 地址：内部转成 REST 基址，且不把默认服务器的旧缓存当新服务器令牌返回
+  const token = await ensureDeviceToken(false, 'ws://other.example:3001/ws');
+  assert.equal(token, 'new-server-token');
+  assert.deepEqual(seenUrls, ['http://other.example:3001/api/baby/device-token']);
+  // 默认服务器缓存保持旧值，不被新服务器令牌覆盖
+  assert.equal(uniMock.peek(CACHE_KEY.DEVICE_TOKEN), DEVICE_TOKEN);
+  // 再取默认服务器令牌仍命中旧缓存，不再发请求
+  assert.equal(await ensureDeviceToken(), DEVICE_TOKEN);
+  assert.equal(seenUrls.length, 1);
+});
+
+test('ensureDeviceToken：指定非默认服务器请求失败返回空串而非本机旧缓存', async () => {
+  uniMock.handleRequest((opt) => {
+    opt.fail?.({ errMsg: 'request:fail timeout' });
+  });
+
+  assert.equal(await ensureDeviceToken(false, 'http://new.example:3001'), '');
+  assert.equal(uniMock.peek(CACHE_KEY.DEVICE_TOKEN), DEVICE_TOKEN);
+});
+
+test('ensureDeviceToken：非默认服务器 force=true 不清掉默认服务器缓存', async () => {
+  let requests = 0;
+  uniMock.handleRequest((opt) => {
+    requests++;
+    assert.equal(opt.url, 'http://new.example:3001/api/baby/device-token');
+    opt.success?.({ statusCode: 200, data: { data: { token: 'new-server-token' } } });
+  });
+
+  assert.equal(await ensureDeviceToken(true, 'http://new.example:3001'), 'new-server-token');
+  assert.equal(requests, 1);
+  assert.equal(uniMock.peek(CACHE_KEY.DEVICE_TOKEN), DEVICE_TOKEN);
 });
 
 /* ------------------------------ probeDevice ------------------------------ */

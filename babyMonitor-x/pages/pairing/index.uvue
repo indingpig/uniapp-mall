@@ -6,10 +6,10 @@ import { colors } from '@/constants/colors';
 import { useBLE } from '@/hooks/useBLE';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
 import { resolveAppModal, showAppModal } from '@/utils/appModal';
-import { getFamilyRole } from '@/utils/family';
+import { getFamilyRole, toApiBase } from '@/utils/family';
 import { ensureDeviceToken } from '@/utils/firmwarePush';
 import { navigateToMainTab } from '@/utils/mainTab';
-import { isValidServerUrl, resolveServerUrl } from '@/utils/server';
+import { isValidServerUrl, resolveApiBaseUrl, resolveServerUrl } from '@/utils/server';
 import { getConnectedSsid, scanWifiQr } from '@/utils/wifi';
 
 /**
@@ -73,33 +73,123 @@ const wifiPass = ref('');
 const showPassword = ref(false);
 // 服务器地址优先级：上次配对成功写入的值 > 构建期环境变量 > 空（手填）
 const serverUrl = ref(resolveServerUrl());
+/** 规范化服务器 REST 基址：去首尾空白与尾随斜杠（与 firmwarePush 的 normalizeApiBaseUrl 对齐） */
+function normalizeTokenBase(url: string): string {
+  return url.trim().replace(/\/+$/, '');
+}
+
 // 设备令牌：与家人 token 分开的设备凭证，配网时写入板子 NVS 并存本机复用
-const deviceToken = ref((uni.getStorageSync(CACHE_KEY.DEVICE_TOKEN) as string) || '');
-let deviceTokenFetching = false;
+const deviceToken = ref(String(uni.getStorageSync(CACHE_KEY.DEVICE_TOKEN) || '').trim());
+/** 最近一次由本机缓存/自动回填/强制刷新写入输入框的令牌（用于区分用户手填） */
+let autoTokenValue = deviceToken.value;
+/** 上述自动令牌对应的服务器 REST 基址（服务器改了要按新地址重新拉取） */
+let autoTokenBase = autoTokenValue ? normalizeTokenBase(resolveApiBaseUrl()) : '';
+/** 在途令牌拉取任务（同一服务器复用 Promise，不同服务器排队） */
+let deviceTokenFetchTask: Promise<void> | null = null;
+let deviceTokenFetchBase = '';
+/** 在途任务是否为强制刷新（非强制在途任务不能吞掉 force 请求） */
+let deviceTokenFetchForce = false;
+/** 本页会话是否已自动强制刷新过一次令牌（避免 auth 失败后死循环自动重发） */
+let tokenAutoRefreshUsed = false;
+
+/** 当前表单指向的服务器 REST 基址：合法 serverUrl 优先，为空/非法回落默认解析 */
+function currentTargetTokenBase(): string {
+  const url = serverUrl.value.trim();
+  return normalizeTokenBase(isValidServerUrl(url) ? toApiBase(url) : resolveApiBaseUrl());
+}
+
+/** 输入框里的令牌是否由用户本次手动编辑（与本机缓存/自动回填值不同） */
+function isDeviceTokenManual(): boolean {
+  const token = deviceToken.value.trim();
+  return token.length > 0 && token !== autoTokenValue;
+}
+
+/** 把拉取到的令牌回填到输入框（绝不覆盖用户手填内容），并记录来源服务器 */
+function applyFetchedToken(token: string, base: string) {
+  if (!token || isDeviceTokenManual())
+    return;
+  deviceToken.value = token;
+  autoTokenValue = token;
+  autoTokenBase = base;
+  console.warn('[pairing] deviceToken auto-filled from server');
+}
 
 /**
- * 已登录 Owner 且本机无设备令牌时，自动从服务端拉取并回填（与固件页同一来源）。
- * 用户手动输入的值优先：仅在输入框为空时回填，不覆盖手填内容。
+ * 拉取并回填设备令牌（复用在途任务）：
+ * - 同一服务器已有在途请求：非强制请求直接复用；force 请求仅在在途任务本身也是
+ *   强制刷新时复用，否则排队等它收口后重新发起强制刷新
+ * - 不同服务器的在途请求：先等它收口，再按新服务器重新发起
  */
-async function fillDeviceTokenIfOwner() {
-  if (deviceToken.value || deviceTokenFetching)
-    return;
-  if (getFamilyRole() !== 'owner')
-    return;
-  deviceTokenFetching = true;
-  try {
-    const token = await ensureDeviceToken();
-    if (token && !deviceToken.value) {
-      deviceToken.value = token;
-      console.warn('[pairing] deviceToken auto-filled from server');
-    }
+function fetchDeviceTokenTask(targetBase: string, force: boolean): Promise<void> {
+  if (deviceTokenFetchTask) {
+    if (deviceTokenFetchBase === targetBase && (!force || deviceTokenFetchForce))
+      return deviceTokenFetchTask;
+    return deviceTokenFetchTask.then(() => fetchDeviceTokenTask(targetBase, force));
   }
-  catch (e) {
-    console.warn('[pairing] deviceToken auto-fill failed:', e);
+  deviceTokenFetchBase = targetBase;
+  deviceTokenFetchForce = force;
+  const task = (async () => {
+    try {
+      const token = await ensureDeviceToken(force, targetBase);
+      if (token) {
+        applyFetchedToken(token, targetBase);
+      }
+      else if (!isDeviceTokenManual() && autoTokenBase && autoTokenBase !== targetBase) {
+        // 目标服务器拉取失败且原自动令牌属于另一台服务器：清掉，避免误发给新服务器
+        deviceToken.value = '';
+        autoTokenValue = '';
+        autoTokenBase = '';
+      }
+    }
+    catch (e) {
+      console.warn('[pairing] deviceToken auto-fill failed:', e);
+    }
+    finally {
+      deviceTokenFetchTask = null;
+      deviceTokenFetchBase = '';
+      deviceTokenFetchForce = false;
+    }
+  })();
+  deviceTokenFetchTask = task;
+  return task;
+}
+
+/**
+ * 已登录 Owner 时自动从服务端拉取并回填（与固件页同一来源）。
+ * 用户手动输入的值优先：手填内容绝不覆盖；自动值在服务器地址变化时按新服务器重拉。
+ */
+function fillDeviceTokenIfOwner(): Promise<void> {
+  if (getFamilyRole() !== 'owner')
+    return Promise.resolve();
+  if (isDeviceTokenManual())
+    return Promise.resolve();
+  const targetBase = currentTargetTokenBase();
+  if (!deviceTokenFetchTask && deviceToken.value.trim() && autoTokenBase === targetBase)
+    return Promise.resolve();
+  return fetchDeviceTokenTask(targetBase, false);
+}
+
+/**
+ * 配对返回 server_auth / auth_required 且当前令牌非本次手填、身份为 Owner 时，
+ * 自动强制刷新一次令牌并更新输入框（不自动重发 pair，避免死循环）。
+ * @returns true = 已刷新出新令牌（提示用户重新点击配对）
+ */
+async function tryRefreshStaleDeviceToken(): Promise<boolean> {
+  if (getFamilyRole() !== 'owner' || isDeviceTokenManual() || tokenAutoRefreshUsed)
+    return false;
+  tokenAutoRefreshUsed = true;
+  const targetBase = currentTargetTokenBase();
+  const before = deviceToken.value.trim();
+  // 刷新期间保持 pairing 态禁用 CTA，避免并发 pair()
+  currentStep.value = 'pairing';
+  try {
+    await fetchDeviceTokenTask(targetBase, true);
   }
   finally {
-    deviceTokenFetching = false;
+    currentStep.value = 'wifi';
   }
+  const after = deviceToken.value.trim();
+  return after.length > 0 && after !== before;
 }
 
 const scanAttempted = ref(false);
@@ -121,6 +211,11 @@ let pageToastTimer: ReturnType<typeof setTimeout> | null = null;
 watch(wifiPass, () => {
   if (passwordError.value)
     passwordError.value = false;
+});
+
+// 更换服务器地址后，允许新的 auth 失败再自动强制刷新一次令牌
+watch(serverUrl, () => {
+  tokenAutoRefreshUsed = false;
 });
 
 /** 深色 toast：显示 2.5s 自动消失（规范 5.4 失败分级 ②） */
@@ -439,19 +534,27 @@ async function onStartPair() {
   }
   passwordError.value = false;
   modalDismissed.value = false;
-  if (!deviceToken.value)
-    await fillDeviceTokenIfOwner();
+  // 先同步切到 pairing（按钮立即禁用、phase 离开 wifi），防止等待令牌/写 BLE
+  // 期间重复点击重入导致并发 pair() 撞同一条 BLE 连接；失败分支按既有逻辑回 wifi
+  const trimmedToken = deviceToken.value.trim();
+  if (trimmedToken !== deviceToken.value)
+    deviceToken.value = trimmedToken;
   currentStep.value = 'pairing';
-  if (deviceToken.value)
-    uni.setStorageSync(CACHE_KEY.DEVICE_TOKEN, deviceToken.value);
+  await fillDeviceTokenIfOwner();
+  const token = deviceToken.value.trim();
+  deviceToken.value = token;
   const result = await pair(
     wifiSSID.value,
     wifiPass.value,
     serverUrl.value,
-    deviceToken.value,
+    token,
     { reuseWifi: reuseWifi.value },
   );
   if (result.success) {
+    // 仅在配对成功后落盘令牌（与 useBLE 写入 PAIRED_SERVER_URL 的成功时机严格对齐）:
+    // 失败或非默认服试错时不能覆盖本机原默认服务器的令牌缓存
+    if (token)
+      uni.setStorageSync(CACHE_KEY.DEVICE_TOKEN, token);
     const now = new Date();
     pairedAtText.value = `今天 ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
     currentStep.value = 'done';
@@ -462,11 +565,21 @@ async function onStartPair() {
   }
   else {
     currentStep.value = 'wifi';
-    if (result.message === 'server_unreachable') {
-      showToast('WiFi 已连通，但服务器不可达：请启动后台服务或检查服务器地址');
+    if (result.message === 'server_auth' || result.message === 'auth_required') {
+      // 令牌过期/轮换路径：非手填且 Owner 时自动强制刷新一次（不自动重发）
+      if (await tryRefreshStaleDeviceToken()) {
+        showToast('设备令牌已过期，已自动刷新，请重新点击配对');
+      }
+      else if (result.message === 'server_auth') {
+        showToast('设备令牌被服务器拒绝：请核对高级设置里的 DEVICE_TOKEN 后重新配对');
+      }
+      else {
+        showAdvanced.value = true;
+        showToast('自动配网需核验设备令牌：请在高级设置填写 DEVICE_TOKEN，或按住设备 BOOT 键 3 秒重开配网');
+      }
     }
-    else if (result.message === 'server_auth') {
-      showToast('设备令牌被服务器拒绝：请核对高级设置里的 DEVICE_TOKEN 后重新配对');
+    else if (result.message === 'server_unreachable') {
+      showToast('WiFi 已连通，但服务器不可达：请启动后台服务或检查服务器地址');
     }
     else if (result.message === 'device_token') {
       showToast('设备令牌格式无效：请检查长度与字符（仅限字母数字 -_.）');
@@ -477,10 +590,6 @@ async function onStartPair() {
     }
     else if (result.message === 'provisioning_closed') {
       showToast('设备配网窗口已关闭：请按住设备 BOOT 键 3 秒重新开启');
-    }
-    else if (result.message === 'auth_required') {
-      showAdvanced.value = true;
-      showToast('自动配网需核验设备令牌：请在高级设置填写 DEVICE_TOKEN，或按住设备 BOOT 键 3 秒重开配网');
     }
     else if (result.message === 'ssid') {
       reuseWifi.value = false;
