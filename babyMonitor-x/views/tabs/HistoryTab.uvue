@@ -1,23 +1,21 @@
 <script setup lang="ts">
-import type { TimelineEvent } from '@/api/baby';
-import type { CardState } from '@/constants/babyStatus';
-import type { StatusEvent } from '@/utils/babyEvents';
+import type { TimelineRow } from '@/utils/historyTimeline';
 import { computed, onMounted, ref, shallowRef, watch } from 'vue';
 import { fetchHistoryRange } from '@/api/baby';
-import { EVENT_META, toCardState } from '@/constants/babyStatus';
-import { ICON_GLYPHS } from '@/constants/iconGlyphs';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
-import { fmtDuration, segmentsToEvents } from '@/utils/babyEvents';
+import { fmtDuration } from '@/utils/babyEvents';
+import { getHistoryCache, setHistoryCache, shouldRefreshHistoryCache } from '@/utils/historyCache';
+import { HISTORY_PREVIEW_LIMIT, buildHistorySnapshotKey, buildTimelineRows } from '@/utils/historyTimeline';
 import { consumeHistoryDrillDate, consumeLegacyDrillDate } from '@/utils/mainTab';
 import { hasLocalPairing } from '@/utils/storage';
 
 /**
  * 历史 Tab 面板（uni-app x 蒸汽模式 + UCSS 版）
  *
- * 改造要点：
- * - 顶层声明 styleIsolation: 'app' 复用全局原子类
- * - 时间线滚动区由 <scroll-view> 升级为原生 <list-view> + <list-item>
- * - 全量 px 单位、零 gap / 后代选择器 / 嵌套 <text>，图标全切 <AppIcon>，空态图切 .png
+ * 2026-12-28 轻量化：主 Tab 定位为「当日最近事件轻预览」——
+ * - 固定最多渲染前 PREVIEW_LIMIT(30) 条，移除主 Tab 无限滚动追加，主壳 DOM 恒定极小；
+ * - 当日总数超过上限时，列表末尾追加一键进入详情页的引导条；
+ * - 全量整理结果写入 historyCache，供独立二级页 pages/history-detail 0ms 首屏命中。
  */
 defineOptions({
   styleIsolation: 'app',
@@ -36,6 +34,7 @@ const { capsuleTopGap } = useCapsuleGap();
 /* ------------------------------------------------------------------ */
 const hasPairedDevice = ref<boolean>(true);
 const DAY_MS = 86_400_000;
+const PREVIEW_LIMIT = HISTORY_PREVIEW_LIMIT;
 const dayOffset = ref(0); // 0 = 今天
 
 function onTabShow() {
@@ -67,6 +66,11 @@ const subLineText = computed(() => {
   const d = selectedDate.value;
   return `周${'日一二三四五六'[d.getDay()]}`;
 });
+const selectedDayKey = computed(() => {
+  const start = new Date(selectedDate.value);
+  start.setHours(0, 0, 0, 0);
+  return start.getTime();
+});
 
 function shiftDay(delta: number) {
   const next = dayOffset.value + delta;
@@ -77,158 +81,95 @@ function shiftDay(delta: number) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  数据：当天记录 → 事件时间线 + 概要                                   */
+/*  数据：当天记录 → 时间线轻预览 + 概要                                 */
 /* ------------------------------------------------------------------ */
-interface TimelineRow {
-  key: string;
-  ts: number;
-  timeText: string;
-  glyph: string;
-  chipClass: string;
-  glyphClass: string;
-  title: string;
-  detail: string;
-}
-
-const PAGE_SIZE = 40;
-/** 全量记录存非响应式普通数组，避免 Vue 对上千条记录建深度 Proxy 阻塞 UI 线程 */
-let allRows: TimelineRow[] = [];
-/** 轻快照签名：切回「历史」Tab 若当天首条与总数未变则跳过重绘 */
+/** 轻快照签名：切回「历史」Tab 若当天首条与总数未变则跳过列表重绘 */
 let lastSnapshotKey = '';
+let loadedDayKey = 0;
+let loadSeq = 0;
 
 const visibleRows = shallowRef<TimelineRow[]>([]);
-const renderedCount = ref(0);
 const eventCount = ref(0);
 const cryCount = ref(0);
 const sleepMs = ref(0);
 const loading = ref(false);
-const hasMore = computed(() => renderedCount.value < eventCount.value);
+const hasPreviewOverflow = computed(() => eventCount.value > PREVIEW_LIMIT);
 
-const STATE_CHIP_CLASS: Record<CardState, string> = {
-  sleep: 'tl-row__chip--sleep',
-  awake: 'tl-row__chip--awake',
-  active: 'tl-row__chip--active',
-  noise: 'tl-row__chip--noise',
-  cry: 'tl-row__chip--cry',
-  offline: 'tl-row__chip--offline',
-};
-const STATE_GLYPH_CLASS: Record<CardState, string> = {
-  sleep: 'tl-row__glyph--sleep',
-  awake: 'tl-row__glyph--awake',
-  active: 'tl-row__glyph--active',
-  noise: 'tl-row__glyph--noise',
-  cry: 'tl-row__glyph--cry',
-  offline: 'tl-row__glyph--offline',
-};
-
-const META_TITLE: Record<string, string> = {
-  sleeping: '开始安睡',
-  awake: '开始清醒',
-  playing: '清醒活跃',
-  crying: '开始哭闹',
-  offline: '设备离线',
-};
-const META_SUB: Record<string, string> = {
-  sleeping: '音量回落至底噪区间',
-  awake: '有咿呀声活动',
-  playing: '持续发声，起伏较大',
-  crying: '哭声特征匹配',
-  offline: '连接中断',
-};
-const META_TITLE_CARRY: Record<string, string> = {
-  sleeping: '延续安睡（跨日）',
-  awake: '延续清醒（跨日）',
-  playing: '延续活跃（跨日）',
-  crying: '延续哭闹（跨日）',
-  offline: '延续离线（跨日）',
-};
-const META_SUB_CARRY: Record<string, string> = {
-  sleeping: '当日零点已处于安睡',
-  awake: '当日零点已处于清醒',
-  playing: '当日零点已处于活跃',
-  crying: '当日零点前开始哭闹',
-  offline: '当日零点前已离线',
-};
-
-function fmtTime(ts: number): string {
-  const d = new Date(ts);
-  return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
-}
-
-function loadMore() {
-  if (renderedCount.value >= allRows.length)
+function applyCachedDay(dayKey: number, entry: ReturnType<typeof getHistoryCache>) {
+  if (!entry)
     return;
-  const next = Math.min(allRows.length, renderedCount.value + PAGE_SIZE);
-  visibleRows.value = allRows.slice(0, next);
-  renderedCount.value = next;
+  sleepMs.value = entry.summary.sleepMs;
+  cryCount.value = entry.summary.cryCount;
+  eventCount.value = entry.rows.length;
+  const snapKey = buildHistorySnapshotKey(dayKey, entry.rows);
+  if (snapKey === lastSnapshotKey)
+    return;
+  lastSnapshotKey = snapKey;
+  visibleRows.value = entry.rows.slice(0, PREVIEW_LIMIT);
 }
 
 function loadDay() {
   if (!hasPairedDevice.value)
     return;
-  const start = new Date(selectedDate.value);
-  start.setHours(0, 0, 0, 0);
-  const dayKey = start.getTime();
-  const end = dayKey + DAY_MS;
-  const rangeEnd = Math.min(end, Date.now());
-  loading.value = true;
+  const dayKey = selectedDayKey.value;
+  const rangeEnd = Math.min(dayKey + DAY_MS, Date.now());
+  const seq = ++loadSeq;
+  if (loadedDayKey !== dayKey) {
+    // 切换日期先清掉旧数据，避免新日期下短暂显示前一天时间线；
+    // 同时重置快照签名：切去某天请求未完成/失败后立刻切回原日期时，
+    // 若签名残留会导致命中缓存却提前 return，出现「概要有数、列表空」。
+    loadedDayKey = dayKey;
+    lastSnapshotKey = '';
+    visibleRows.value = [];
+    eventCount.value = 0;
+    cryCount.value = 0;
+    sleepMs.value = 0;
+  }
+  const cached = getHistoryCache(dayKey);
+  // 命中缓存先 0ms 展示；缓存仍在有效期内（今天 60s / 过去日期不过期）则跳过
+  // 本次网络拉取与 2000+ 条 JSON 解析，避免切 Tab 时阻塞 UI / CDOMThread
+  if (cached) {
+    applyCachedDay(dayKey, cached);
+    if (!shouldRefreshHistoryCache(cached, dayKey, Date.now())) {
+      loading.value = false;
+      return;
+    }
+  }
+  loading.value = !cached;
   fetchHistoryRange(dayKey, rangeEnd)
     .then(({ segments, events, summary }) => {
+      if (seq !== loadSeq)
+        return;
+      const nextRows = buildTimelineRows(segments, events ?? []);
       sleepMs.value = summary.sleepMs;
       cryCount.value = summary.cryCount;
-      const nextRows = buildRows(segmentsToEvents(segments), events ?? []).sort((a, b) => b.ts - a.ts);
-      const snapKey = `${dayKey}:${nextRows.length}:${nextRows[0]?.key ?? ''}`;
       eventCount.value = nextRows.length;
+      setHistoryCache({
+        dayKey,
+        fetchedAt: Date.now(),
+        summary,
+        rows: nextRows,
+      });
+      const snapKey = buildHistorySnapshotKey(dayKey, nextRows);
       if (snapKey === lastSnapshotKey)
         return;
       lastSnapshotKey = snapKey;
-      allRows = nextRows;
-      const initialCount = Math.min(allRows.length, PAGE_SIZE);
-      visibleRows.value = allRows.slice(0, initialCount);
-      renderedCount.value = initialCount;
+      visibleRows.value = nextRows.slice(0, PREVIEW_LIMIT);
     })
     .catch(() => {})
     .finally(() => {
-      loading.value = false;
+      if (seq === loadSeq)
+        loading.value = false;
     });
 }
 
-function buildRows(
-  statusEvents: StatusEvent[],
-  noiseEvents: TimelineEvent[],
-): TimelineRow[] {
-  const statusRows = statusEvents.map((e, idx) => {
-    const state = toCardState(e.to);
-    const m = EVENT_META[state];
-    const carry = !e.startedInRange;
-    const title = carry
-      ? `${META_TITLE_CARRY[e.to] ?? '状态延续（跨日）'} · ${META_SUB_CARRY[e.to] ?? ''}`
-      : `${META_TITLE[e.to] ?? '状态切换'} · ${META_SUB[e.to] ?? ''}`;
-    const detail = e.durationMs >= 60_000 ? `持续 ${Math.round(e.durationMs / 60_000)} 分钟` : '短暂出现';
-    return {
-      key: `seg-${e.time}-${e.to}-${idx}`,
-      ts: e.time,
-      timeText: fmtTime(e.time),
-      glyph: ICON_GLYPHS[m.icon] ?? '',
-      chipClass: STATE_CHIP_CLASS[state],
-      glyphClass: STATE_GLYPH_CLASS[state],
-      title,
-      detail,
-    };
+function goDetail() {
+  uni.navigateTo({
+    url: `/pages/history-detail/index?dayKey=${selectedDayKey.value}`,
+    fail: () => {
+      uni.showToast({ title: '详情页打开失败，请重试', icon: 'none' });
+    },
   });
-  const noiseMeta = EVENT_META.noise;
-  const noiseGlyph = ICON_GLYPHS[noiseMeta.icon] ?? '';
-  const noiseRows: TimelineRow[] = noiseEvents.map(e => ({
-    key: `noise-${e.time}`,
-    ts: e.time,
-    timeText: fmtTime(e.time),
-    glyph: noiseGlyph,
-    chipClass: STATE_CHIP_CLASS.noise,
-    glyphClass: STATE_GLYPH_CLASS.noise,
-    title: '有动静 · 翻身声检测',
-    detail: '短暂出现',
-  }));
-  return [...statusRows, ...noiseRows];
 }
 
 const sleepText = computed(() => fmtDuration(sleepMs.value));
@@ -279,7 +220,7 @@ watch(visible, (v) => {
         </view>
       </view>
 
-      <!-- ========= 概要三栏 ========= -->
+      <!-- ========= 概要三栏（始终为当天全量口径） ========= -->
       <view class="summary bg-card rounded-card flex items-center">
         <view class="summary__col flex-1 flex flex-col items-center">
           <text class="summary__value text-main font-bold">{{ eventCount }}</text>
@@ -297,14 +238,23 @@ watch(visible, (v) => {
         </view>
       </view>
 
-      <!-- ========= 时间线（原生 list-view 承载长列表滚动） ========= -->
+      <!-- ========= 最近事件（固定上限轻预览，不无限滚动） ========= -->
       <view class="timeline bg-card rounded-card">
         <view class="timeline__head flex items-center justify-between">
-          <text class="timeline__title text-main font-semibold">时间线</text>
-          <text class="timeline__meta text-secondary">共 {{ eventCount }} 条 · 倒序</text>
+          <view class="timeline__head-left flex items-center">
+            <text class="timeline__title text-main font-semibold">最近事件</text>
+            <view v-if="hasPreviewOverflow" class="timeline__badge">
+              <text class="timeline__badge-text">前 {{ PREVIEW_LIMIT }} 条</text>
+            </view>
+          </view>
+          <view v-if="hasPreviewOverflow" class="timeline__link" @click="goDetail">
+            <text class="timeline__link-text">查看全部</text>
+            <AppIcon name="chevron-right" :size="14" color="primaryDeep" />
+          </view>
+          <text v-else class="timeline__meta text-secondary">共 {{ eventCount }} 条 · 倒序</text>
         </view>
         <view v-if="visibleRows.length > 0" class="timeline__scroll-wrap">
-          <list-view class="timeline__list" :lower-threshold="200" @scrolltolower="loadMore">
+          <list-view class="timeline__list">
             <list-item v-for="r in visibleRows" :key="r.key" type="tl-row" class="tl-item">
               <view class="tl-row flex items-start">
                 <text class="tl-row__time text-muted shrink-0">{{ r.timeText }}</text>
@@ -320,9 +270,13 @@ watch(visible, (v) => {
                 </view>
               </view>
             </list-item>
-            <list-item v-if="hasMore" key="load-more" type="tl-more" class="tl-item">
-              <view class="tl-more flex items-center justify-center" @click="loadMore">
-                <text class="tl-more__text text-secondary">加载更多（已显示 {{ renderedCount }} / {{ eventCount }}）</text>
+            <list-item v-if="hasPreviewOverflow" key="tl-entry" type="tl-entry" class="tl-item">
+              <view class="tl-entry" @click="goDetail">
+                <view class="tl-entry__body flex-1 flex flex-col min-w-0">
+                  <text class="tl-entry__title">查看当天全部 {{ eventCount }} 条记录</text>
+                  <text class="tl-entry__sub">主列表仅展示前 {{ PREVIEW_LIMIT }} 条 · 点此进入详情筛选</text>
+                </view>
+                <AppIcon name="chevron-right" :size="16" color="primaryDeep" />
               </view>
             </list-item>
           </list-view>
@@ -423,7 +377,7 @@ watch(visible, (v) => {
   }
 }
 
-/* ---------- 时间线（原生 list-view 承载卡内滚动） ---------- */
+/* ---------- 时间线（原生 list-view 承载，固定上限轻预览） ---------- */
 .timeline {
   margin-top: 14px;
   border: 1px solid $color-border;
@@ -438,10 +392,44 @@ watch(visible, (v) => {
     padding: 14px 16px 8px;
   }
 
+  &__head-left {
+    min-width: 0;
+  }
+
   &__title {
     font-family: $font-family-base;
     font-size: 16px;
     line-height: 22px;
+  }
+
+  &__badge {
+    margin-left: 6px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: $color-bg;
+  }
+
+  &__badge-text {
+    font-family: $font-family-base;
+    font-size: 10.5px;
+    line-height: 14px;
+    color: $color-text-secondary;
+  }
+
+  &__link {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 2px 0 2px 8px;
+  }
+
+  &__link-text {
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 600;
+    color: $color-primary-deep;
   }
 
   &__meta {
@@ -579,13 +567,34 @@ watch(visible, (v) => {
   }
 }
 
-.tl-more {
-  padding: 10px 0 12px;
+/* ---------- 溢出引导条（固定追加在预览列表末尾） ---------- */
+.tl-entry {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  margin: 8px 0 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background-color: $color-card-soft;
 
-  &__text {
+  &__body {
+    margin-right: 8px;
+  }
+
+  &__title {
     font-family: $font-family-base;
-    font-size: 12px;
+    font-size: 13px;
     line-height: 18px;
+    font-weight: 600;
+    color: $color-primary-deep;
+  }
+
+  &__sub {
+    margin-top: 2px;
+    font-family: $font-family-base;
+    font-size: 11px;
+    line-height: 16px;
+    color: $color-text-secondary;
   }
 }
 

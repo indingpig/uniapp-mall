@@ -1,4 +1,5 @@
 import { CACHE_KEY } from '@/constants/cache';
+import { clearHistoryCache } from '@/utils/historyCache';
 
 export const storage = {
   set<T>(key: string, value: T): void {
@@ -74,4 +75,5 @@ export function clearPairingRecords(): void {
    * 留着它等于让下一个登录者（哪怕是只读 member）仍能对设备做局域网直推
    * 刷写（直推端点只认这把令牌，不校验家庭角色）。 */
   uni.removeStorageSync(CACHE_KEY.DEVICE_TOKEN);
+  clearHistoryCache();
 }

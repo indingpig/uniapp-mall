@@ -3,6 +3,7 @@ import { CACHE_KEY } from '@/constants/cache';
 import { resolveAppModal } from '@/utils/appModal';
 import { resolveAppSheet } from '@/utils/appSheet';
 import { getFamilyRole } from '@/utils/family';
+import { clearHistoryCache } from '@/utils/historyCache';
 
 /**
  * 主壳单页 Tab 的模块级状态（uni-app x 蒸汽模式版）
@@ -147,6 +148,7 @@ export function resetMainTab(): void {
   activeTabRef.value = 'home';
   visitedRef.value = { home: true, history: false, stats: false, settings: false };
   pendingHistoryDateRef.value = null;
+  clearHistoryCache();
 }
 
 /** 主壳 onLoad 时调用（冷启动与 reLaunch 触发；navigateBack 不触发） */

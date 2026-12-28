@@ -25,6 +25,8 @@ const mockStore = new Map<string, unknown>();
 };
 
 const { clearFamilyIdentity, saveFamilyOwner } = await import('@/utils/family');
+const { clearHistoryCache, historyCacheSize, setHistoryCache } = await import('@/utils/historyCache');
+const { clearPairingRecords } = await import('@/utils/storage');
 const {
   consumeHistoryDrillDate,
   getActiveMainTab,
@@ -149,6 +151,45 @@ test('mainTab: 从二级页 navigateToMainTab 退栈时延迟到主壳 onShow �
   assert.equal(getActiveMainTab(), 'home');
   // 再次 onShow 幂等无操作
   assert.equal(onMainShellShow(), false);
+});
+
+test('跨账号/换服：clearFamilyIdentity、resetMainTab、clearPairingRecords 均清空历史缓存', () => {
+  const seed = (dayKey: number) => {
+    setHistoryCache({
+      dayKey,
+      fetchedAt: 1,
+      summary: {
+        sleepMs: 0,
+        cryCount: 0,
+        monitoredMs: 0,
+        offlineMs: 0,
+        eventCount: 0,
+        hasData: true,
+      },
+      rows: [],
+    });
+    assert.equal(historyCacheSize(), 1);
+  };
+
+  mockStore.clear();
+  clearHistoryCache();
+  saveFamilyOwner({ token: 't', name: '妈妈' });
+
+  // 身份清除（登出 / 被移除 / 401 全局清身份）
+  seed(1);
+  clearFamilyIdentity();
+  assert.equal(historyCacheSize(), 0);
+
+  // 主壳复位（登出 / 切换账号）
+  saveFamilyOwner({ token: 't2', name: '爸爸' });
+  seed(2);
+  resetMainTab();
+  assert.equal(historyCacheSize(), 0);
+
+  // 解除配对记录
+  seed(3);
+  clearPairingRecords();
+  assert.equal(historyCacheSize(), 0);
 });
 
 test('Phase 3 公共组件均符合 easycom 目录结构且声明 styleIsolation: app', () => {

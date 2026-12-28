@@ -14,6 +14,7 @@ import {
   DEVICE_NAME_PREFIX,
 } from '@/constants/ble';
 import { CACHE_KEY } from '@/constants/cache';
+import { clearHistoryCache } from '@/utils/historyCache';
 // #ifndef WEB
 import {
   characteristicOf,
@@ -579,6 +580,8 @@ export function useBLE() {
         paired.value = true;
         uni.setStorageSync(CACHE_KEY.PAIRED_DEVICE, { name: connectedDevice.value?.name ?? '' });
         uni.setStorageSync(CACHE_KEY.PAIRED_SERVER_URL, serverUrl);
+        // 服务器地址变更：清掉可能来自旧服务器的历史缓存
+        clearHistoryCache();
         // 只缓存 SSID 供「沿用 WiFi/兜底预填」用，**绝不缓存 WiFi 密码**
         if (!opts?.reuseWifi)
           uni.setStorageSync(CACHE_KEY.PAIRED_WIFI_SSID, ssid);

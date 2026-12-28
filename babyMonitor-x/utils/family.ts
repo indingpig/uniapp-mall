@@ -1,5 +1,6 @@
 import { ref } from 'vue';
 import { CACHE_KEY } from '@/constants/cache';
+import { clearHistoryCache } from '@/utils/historyCache';
 import { isValidServerUrl } from '@/utils/server';
 import { hasLocalPairing, readStorageObject, storage } from '@/utils/storage';
 import { joinURL } from '@/utils/tools';
@@ -101,6 +102,9 @@ export function clearFamilyIdentity(): void {
    * 家庭角色。身份一旦失效（登出/换号/被踢），残留令牌就等于把设备刷写
    * 权限留给了下一个登录者（哪怕只是只读 member）。 */
   storage.remove(CACHE_KEY.DEVICE_TOKEN);
+  /* 跨账号 / 换服隔离：历史缓存驻留内存不落盘、过去日期永不过期，
+   * 身份一旦清除必须一并清空，避免下一个账号/服务器读到旧数据 */
+  clearHistoryCache();
   syncFamilyRole();
 }
 

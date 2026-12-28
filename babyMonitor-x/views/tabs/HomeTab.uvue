@@ -31,6 +31,7 @@ import {
   useFamilyRole,
 } from '@/utils/family';
 import { ensureKeepAliveSynced, getKeepAliveWsState } from '@/utils/keepalive';
+import { clearHistoryCache } from '@/utils/historyCache';
 import { switchMainTab } from '@/utils/mainTab';
 import { isValidServerUrl, resolveServerUrl } from '@/utils/server';
 import { hasLocalPairing, storage } from '@/utils/storage';
@@ -669,6 +670,8 @@ function finalizeJoin(result: JoinResultData, server: string) {
   });
   storage.set(CACHE_KEY.PAIRED_SERVER_URL, server);
   storage.set(CACHE_KEY.PAIRED_DEVICE, { name: '宝宝监护器' });
+  // 换服加入家庭：清掉旧服务器的历史缓存
+  clearHistoryCache();
   ensureKeepAliveSynced();
   hasPairedDevice.value = true;
   reconnect();

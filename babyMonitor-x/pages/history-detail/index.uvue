@@ -1,0 +1,708 @@
+<script setup lang="ts">
+import type { HistoryCacheEntry } from '@/utils/historyCache';
+import type { HistoryFilterKey, TimelineRow } from '@/utils/historyTimeline';
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue';
+import { fetchHistoryRange } from '@/api/baby';
+import {
+  getHistoryCache,
+  setHistoryCache,
+  shouldRefreshHistoryCache,
+} from '@/utils/historyCache';
+import {
+  HISTORY_FILTERS,
+  HISTORY_PAGE_SIZE,
+  buildTimelineRows,
+  countTimelineByCategory,
+  normalizeDayKey,
+  queryTimelineRows,
+  timelineFilterLabel,
+} from '@/utils/historyTimeline';
+
+/**
+ * 当日全部事件详情页（设计稿 v2.0.1 · 独立二级页）
+ *
+ * - 固定顶栏 + 横向分类筛选胶囊 + 「仅看有效事件（≥1分钟）」+ 正倒序切换；
+ * - 数据来自历史 Tab 写入的共享内存缓存（0ms 首屏），缺失时按 dayKey 兜底拉取；
+ * - 每次触底追加 40 条（普通数组 + shallowRef 切片，原生 list-view 复用）；
+ * - 页面销毁释放页面内普通数组与响应式切片引用。
+ */
+defineOptions({
+  styleIsolation: 'app',
+});
+
+const DAY_MS = 86_400_000;
+
+/* ------------------------------------------------------------------ */
+/*  路由参数：dayKey（当日零点 ms）                                      */
+/* ------------------------------------------------------------------ */
+const dayKey = ref<number>(0);
+const titleText = computed(() => {
+  const d = new Date(dayKey.value);
+  return `${d.getMonth() + 1}月${d.getDate()}日 · 事件记录`;
+});
+
+/* ------------------------------------------------------------------ */
+/*  页面状态                                                            */
+/* ------------------------------------------------------------------ */
+const loading = ref(false);
+const loadFailed = ref(false);
+const totalCount = ref(0);
+const filter = ref<HistoryFilterKey>('all');
+const onlyValid = ref(false);
+const ascending = ref(false);
+const filteredCount = ref(0);
+const renderedCount = ref(0);
+const counts = ref<Record<HistoryFilterKey, number>>({
+  all: 0,
+  cry: 0,
+  sleep: 0,
+  awake: 0,
+  noise: 0,
+  offline: 0,
+});
+const visibleRows = shallowRef<TimelineRow[]>([]);
+/** 切换筛选/排序时递增，让 list-view 重建并回到顶部 */
+const listKey = ref(0);
+
+/** 全量行与当前筛选后的全量行（普通数组，不建立深度响应式） */
+let allRows: TimelineRow[] = [];
+let currentList: TimelineRow[] = [];
+/** 已成功展示过数据（含空数据缓存）标记：用于刷新失败提示判断 */
+let hasRenderedData = false;
+/** 请求序号：防止慢请求覆盖新数据 / 卸载后仍写状态 */
+let fetchSeq = 0;
+let unmounted = false;
+
+const hasMore = computed(() => renderedCount.value < filteredCount.value);
+/** 横向胶囊行宽度：uni-app x 原生 scroll-view 需要内容显式宽于容器才可横向滚动 */
+const filtersRowStyle = computed(() => {
+  // scroll-view 左右内边距（20 + 20）
+  let width = 40;
+  for (const f of HISTORY_FILTERS) {
+    const digits = String(counts.value[f.key] ?? 0).length;
+    // 单胶囊：左右 padding 12*2 + 左右边框 1*2 + 标签文字 + 空格 + 数字 + 字体缩放余量
+    width += f.label.length * 13 + digits * 8 + 38 + 7;
+  }
+  // 末尾额外留 buffer，防止大数字或系统大字体缩放裁切最右侧「离线」胶囊
+  return { width: `${width + 24}px` };
+});
+const headerBadge = computed(() => {
+  if (filter.value === 'all' && !onlyValid.value)
+    return `共 ${totalCount.value} 条`;
+  return `筛选 ${filteredCount.value} 条`;
+});
+const emptyTitle = computed(() => {
+  if (totalCount.value === 0 || (filter.value === 'all' && !onlyValid.value))
+    return '当天暂无事件记录';
+  if (onlyValid.value) {
+    if (filter.value === 'all')
+      return '当天暂无有效事件（≥1分钟）';
+    if (filter.value === 'noise')
+      return '「有动静」均为短暂事件';
+    return `「${timelineFilterLabel(filter.value)}」分类暂无有效事件（≥1分钟）`;
+  }
+  return `「${timelineFilterLabel(filter.value)}」分类当天暂无记录`;
+});
+const emptySub = computed(() => {
+  if (totalCount.value === 0)
+    return '设备当天还没有产生记录';
+  if (filter.value === 'offline' && !onlyValid.value)
+    return '设备全天连接稳定，未发生断连';
+  if (onlyValid.value)
+    return '可尝试关闭「仅看有效事件」或切换分类';
+  return '可尝试切换其它分类查看';
+});
+
+/* ------------------------------------------------------------------ */
+/*  列表重建 / 分页                                                      */
+/* ------------------------------------------------------------------ */
+function rebuildList(resetVisible: boolean) {
+  currentList = queryTimelineRows(allRows, {
+    filter: filter.value,
+    onlyValid: onlyValid.value,
+    order: ascending.value ? 'asc' : 'desc',
+  });
+  filteredCount.value = currentList.length;
+  if (resetVisible) {
+    renderedCount.value = Math.min(HISTORY_PAGE_SIZE, currentList.length);
+  }
+  else {
+    renderedCount.value = Math.min(
+      currentList.length,
+      Math.max(renderedCount.value, Math.min(HISTORY_PAGE_SIZE, currentList.length)),
+    );
+  }
+  visibleRows.value = currentList.slice(0, renderedCount.value);
+}
+
+function loadMore() {
+  if (renderedCount.value >= currentList.length)
+    return;
+  const next = Math.min(currentList.length, renderedCount.value + HISTORY_PAGE_SIZE);
+  visibleRows.value = currentList.slice(0, next);
+  renderedCount.value = next;
+}
+
+function applyEntry(entry: HistoryCacheEntry, resetVisible: boolean) {
+  allRows = entry.rows;
+  totalCount.value = allRows.length;
+  counts.value = countTimelineByCategory(allRows);
+  hasRenderedData = true;
+  rebuildList(resetVisible);
+}
+
+function resetFilters() {
+  filter.value = 'all';
+  onlyValid.value = false;
+  rebuildList(true);
+  listKey.value++;
+}
+
+/* ------------------------------------------------------------------ */
+/*  筛选交互                                                            */
+/* ------------------------------------------------------------------ */
+function selectFilter(key: HistoryFilterKey) {
+  if (filter.value === key)
+    return;
+  filter.value = key;
+  rebuildList(true);
+  listKey.value++;
+}
+
+function toggleOnlyValid() {
+  onlyValid.value = !onlyValid.value;
+  rebuildList(true);
+  listKey.value++;
+}
+
+function toggleSort() {
+  ascending.value = !ascending.value;
+  rebuildList(true);
+  listKey.value++;
+}
+
+/* ------------------------------------------------------------------ */
+/*  数据拉取                                                            */
+/* ------------------------------------------------------------------ */
+function loadDay(silent: boolean): void {
+  if (!dayKey.value)
+    return;
+  const seq = ++fetchSeq;
+  const targetDayKey = dayKey.value;
+  const rangeEnd = Math.min(targetDayKey + DAY_MS, Date.now());
+  if (!silent) {
+    loading.value = true;
+    loadFailed.value = false;
+  }
+  fetchHistoryRange(targetDayKey, rangeEnd)
+    .then(({ segments, events, summary }) => {
+      if (unmounted || seq !== fetchSeq || targetDayKey !== dayKey.value)
+        return;
+      const rows = buildTimelineRows(segments, events ?? []);
+      const entry: HistoryCacheEntry = {
+        dayKey: targetDayKey,
+        fetchedAt: Date.now(),
+        summary,
+        rows,
+      };
+      setHistoryCache(entry);
+      loadFailed.value = false;
+      // 缓存首屏之后的静默刷新不重置已加载条数，避免打断上滑浏览
+      applyEntry(entry, !silent || !hasRenderedData);
+    })
+    .catch(() => {
+      if (unmounted || seq !== fetchSeq)
+        return;
+      if (hasRenderedData) {
+        if (silent)
+          uni.showToast({ title: '刷新失败，已展示上次缓存', icon: 'none' });
+      }
+      else {
+        loadFailed.value = true;
+      }
+    })
+    .finally(() => {
+      if (!unmounted && seq === fetchSeq)
+        loading.value = false;
+    });
+}
+
+function retryLoad() {
+  loadDay(false);
+}
+
+/* ------------------------------------------------------------------ */
+/*  页面生命周期                                                        */
+/* ------------------------------------------------------------------ */
+onLoad((query) => {
+  dayKey.value = normalizeDayKey(query?.dayKey);
+  const cached = getHistoryCache(dayKey.value);
+  if (cached) {
+    applyEntry(cached, true);
+    if (shouldRefreshHistoryCache(cached, dayKey.value, Date.now()))
+      loadDay(true);
+  }
+  else {
+    loadDay(false);
+  }
+});
+
+onBeforeUnmount(() => {
+  unmounted = true;
+  fetchSeq++;
+  allRows = [];
+  currentList = [];
+  visibleRows.value = [];
+});
+
+function goBack() {
+  uni.navigateBack({
+    fail: () => uni.reLaunch({ url: '/pages/home/index' }),
+  });
+}
+</script>
+
+<template>
+  <view class="page">
+    <!-- ========= 固定顶栏 ========= -->
+    <view class="navbar">
+      <view class="navbar__back" @click="goBack">
+        <AppIcon name="chevron-left" :size="22" color="ink" />
+      </view>
+      <text class="navbar__title font-semibold">{{ titleText }}</text>
+      <view class="navbar__badge">
+        <text class="navbar__badge-text">{{ headerBadge }}</text>
+      </view>
+    </view>
+
+    <!-- ========= 横向分类筛选胶囊 ========= -->
+    <scroll-view class="filters" direction="horizontal" :show-scrollbar="false">
+      <view class="filters__row flex flex-row items-center" :style="filtersRowStyle">
+        <view
+          v-for="f in HISTORY_FILTERS"
+          :key="f.key"
+          class="fchip"
+          :class="{ 'fchip--active': filter === f.key }"
+          @click="selectFilter(f.key)"
+        >
+          <text class="fchip__text" :class="{ 'fchip__text--active': filter === f.key }">
+            {{ f.label }} {{ counts[f.key] }}
+          </text>
+        </view>
+      </view>
+    </scroll-view>
+
+    <!-- ========= 辅助控制条：仅看有效事件 + 时间排序 ========= -->
+    <view class="subbar flex items-center justify-between">
+      <view class="ctl" :class="{ 'ctl--active': onlyValid }" @click="toggleOnlyValid">
+        <view v-if="onlyValid" class="ctl__check flex items-center justify-center">
+          <AppIcon name="check" :size="11" color="primaryDeep" />
+        </view>
+        <view v-else class="ctl__ring" />
+        <text class="ctl__text" :class="{ 'ctl__text--active': onlyValid }">仅看有效事件（≥1分钟）</text>
+      </view>
+      <view class="sort" @click="toggleSort">
+        <text class="sort__text">时间{{ ascending ? '正序' : '倒序' }} ↕</text>
+      </view>
+    </view>
+
+    <!-- ========= 列表卡（原生 list-view 承载） ========= -->
+    <view class="body">
+      <view class="list-card">
+        <view v-if="visibleRows.length > 0" class="list-wrap">
+          <list-view
+            :key="listKey"
+            class="list"
+            :lower-threshold="200"
+            @scrolltolower="loadMore"
+          >
+            <list-item v-for="r in visibleRows" :key="r.key" type="tl-row" class="tl-item">
+              <view class="tl-row flex items-start">
+                <text class="tl-row__time text-muted shrink-0">{{ r.timeText }}</text>
+                <view
+                  class="tl-row__chip rounded-full flex items-center justify-center shrink-0 ml-3"
+                  :class="r.chipClass"
+                >
+                  <text class="tl-row__glyph" :class="r.glyphClass">{{ r.glyph }}</text>
+                </view>
+                <view class="flex-1 flex flex-col ml-3 min-w-0">
+                  <text class="tl-row__title text-main">{{ r.title }}</text>
+                  <text class="tl-row__sub text-secondary">{{ r.subText }}</text>
+                </view>
+              </view>
+            </list-item>
+            <list-item key="tl-foot" type="tl-foot" class="tl-item">
+              <view v-if="hasMore" class="tl-foot" @click="loadMore">
+                <text class="tl-foot__text text-secondary">上滑加载更多（已显示 {{ renderedCount }} / {{ filteredCount }}）</text>
+              </view>
+              <view v-else class="tl-foot">
+                <text class="tl-foot__text text-muted">— 已显示全部 {{ filteredCount }} 条记录 —</text>
+              </view>
+            </list-item>
+          </list-view>
+          <view class="list-fade" />
+        </view>
+
+        <view v-else-if="loading" class="empty-state flex flex-col items-center justify-center">
+          <text class="empty-state__text text-secondary">正在加载记录…</text>
+        </view>
+
+        <view v-else-if="loadFailed" class="empty-state flex flex-col items-center justify-center">
+          <AppIcon name="error" :size="34" color="empty" />
+          <text class="empty-state__title text-main">记录加载失败</text>
+          <text class="empty-state__sub text-secondary">请检查网络连接后重试</text>
+          <view class="empty-state__btn" @click="retryLoad">
+            <text class="empty-state__btn-text">重新加载</text>
+          </view>
+        </view>
+
+        <view v-else class="empty-state flex flex-col items-center justify-center">
+          <AppIcon name="clock-empty" :size="36" color="empty" />
+          <text class="empty-state__title text-main">{{ emptyTitle }}</text>
+          <text class="empty-state__sub text-secondary">{{ emptySub }}</text>
+          <view v-if="totalCount > 0" class="empty-state__btn" @click="resetFilters">
+            <text class="empty-state__btn-text">查看全部记录</text>
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<style lang="scss" scoped>
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background-color: $color-bg;
+}
+
+/* ------------------------------------------------------------------ */
+/*  固定顶栏                                                            */
+/* ------------------------------------------------------------------ */
+.navbar {
+  @include nav-back-row;
+  padding-left: 20px;
+  padding-right: 20px;
+
+  &__title {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__badge {
+    margin-left: 8px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid $color-border;
+    background-color: $color-card;
+    flex-shrink: 0;
+  }
+
+  &__badge-text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    color: $color-text-secondary;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  横向分类筛选胶囊                                                     */
+/* ------------------------------------------------------------------ */
+.filters {
+  flex-shrink: 0;
+  width: 100%;
+
+  &__row {
+    padding-top: 2px;
+    padding-bottom: 10px;
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+}
+
+.fchip {
+  flex-shrink: 0;
+  margin-right: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid $color-border;
+  background-color: $color-card;
+
+  &--active {
+    border-color: $color-primary;
+    background-color: $color-primary;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    color: $color-text-secondary;
+    white-space: nowrap;
+
+    &--active {
+      color: $color-white;
+      font-weight: 600;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  辅助控制条                                                          */
+/* ------------------------------------------------------------------ */
+.subbar {
+  flex-shrink: 0;
+  padding-left: 20px;
+  padding-right: 20px;
+  padding-bottom: 10px;
+}
+
+.ctl {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid $color-border;
+  background-color: $color-card;
+
+  &--active {
+    border-color: $color-primary;
+    background-color: $color-primary-soft;
+  }
+
+  &__check {
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    background-color: $color-white;
+    margin-right: 5px;
+  }
+
+  &__ring {
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    border: 1.5px solid $color-text-muted;
+    margin-right: 5px;
+  }
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    color: $color-text-secondary;
+
+    &--active {
+      color: $color-primary-deep;
+      font-weight: 600;
+    }
+  }
+}
+
+.sort {
+  padding: 5px 4px 5px 8px;
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    color: $color-text-secondary;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  列表卡                                                              */
+/* ------------------------------------------------------------------ */
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-left: 20px;
+  padding-right: 20px;
+  @include pb-safe(16px);
+}
+
+.list-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid $color-border;
+  border-radius: $radius-card;
+  background-color: $color-card;
+}
+
+.list-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.list {
+  flex: 1;
+}
+
+.list-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 14px;
+  pointer-events: none;
+  background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0), $color-card);
+}
+
+.tl-item {
+  padding: 0 16px;
+}
+
+.tl-row {
+  padding: 7px 0;
+
+  &__time {
+    width: 38px;
+    font-family: $font-family-base;
+    font-size: 12.5px;
+    line-height: 20px;
+  }
+
+  &__chip {
+    width: 32px;
+    height: 32px;
+
+    &--sleep {
+      background-color: $color-primary-soft;
+    }
+
+    &--awake {
+      background-color: $color-amber-soft;
+    }
+
+    &--active {
+      background-color: $color-orange-soft;
+    }
+
+    &--noise,
+    &--offline {
+      background-color: $color-card-soft;
+    }
+
+    &--cry {
+      background-color: $color-danger-soft;
+    }
+  }
+
+  &__glyph {
+    font-family: baby-monitor;
+    font-size: 16px;
+    line-height: 16px;
+    font-style: normal;
+    font-weight: normal;
+    text-align: center;
+
+    &--sleep {
+      color: $color-primary-deep;
+    }
+
+    &--awake {
+      color: $color-amber;
+    }
+
+    &--active {
+      color: $color-orange;
+    }
+
+    &--noise,
+    &--offline {
+      color: $color-warm-gray;
+    }
+
+    &--cry {
+      color: $color-danger;
+    }
+  }
+
+  &__title {
+    font-family: $font-family-base;
+    font-size: 13.5px;
+    line-height: 19px;
+    font-weight: 500;
+  }
+
+  &__sub {
+    margin-top: 2px;
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 16px;
+  }
+}
+
+.tl-foot {
+  padding: 10px 0 14px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 11.5px;
+    line-height: 17px;
+    text-align: center;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  加载 / 空态                                                         */
+/* ------------------------------------------------------------------ */
+.empty-state {
+  flex: 1;
+  padding: 36px 20px;
+
+  &__text {
+    font-family: $font-family-base;
+    font-size: 13px;
+    line-height: 19px;
+  }
+
+  &__title {
+    margin-top: 10px;
+    font-family: $font-family-base;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+    text-align: center;
+  }
+
+  &__sub {
+    margin-top: 4px;
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    text-align: center;
+  }
+
+  &__btn {
+    margin-top: 14px;
+    padding: 7px 16px;
+    border-radius: 999px;
+    border: 1px solid $color-primary;
+    background-color: $color-card;
+  }
+
+  &__btn-text {
+    font-family: $font-family-base;
+    font-size: 12px;
+    line-height: 17px;
+    font-weight: 600;
+    color: $color-primary-deep;
+  }
+}
+</style>

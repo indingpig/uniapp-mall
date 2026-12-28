@@ -2,7 +2,7 @@
 
 > **交接日期**：2026-12-28（晚间收工）  
 > **当前分支**：`feat/babymonitor-x`（已全部通过 Gitleaks 扫描并推送至 `origin/feat/babymonitor-x`）  
-> **总体阶段**：**Phase 0 ～ Phase 6 P1 及 P2 核心项（正式版 `v2.0.0` 自有证书打包、旧版 `v1.0.3` 原地覆盖升级、HMS Push 取 Token 验通、历史/统计性能优化、设计目录规范化）已全部完成**；剩余仅 2 项收尾：**① 回家实测强杀锁屏 HMS 离线哭声推送；② 拍板历史详情页 PRD（Q1～Q3）并落地 `pages/history-detail` + 发 `v2.0.1`**。
+> **总体阶段**：**Phase 0 ～ Phase 6 P1 及 P2 核心项（正式版 `v2.0.0` 自有证书打包、旧版 `v1.0.3` 原地覆盖升级、HMS Push 取 Token 与离线强杀收推验通、历史/统计性能优化、设计目录规范化、历史详情页按 PRD 落地）已全部完成**；剩余收尾：**用自有证书打 `v2.0.1 (201)` 正式发布包并做正式包真机验收，随后合入主分支**。
 
 ---
 
@@ -25,8 +25,8 @@
 
 ```bash
 pnpm run type-check        # tsc --noEmit：0 错误
-pnpm test                  # node --test + tsx：53 / 53 通过
-pnpm run check:ucss        # 静态合规扫描：72 文件，0 违规
+pnpm test                  # node --test + tsx：66 / 66 通过
+pnpm run check:ucss        # 静态合规扫描：75 文件，0 违规
 pnpm run gen:iconfont      # 读取仓根 ../design/宝宝监控App-图标库/ 生成 38 字形
 node scripts/check-uts.mjs # 4 个 UTS 插件本地 Kotlin 编译全通过
 ```
@@ -77,14 +77,15 @@ node scripts/check-uts.mjs # 4 个 UTS 插件本地 Kotlin 编译全通过
 
 1. **旧版 APK 覆盖升级与正式配置**：✅ 已完成真机验收（2026-12-28）
    - `manifest.json` 已切回正式 `appid: __UNI__F18597F`、`宝宝监护器`、`2.0.0 (200)`、正式图标，移除 3 个探针页，加固 `storage.ts` / `family.ts` / `monitorSettings.ts` 反序列化；自有证书包原地覆盖 `v1.0.3` 零崩溃。
-2. **HMS Push 终验（仅剩回家实测锁屏收推）**：
+2. **HMS Push 终验**：✅ 已完成真机验收（2026-12-28）
    - ✅ 真机取 Token 已通（`setResult:0`，零 `6003`）；
-   - ⏳ **待回家实测**：打开手机设置页「哭声提醒」，彻底划掉/强杀 `com.sheldon.babycry` 并锁屏，对着板子触发一次真实/模拟哭声，确认华为 HMS Core 离线推送直达锁屏（产品定位为白天小睡场景，不强求通宵保活；HMS 验通后华为机可按需开关后台守护）。
-3. **新需求：历史页轻预览 + 当日全量详情页（已出 PRD 与 5 屏设计稿，待拍板开发）**：
-   - 需求文档：[docs/history-detail-prd.md](./history-detail-prd.md)（见 §8 Q1～Q3 待确认项）；
-   - 5 屏高保真设计稿（含可交互原型 + 5 张 `@2x` PNG + 全景合图）：[design/宝宝监控App-历史页轻预览与详情-设计稿.html](../../design/宝宝监控App-历史页轻预览与详情-设计稿.html) 与 [design/宝宝监控App-历史页轻预览与详情-设计稿.png](../../design/宝宝监控App-历史页轻预览与详情-设计稿.png)；
-   - 拍板开发并验收后，版本号升至 `2.0.1 (201)` 用自有证书打一版覆盖升级（同步带入本次已验证的 `HistoryTab` / `StatsTab` 性能优化）。
-4. **分支收尾**：`README.md` §6 `[sync-x]` 清单为空；待上述 2 项收口后可合入主分支。
+   - ✅ **强杀 + 熄屏离线收推已通**：打开设置页「哭声提醒」后 `am force-stop com.sheldon.babycry`（`stopped=true`、`pidof` 无进程）→ 熄屏 → 服务端状态 `awake → crying` 触发 `[HMS] 离线推送 → sent`（华为受理 code `80000000`）→ 手机收到华为通道通知「宝宝哭了 / 检测到哭声，点开看看宝宝的状态」（通知 channel 为 `com.huawei.android.pushagent90072`，通知栏展示正常）。测试机未设置锁屏密码，亮屏直接进桌面，故锁屏样式未截图，但强杀离线送达链路已实测通过。测试完成后已把手机端「哭声提醒」恢复关闭（服务端 `cryAlertEnabled=false`）。
+3. **历史页轻预览 + 当日全量详情页**：🟡 已按拍板落地实现，待 `v2.0.1` 正式包验收
+   - 拍板结论：Q1 预览上限 **30 条**；Q2「查看全部 ›」**仅 `eventCount > 30` 时显示**；Q3 标配分类筛选 + 精确起止时间，并加 **「仅看有效事件（≥1分钟）」** 与 **正倒序切换**；
+   - 已落地：`utils/historyTimeline.ts`（时间线模型/分类/有效事件/排序）、`utils/historyCache.ts`（最近 3 天内存缓存 + 今日 60s 过期）、`tests/historyTimeline.test.ts`、`views/tabs/HistoryTab.uvue`（固定 30 条轻预览 + 溢出引导条）、`pages/history-detail/index.uvue`（已登记 `pages.json`）；
+   - 真机（`uni.app.UNI1942E4D` 调试基座）已验证：2000+ 条数据下主 Tab 仅 30 条 + 溢出引导条、0ms 缓存首屏、分类胶囊横向滚动、仅看有效事件过滤、正倒序切换、空态与重置筛选、40 条触底分批加载、返回后回历史 Tab；待自有证书打正式包复验；
+   - 需求文档：[docs/history-detail-prd.md](./history-detail-prd.md)；5 屏高保真设计稿：[design/宝宝监控App-历史页轻预览与详情-设计稿.html](../../design/宝宝监控App-历史页轻预览与详情-设计稿.html) / [.png](../../design/宝宝监控App-历史页轻预览与详情-设计稿.png)。
+4. **分支收尾**：`README.md` §6 `[sync-x]` 清单为空；待 `v2.0.1` 正式包验收后合入主分支。
 
 ---
 
