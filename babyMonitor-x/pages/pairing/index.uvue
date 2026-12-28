@@ -6,6 +6,8 @@ import { colors } from '@/constants/colors';
 import { useBLE } from '@/hooks/useBLE';
 import { useCapsuleGap } from '@/hooks/useCapsuleGap';
 import { resolveAppModal, showAppModal } from '@/utils/appModal';
+import { getFamilyRole } from '@/utils/family';
+import { ensureDeviceToken } from '@/utils/firmwarePush';
 import { navigateToMainTab } from '@/utils/mainTab';
 import { isValidServerUrl, resolveServerUrl } from '@/utils/server';
 import { getConnectedSsid, scanWifiQr } from '@/utils/wifi';
@@ -73,6 +75,33 @@ const showPassword = ref(false);
 const serverUrl = ref(resolveServerUrl());
 // 设备令牌：与家人 token 分开的设备凭证，配网时写入板子 NVS 并存本机复用
 const deviceToken = ref((uni.getStorageSync(CACHE_KEY.DEVICE_TOKEN) as string) || '');
+let deviceTokenFetching = false;
+
+/**
+ * 已登录 Owner 且本机无设备令牌时，自动从服务端拉取并回填（与固件页同一来源）。
+ * 用户手动输入的值优先：仅在输入框为空时回填，不覆盖手填内容。
+ */
+async function fillDeviceTokenIfOwner() {
+  if (deviceToken.value || deviceTokenFetching)
+    return;
+  if (getFamilyRole() !== 'owner')
+    return;
+  deviceTokenFetching = true;
+  try {
+    const token = await ensureDeviceToken();
+    if (token && !deviceToken.value) {
+      deviceToken.value = token;
+      console.warn('[pairing] deviceToken auto-filled from server');
+    }
+  }
+  catch (e) {
+    console.warn('[pairing] deviceToken auto-fill failed:', e);
+  }
+  finally {
+    deviceTokenFetching = false;
+  }
+}
+
 const scanAttempted = ref(false);
 /** 设备 NVS 里是否已存 WiFi（连接后读 DeviceInfo.has_wifi 判定） */
 const deviceHasWifi = ref(false);
@@ -410,6 +439,8 @@ async function onStartPair() {
   }
   passwordError.value = false;
   modalDismissed.value = false;
+  if (!deviceToken.value)
+    await fillDeviceTokenIfOwner();
   currentStep.value = 'pairing';
   if (deviceToken.value)
     uni.setStorageSync(CACHE_KEY.DEVICE_TOKEN, deviceToken.value);
@@ -502,6 +533,7 @@ async function onPermissionExplain() {
 /* ------------------------------------------------------------------ */
 
 onShow(() => {
+  void fillDeviceTokenIfOwner();
   // #ifdef MP-WEIXIN
   if (scanning.value && !radarTimer)
     radarLoop();

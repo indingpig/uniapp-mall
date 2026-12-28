@@ -2,8 +2,8 @@
     "name" : "babyMonitor-x",
     "appid" : "__UNI__1942E4D",
     "description" : "",
-    "versionName" : "1.0.1",
-    "versionCode" : "101",
+    "versionName" : "1.0.2",
+    "versionCode" : "102",
     "uni-app-x" : {
         "vapor" : true,
         "styleIsolationVersion" : "2",

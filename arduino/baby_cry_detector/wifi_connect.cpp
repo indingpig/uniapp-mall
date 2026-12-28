@@ -311,6 +311,10 @@ static void candidateFailed(uint32_t now) {
 // 连接成功 (AUTO / MANUAL 共用): MRU 落盘 + 全部计数复位
 static void onConnected(uint32_t now) {
   (void)now;
+  // RF 发射功率上限: 默认 20dBm 时 WiFi TX 峰值电流会拉垮开发板 3.3V 轨
+  // (实测触发 PSRAM/内部 RAM 随机位翻转 → lwIP/WiFi 驱动/堆损坏 + WDT 复位);
+  // 15dBm 仍在室内可用范围, 若供电条件差可继续降到 WIFI_POWER_8_5dBm
+  WiFi.setTxPower(WIFI_POWER_15dBm);
   Serial.printf("[WiFi] Connected! IP: %s SSID: [%s] RSSI: %d\n",
                 WiFi.localIP().toString().c_str(),
                 WiFi.SSID().c_str(), WiFi.RSSI());
